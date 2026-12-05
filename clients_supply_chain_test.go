@@ -141,6 +141,18 @@ var clientsAdvisories = []advisory{
 		Ceiling: "4.0.0",
 		Why:     "transitive through vite-plus > @voidzero-dev/vite-plus-core > postcss@8.5.23, which declares ^3.3.x; 4.x is ESM-only and not a drop-in",
 	},
+	{
+		Name:    "glob",
+		FixedIn: "14.0.6",
+		Ceiling: "15.0.0",
+		Why:     "transitive through @vue/test-utils > js-beautify, which declares ^13.0.6; every 13.x from 13.0.5 is vulnerable, so the override already lifts it into 14.x and must stay there",
+	},
+	{
+		Name:    "minimatch",
+		FixedIn: "11.0.7",
+		Ceiling: "12.0.0",
+		Why:     "transitive through glob, editorconfig and typedoc, which declare 10.x ranges; the override lifts them into 11.x, where 11.0.0 through 11.0.6 carry the quadratic wildcard-compile advisory",
+	},
 }
 
 // --- lockfile / manifest model -------------------------------------------

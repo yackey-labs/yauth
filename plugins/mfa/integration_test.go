@@ -628,8 +628,12 @@ func TestMFA_SecondFactorCannotBeEnrolledUntilTheAddressIsVerified(t *testing.T)
 	defer stop()
 	env.signUp(t)
 
-	for _, path := range []string{"/api/auth/mfa/totp/setup", "/api/auth/mfa/backup-codes/regenerate"} {
-		res := env.post(t, path, nil)
+	for path, body := range map[string]any{
+		"/api/auth/mfa/totp/setup":              nil,
+		"/api/auth/mfa/totp/confirm":            map[string]string{"code": "000000"},
+		"/api/auth/mfa/backup-codes/regenerate": nil,
+	} {
+		res := env.post(t, path, body)
 		if res.StatusCode != http.StatusForbidden {
 			t.Fatalf("POST %s on an unverified account: %d (%s); want 403", path, res.StatusCode, drain(res))
 		}

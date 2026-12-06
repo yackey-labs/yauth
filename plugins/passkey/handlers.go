@@ -199,11 +199,24 @@ func (p *passkeyPlugin) requireFactorForEnrolment(ctx context.Context, host plug
 	return nil
 }
 
+// requireVerifiedAddress refuses to register a passkey on an account whose
+// address was never proved, so whoever registered someone else's address
+// cannot plant a credential that also counts as a second factor.
+func requireVerifiedAddress(au *domain.AuthUser) error {
+	if !au.User.EmailVerified {
+		return huma.Error403Forbidden("verify your email address before adding a passkey")
+	}
+	return nil
+}
+
 func (p *passkeyPlugin) handleRegisterBegin(host plugin.PluginHost) func(context.Context, *passkeyRegisterBeginInput) (*passkeyRegisterBeginOutput, error) {
 	return func(ctx context.Context, in *passkeyRegisterBeginInput) (*passkeyRegisterBeginOutput, error) {
 		au, ok := middleware.AuthUserFromContext(ctx)
 		if !ok || au == nil {
 			return nil, huma.Error401Unauthorized("not authenticated")
+		}
+		if err := requireVerifiedAddress(au); err != nil {
+			return nil, err
 		}
 		repoRef := host.Repo()
 
@@ -269,6 +282,9 @@ func (p *passkeyPlugin) handleRegisterFinish(host plugin.PluginHost) func(contex
 		au, ok := middleware.AuthUserFromContext(ctx)
 		if !ok || au == nil {
 			return nil, huma.Error401Unauthorized("not authenticated")
+		}
+		if err := requireVerifiedAddress(au); err != nil {
+			return nil, err
 		}
 		req := in.Body
 		if req.ChallengeID == "" || len(req.Credential) == 0 {

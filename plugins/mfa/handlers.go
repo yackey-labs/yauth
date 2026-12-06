@@ -148,11 +148,26 @@ func renderQRDataURL(otpauthURL string, logger *slog.Logger) string {
 //
 // The response is unchanged: the secret, its QR, and the new backup codes are
 // returned here as before. They simply are not yet the account's.
+// requireVerifiedAddress refuses to enrol a second factor on an account whose
+// address was never proved. Whoever registered someone else's address could
+// otherwise plant a factor the real owner must present after claiming the
+// account (auth.ClaimUnverifiedAccount keeps second factors, so that someone
+// who only gets into a legitimate user's mailbox still meets them).
+func requireVerifiedAddress(au *domain.AuthUser) error {
+	if !au.User.EmailVerified {
+		return huma.Error403Forbidden("verify your email address before adding a second factor")
+	}
+	return nil
+}
+
 func (p *mfaPlugin) handleSetup(host plugin.PluginHost) func(context.Context, *stepUpInput) (*mfaSetupOutput, error) {
 	return func(ctx context.Context, in *stepUpInput) (*mfaSetupOutput, error) {
 		au, ok := middleware.AuthUserFromContext(ctx)
 		if !ok || au == nil {
 			return nil, huma.Error401Unauthorized("not authenticated")
+		}
+		if err := requireVerifiedAddress(au); err != nil {
+			return nil, err
 		}
 		if err := p.requireStepUp(ctx, host, au.User.ID, strings.TrimSpace(in.Code)); err != nil {
 			return nil, err
@@ -230,6 +245,9 @@ func (p *mfaPlugin) handleConfirm(host plugin.PluginHost) func(context.Context, 
 		au, ok := middleware.AuthUserFromContext(ctx)
 		if !ok || au == nil {
 			return nil, huma.Error401Unauthorized("not authenticated")
+		}
+		if err := requireVerifiedAddress(au); err != nil {
+			return nil, err
 		}
 		code := strings.TrimSpace(in.Body.Code)
 
@@ -376,6 +394,9 @@ func (p *mfaPlugin) handleRegenerateBackupCodes(host plugin.PluginHost) func(con
 		au, ok := middleware.AuthUserFromContext(ctx)
 		if !ok || au == nil {
 			return nil, huma.Error401Unauthorized("not authenticated")
+		}
+		if err := requireVerifiedAddress(au); err != nil {
+			return nil, err
 		}
 		if err := p.requireStepUp(ctx, host, au.User.ID, strings.TrimSpace(in.Code)); err != nil {
 			return nil, err

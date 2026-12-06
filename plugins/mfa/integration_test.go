@@ -2,6 +2,7 @@ package mfa_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"io"
@@ -14,20 +15,23 @@ import (
 	"github.com/pquerna/otp/totp"
 
 	yauth "github.com/yackey-labs/yauth"
+	"github.com/yackey-labs/yauth/domain"
 	"github.com/yackey-labs/yauth/plugins/emailpassword"
 	"github.com/yackey-labs/yauth/plugins/mfa"
+	"github.com/yackey-labs/yauth/repo"
 	"github.com/yackey-labs/yauth/repo/memrepo"
 )
 
 type testEnv struct {
-	srv *httptest.Server
-	cl  *http.Client
+	srv  *httptest.Server
+	cl   *http.Client
+	repo repo.Repository
 }
 
 func newTestEnv(t *testing.T) (*testEnv, func()) {
 	t.Helper()
 
-	repo := memrepo.New()
+	r := memrepo.New()
 
 	var key [32]byte
 	if _, err := rand.Read(key[:]); err != nil {
@@ -38,7 +42,7 @@ func newTestEnv(t *testing.T) (*testEnv, func()) {
 		t.Fatalf("mfa.New: %v", err)
 	}
 
-	ya, err := yauth.New(repo, yauth.NewDefaultConfig()).
+	ya, err := yauth.New(r, yauth.NewDefaultConfig()).
 		WithPlugin(emailpassword.New(emailpassword.Config{
 			HIBPCheck:    false,
 			HIBPCheckSet: true,
@@ -53,7 +57,7 @@ func newTestEnv(t *testing.T) (*testEnv, func()) {
 	srv := httptest.NewServer(mux)
 
 	jar, _ := cookiejar.New(nil)
-	return &testEnv{srv: srv, cl: &http.Client{Jar: jar}}, func() { srv.Close() }
+	return &testEnv{srv: srv, cl: &http.Client{Jar: jar}, repo: r}, func() { srv.Close() }
 }
 
 func (e *testEnv) post(t *testing.T, path string, body any) *http.Response {
@@ -121,9 +125,16 @@ const (
 	testPassword = "correct horse battery staple"
 )
 
-// register signs alice up — she gets a real session cookie since MFA
-// hasn't been confirmed yet.
+// register signs alice up and proves her address — she gets a real session
+// cookie since MFA hasn't been confirmed yet.
 func (e *testEnv) register(t *testing.T) {
+	t.Helper()
+	e.signUp(t)
+	e.verifyAddress(t)
+}
+
+// signUp registers alice and signs her in without proving her address.
+func (e *testEnv) signUp(t *testing.T) {
 	t.Helper()
 	res := e.post(t, "/api/auth/register", map[string]string{
 		"email":    testEmail,
@@ -146,6 +157,21 @@ func (e *testEnv) register(t *testing.T) {
 		t.Fatalf("login after register: %d (%s)", res.StatusCode, drain(res))
 	}
 	res.Body.Close()
+}
+
+// verifyAddress marks alice's address proved, as her verification link does:
+// a second factor can only be enrolled once it is.
+func (e *testEnv) verifyAddress(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	u, err := e.repo.GetUserByEmail(ctx, testEmail)
+	if err != nil {
+		t.Fatalf("lookup %s: %v", testEmail, err)
+	}
+	verified := true
+	if _, err := e.repo.UpdateUser(ctx, u.ID, domain.UpdateUser{EmailVerified: &verified}); err != nil {
+		t.Fatalf("verify address: %v", err)
+	}
 }
 
 // setupAndConfirmMFA hits /totp/setup and /totp/confirm, returning the
@@ -595,4 +621,21 @@ func getWith(t *testing.T, cl *http.Client, url string) *http.Response {
 		t.Fatalf("get: %v", err)
 	}
 	return res
+}
+
+func TestMFA_SecondFactorCannotBeEnrolledUntilTheAddressIsVerified(t *testing.T) {
+	env, stop := newTestEnv(t)
+	defer stop()
+	env.signUp(t)
+
+	for _, path := range []string{"/api/auth/mfa/totp/setup", "/api/auth/mfa/backup-codes/regenerate"} {
+		res := env.post(t, path, nil)
+		if res.StatusCode != http.StatusForbidden {
+			t.Fatalf("POST %s on an unverified account: %d (%s); want 403", path, res.StatusCode, drain(res))
+		}
+		res.Body.Close()
+	}
+
+	env.verifyAddress(t)
+	env.setupAndConfirmMFA(t)
 }

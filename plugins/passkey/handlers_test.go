@@ -109,6 +109,28 @@ func TestNew_DefaultRPName(t *testing.T) {
 
 // --- /passkeys/register/begin integration ------------------------------
 
+func TestRegister_RefusedUntilTheAddressIsVerified(t *testing.T) {
+	h, fr, _ := newHarness(t)
+	now := time.Now().UTC()
+	u, err := fr.CreateUser(context.Background(), domain.NewUser{
+		ID: uuid.NewString(), Email: "registrant@example.com", Role: "user", CreatedAt: now, UpdatedAt: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := mustSession(t, fr, u.ID)
+
+	for _, path := range []string{"/passkeys/register/begin", "/passkeys/register/finish"} {
+		body := ""
+		if path == "/passkeys/register/finish" {
+			body = `{"challenge_id":"c","credential":{}}`
+		}
+		if rec := h.do(t, "POST", path, body, cookie); rec.Code != http.StatusForbidden {
+			t.Fatalf("POST %s on an unverified account: %d %s; want 403", path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
 func TestRegisterBegin_ReturnsChallengeAndOptions(t *testing.T) {
 	h, fr, user := newHarness(t)
 	cookie := mustSession(t, fr, user.ID)
@@ -356,7 +378,7 @@ func mustUser(t *testing.T, fr *fakeRepo, email string) domain.User {
 	t.Helper()
 	now := time.Now().UTC().Truncate(time.Second)
 	u, err := fr.CreateUser(context.Background(), domain.NewUser{
-		ID: uuid.NewString(), Email: email, Role: "user",
+		ID: uuid.NewString(), Email: email, Role: "user", EmailVerified: true,
 		CreatedAt: now, UpdatedAt: now,
 	})
 	if err != nil {

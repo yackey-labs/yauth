@@ -1,14 +1,21 @@
 package oauth2server
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/lestrrat-go/jwx/v3/jwk"
 
 	"github.com/yackey-labs/yauth/domain"
 )
@@ -177,5 +184,85 @@ func TestMetadataDocumentClientKeys_CallerThatGivesUpDoesNotWaitForTheSharedFetc
 	}
 	if waited := time.Since(start); waited > time.Second {
 		t.Fatalf("the caller waited %v for a fetch it had given up on", waited)
+	}
+}
+
+// slowKeySet serves a valid key set after delay, counting every fetch.
+type slowKeySet struct {
+	body    []byte
+	delay   time.Duration
+	fetches atomic.Int32
+}
+
+func (s *slowKeySet) RoundTrip(r *http.Request) (*http.Response, error) {
+	s.fetches.Add(1)
+	select {
+	case <-time.After(s.delay):
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(bytes.NewReader(s.body)),
+		Request:    r,
+	}, nil
+}
+
+func publicKeySetForTest(t *testing.T) []byte {
+	t.Helper()
+	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := jwk.Import(&k.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := jwk.NewSet()
+	_ = set.AddKey(pub)
+	body, _ := json.Marshal(set)
+	return body
+}
+
+func TestMetadataDocumentClientKeys_FetchEveryCallerGaveUpOnIsStillCached(t *testing.T) {
+	keys := &slowKeySet{body: publicKeySetForTest(t), delay: 100 * time.Millisecond}
+	p := New(Config{CIMDHTTPClient: &http.Client{Transport: keys}, CIMDFetchTimeout: 3 * time.Second}).(*oauth2Plugin)
+	uri := "https://app.example.com/jwks.json"
+	client := &domain.OAuth2Client{ClientID: "https://app.example.com/client.json", ClientIDMetadataDocument: true, JWKSURI: &uri}
+
+	for range 3 {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		if _, err := p.resolveClientKeys(ctx, client); err == nil {
+			t.Fatal("a caller that gave up before the fetch finished got keys")
+		}
+		cancel()
+	}
+	time.Sleep(3 * keys.delay)
+	for range 5 {
+		if _, err := p.resolveClientKeys(context.Background(), client); err != nil {
+			t.Fatalf("keys after the shared fetch finished: %v", err)
+		}
+	}
+	if n := keys.fetches.Load(); n != 1 {
+		t.Fatalf("the jwks_uri was fetched %d times, want 1", n)
+	}
+}
+
+type panickingTransport struct{}
+
+func (panickingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	panic("key set reader blew up")
+}
+
+func TestMetadataDocumentClientKeys_PanicWhileFetchingIsAnUnreadableKeySet(t *testing.T) {
+	p := New(Config{CIMDHTTPClient: &http.Client{Transport: panickingTransport{}}}).(*oauth2Plugin)
+
+	_, err := p.fetchMetadataDocumentJWKS(context.Background(), "https://app.example.com/jwks.json")
+	if err == nil || err.Error() != metadataDocumentKeysUnavailable {
+		t.Fatalf("err = %v, want %q", err, metadataDocumentKeysUnavailable)
+	}
+	if held := len(p.cimd.keySlots); held != 0 {
+		t.Fatalf("%d key fetch slots still held after the panic", held)
 	}
 }

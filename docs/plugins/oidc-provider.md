@@ -232,7 +232,10 @@ What happens:
   `private_key_jwt` with `jwks` or `jwks_uri` and an `asymjwt` signer is loaded.
   They get `authorization_code` and `refresh_token` only, and cannot introspect.
   A `jwks_uri` is fetched under the same rules as the document below (64 KiB
-  cap), never under `AllowPrivateNetworkJWKSURI`.
+  cap), never under `AllowPrivateNetworkJWKSURI`. At most four are fetched at
+  once, so a token or revocation request from such a client can wait up to
+  twice `CIMDFetchTimeout` for its keys: once for a free fetch, once for the
+  fetch itself.
 - Fetches refuse private, loopback, link-local and cloud-metadata addresses, do
   not follow redirects, send no cookies or credentials, ask for
   `application/json`, and stop at 5 KiB and 5 s. The document is cached for its

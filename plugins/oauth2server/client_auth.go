@@ -359,26 +359,42 @@ func (p *oauth2Plugin) resolveClientKeys(ctx context.Context, client *domain.OAu
 	// Anyone can publish a metadata document, so its jwks_uri is fetched
 	// under the document fetch policy, never the operator's allowance for
 	// registered clients, and cached apart from theirs.
-	cacheKey, fetch := uri, func() ([]any, error) { return fetchJWKS(ctx, uri, p.cfg.AllowPrivateNetworkJWKSURI) }
 	if client.ClientIDMetadataDocument {
-		cacheKey, fetch = "metadata-document "+uri, func() ([]any, error) { return p.fetchMetadataDocumentJWKS(ctx, uri) }
+		if keys, ok := p.cachedJWKS(metadataDocumentJWKSCacheKey(uri)); ok {
+			return keys, nil
+		}
+		return p.fetchMetadataDocumentJWKS(ctx, uri)
 	}
 
-	p.jwksMu.Lock()
-	cached, ok := p.jwks[cacheKey]
-	p.jwksMu.Unlock()
-	if ok && time.Since(cached.fetchedAt) < jwksTTL {
-		return cached.keys, nil
+	if keys, ok := p.cachedJWKS(uri); ok {
+		return keys, nil
 	}
-
-	keys, err := fetch()
+	keys, err := fetchJWKS(ctx, uri, p.cfg.AllowPrivateNetworkJWKSURI)
 	if err != nil {
 		return nil, err
 	}
-	p.jwksMu.Lock()
-	p.jwks[cacheKey] = &jwksEntry{keys: keys, fetchedAt: time.Now()}
-	p.jwksMu.Unlock()
+	p.cacheJWKS(uri, keys)
 	return keys, nil
+}
+
+// metadataDocumentJWKSCacheKey keeps a metadata document client's keys apart
+// from a registered client's keys at the same uri.
+func metadataDocumentJWKSCacheKey(uri string) string { return "metadata-document " + uri }
+
+func (p *oauth2Plugin) cachedJWKS(key string) ([]any, bool) {
+	p.jwksMu.Lock()
+	defer p.jwksMu.Unlock()
+	cached, ok := p.jwks[key]
+	if !ok || time.Since(cached.fetchedAt) >= jwksTTL {
+		return nil, false
+	}
+	return cached.keys, true
+}
+
+func (p *oauth2Plugin) cacheJWKS(key string, keys []any) {
+	p.jwksMu.Lock()
+	defer p.jwksMu.Unlock()
+	p.jwks[key] = &jwksEntry{keys: keys, fetchedAt: time.Now()}
 }
 
 func fetchJWKS(ctx context.Context, uri string, allowPrivate bool) ([]any, error) {

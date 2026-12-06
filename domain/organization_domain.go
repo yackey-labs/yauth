@@ -59,6 +59,9 @@ func ParseDomainStatus(s string) (DomainStatus, bool) {
 //     them blocks the others. At most one claim per domain is verified
 //     across the deployment; once one is, no other organization may claim
 //     or verify it. An organization holds at most one claim per domain.
+//   - VerifiedAt is when DNS last proved the claim, nil if it never has.
+//     A later failed check leaves it in place; Status says whether the
+//     claim is verified now.
 //   - VerificationToken is high-entropy and one-time-use per claim.
 //     Rotating it requires deleting + re-creating the row.
 //   - AutoJoinOnSignup defaults to false (admin opt-in).

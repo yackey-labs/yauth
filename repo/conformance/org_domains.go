@@ -7,6 +7,8 @@ package conformance
 
 import (
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 var orgDomainCases = []testCase{
 	{name: "pending_claims_from_different_orgs_coexist", fn: testPendingClaimsFromDifferentOrgsCoexist},
 	{name: "same_org_cannot_claim_a_domain_twice", fn: testSameOrgCannotClaimADomainTwice},
+	{name: "concurrent_claims_by_one_org_leave_one_claim", fn: testConcurrentClaimsByOneOrgLeaveOneClaim},
 	{name: "only_one_org_can_hold_a_domain_verified", fn: testOnlyOneOrgCanHoldADomainVerified},
 	{name: "new_claim_refused_once_another_org_verified", fn: testNewClaimRefusedOnceAnotherOrgVerified},
 	{name: "lookup_by_domain_prefers_the_verified_claim", fn: testLookupByDomainPrefersTheVerifiedClaim},
@@ -63,6 +66,42 @@ func testSameOrgCannotClaimADomainTwice(t *testing.T, r repo.Repository) {
 	})
 	if !errors.Is(err, yautherr.ErrConflict) {
 		t.Fatalf("second claim by the same org: got %v, want ErrConflict", err)
+	}
+}
+
+func testConcurrentClaimsByOneOrgLeaveOneClaim(t *testing.T, r repo.Repository) {
+	const n = 8
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			now := nowUTC()
+			_, errs[i] = r.CreateOrganizationDomain(ctx(), domain.NewOrganizationDomain{
+				ID: fmt.Sprintf("d-%d", i), OrganizationID: "org-a", Domain: "burst.test", Status: domain.DomainPending,
+				VerificationToken: fmt.Sprintf("tok-%d", i), DefaultRoleOnAutoJoin: "member",
+				CreatedAt: now, UpdatedAt: now,
+			})
+		}(i)
+	}
+	wg.Wait()
+
+	created := 0
+	for i, err := range errs {
+		switch {
+		case err == nil:
+			created++
+		case !errors.Is(err, yautherr.ErrConflict):
+			t.Errorf("claim %d: got %v, want nil or ErrConflict", i, err)
+		}
+	}
+	rows, err := r.ListOrganizationDomainsByOrg(ctx(), "org-a")
+	if err != nil {
+		t.Fatalf("list claims: %v", err)
+	}
+	if created != 1 || len(rows) != 1 {
+		t.Fatalf("%d concurrent claims by one org stored %d rows (%d reported created), want exactly 1", n, len(rows), created)
 	}
 }
 

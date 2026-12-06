@@ -563,8 +563,9 @@ type OrganizationDomainRepository interface {
 	UpdateOrganizationDomain(ctx context.Context, id string, changes domain.UpdateOrganizationDomain) (domain.OrganizationDomain, error)
 	// SetOrganizationDomainVerification atomically updates the
 	// verification triple (status, verified_at, last_checked_at) and
-	// bumps updated_at to now. Pass verifiedAt = nil to express "did
-	// not verify"; pass non-nil only for status == verified. Returns
+	// bumps updated_at to now. verifiedAt is when DNS last proved the
+	// claim, nil if it never has; a failed check carries the earlier time
+	// forward, so it may be non-nil with any status. Returns
 	// yautherr.ErrNotFound when no row matches id, and yautherr.ErrConflict
 	// when marking it verified while another claim on the domain is.
 	SetOrganizationDomainVerification(ctx context.Context, id string, status domain.DomainStatus, verifiedAt *time.Time, lastCheckedAt time.Time) (domain.OrganizationDomain, error)

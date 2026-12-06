@@ -108,12 +108,17 @@ type patchDomainInput struct {
 
 // --- helpers ---
 
-// pendingDomainClaimLifetime is how long an unverified claim stays verifiable.
-// After that the org must claim the domain again, which issues a fresh token.
+// pendingDomainClaimLifetime is how long a claim that DNS has never verified
+// stays verifiable. After that the org must claim the domain again, which
+// issues a fresh token.
 const pendingDomainClaimLifetime = 7 * 24 * time.Hour
 
+// claimExpired reports whether d is a claim DNS never verified that has
+// outlived pendingDomainClaimLifetime. A claim that was verified once and
+// later failed a check keeps its token and settings: the org may restore the
+// TXT record and verify again.
 func claimExpired(d *domain.OrganizationDomain, now time.Time) bool {
-	return d.Status != domain.DomainVerified && now.Sub(d.CreatedAt) > pendingDomainClaimLifetime
+	return d.Status != domain.DomainVerified && d.VerifiedAt == nil && now.Sub(d.CreatedAt) > pendingDomainClaimLifetime
 }
 
 // releaseExpiredClaim deletes orgID's own unverified claim on name once it
@@ -361,24 +366,28 @@ func (p *orgsPlugin) registerVerifyOrgDomain(host plugin.PluginHost, api huma.AP
 		// a transient resolver hiccup shouldn't downgrade a working
 		// claim to failed. For an as-yet-unverified row we mark it
 		// failed so the admin sees the negative outcome.
+		// verified_at records when DNS last proved the claim, and a failed
+		// check leaves it in place: it is how claimExpired tells a lapsed
+		// verified claim from one that was never proved.
 		var nextStatus domain.DomainStatus
-		var verifiedAt *time.Time
+		verifiedAt := d.VerifiedAt
 		switch {
 		case matched:
 			nextStatus = domain.DomainVerified
 			verifiedAt = &now
-		case err != nil:
-			if d.Status == domain.DomainVerified {
-				nextStatus = domain.DomainVerified
-				verifiedAt = d.VerifiedAt
-			} else {
-				nextStatus = domain.DomainFailed
-			}
+		case err != nil && d.Status == domain.DomainVerified:
+			nextStatus = domain.DomainVerified
 		default:
 			nextStatus = domain.DomainFailed
 		}
 		updated, setErr := host.Repo().SetOrganizationDomainVerification(ctx, d.ID, nextStatus, verifiedAt, now)
 		if errors.Is(setErr, yautherr.ErrConflict) {
+			if _, err := host.Repo().SetOrganizationDomainVerification(ctx, d.ID, d.Status, d.VerifiedAt, now); err != nil {
+				return nil, huma.Error500InternalServerError("persist verification failed")
+			}
+			orgAudit(ctx, host, "organization.domain_verification_attempted", orgID, au, map[string]any{
+				"domain_id": d.ID, "domain": d.Domain, "status": "conflict",
+			})
 			return nil, huma.Error409Conflict("domain is already verified by another organization")
 		}
 		if setErr != nil {

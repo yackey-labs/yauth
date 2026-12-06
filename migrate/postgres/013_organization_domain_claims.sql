@@ -6,13 +6,15 @@
 -- could create an org and park a pending claim on someone else's domain, and
 -- the real owner could then never claim or verify it.
 --
--- From here on several orgs may hold pending claims on one domain, and at most
--- one claim per domain may be verified. No row is changed or removed.
+-- From here on several orgs may hold pending claims on one domain, an org may
+-- hold one claim per domain, and at most one claim per domain may be verified.
+-- No row is changed or removed.
 --
--- The old constraint allowed one row per domain, so no domain can already hold
--- two verified claims. A database whose constraint was dropped by hand could;
--- choosing which org keeps the domain is not a migration's decision, so it
--- stops with the domains named. Find them with:
+-- The old constraint allowed one row per domain, so no existing data can break
+-- either new unique index. A database whose constraint was dropped by hand
+-- could hold two verified claims on a domain; choosing which org keeps it is
+-- not a migration's decision, so it stops with the domains named. Find them
+-- with:
 --
 --   SELECT domain_canonical, array_agg(organization_id)
 --     FROM yauth_organization_domains WHERE status = 'verified'
@@ -51,8 +53,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_yauth_organization_domains_verified
 -- +goose StatementEnd
 
 -- +goose StatementBegin
-CREATE INDEX IF NOT EXISTS idx_yauth_organization_domains_canonical
-    ON yauth_organization_domains (domain_canonical);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_yauth_organization_domains_canonical_org
+    ON yauth_organization_domains (domain_canonical, organization_id);
 -- +goose StatementEnd
 
 -- +goose Down
@@ -81,7 +83,7 @@ END $$;
 -- +goose StatementEnd
 
 -- +goose StatementBegin
-DROP INDEX IF EXISTS idx_yauth_organization_domains_canonical;
+DROP INDEX IF EXISTS ux_yauth_organization_domains_canonical_org;
 DROP INDEX IF EXISTS ux_yauth_organization_domains_verified;
 ALTER TABLE yauth_organization_domains
     ADD CONSTRAINT ux_yauth_organization_domains_canonical UNIQUE (domain_canonical);

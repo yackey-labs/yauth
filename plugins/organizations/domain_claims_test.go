@@ -171,3 +171,79 @@ func TestExpiredPendingDomainClaimCannotBeVerifiedAndCanBeReclaimed(t *testing.T
 		t.Fatalf("after re-claim the org holds %v (err=%v), want only the fresh claim", rows, err)
 	}
 }
+
+func TestVerifiedDomainThatLaterFailsACheckDoesNotExpire(t *testing.T) {
+	r := memrepo.New()
+	dns := &fakeDomainResolver{records: map[string][]string{}}
+	org := newDomainTenant(t, r, dns, "longtime")
+
+	old := time.Now().UTC().Add(-pendingDomainClaimLifetime - 24*time.Hour)
+	claim, err := r.CreateOrganizationDomain(t.Context(), domain.NewOrganizationDomain{
+		ID: uuid.NewString(), OrganizationID: org.orgID, Domain: "longtime.test", Status: domain.DomainPending,
+		VerificationToken: "yauth-verify=longtime", AutoJoinOnSignup: true, DefaultRoleOnAutoJoin: auth.RoleViewer,
+		CreatedAt: old, UpdatedAt: old,
+	})
+	if err != nil {
+		t.Fatalf("seed claim: %v", err)
+	}
+	if _, err := r.SetOrganizationDomainVerification(t.Context(), claim.ID, domain.DomainVerified, &old, old); err != nil {
+		t.Fatalf("seed verification: %v", err)
+	}
+
+	dns.records["_yauth-domain-verify.longtime.test"] = []string{"something-else"}
+	if status, body := org.verify(t, claim.ID); status != http.StatusOK {
+		t.Fatalf("check after the TXT record changed = %d, want 200; body=%s", status, body)
+	}
+	if got, _ := r.GetOrganizationDomainByID(t.Context(), claim.ID); got == nil || got.Status != domain.DomainFailed {
+		t.Fatalf("claim after a failed check = %+v, want failed", got)
+	}
+
+	dns.records["_yauth-domain-verify.longtime.test"] = []string{claim.VerificationToken}
+	if status, body := org.verify(t, claim.ID); status != http.StatusOK {
+		t.Fatalf("re-verifying a once-verified claim after restoring its TXT record = %d, want 200; body=%s", status, body)
+	}
+	got, err := r.GetOrganizationDomainByID(t.Context(), claim.ID)
+	if err != nil || got.Status != domain.DomainVerified {
+		t.Fatalf("claim after restoring its TXT record = %+v (err=%v), want verified", got, err)
+	}
+	if !got.AutoJoinOnSignup || got.DefaultRoleOnAutoJoin != auth.RoleViewer {
+		t.Fatalf("auto-join settings lost: %+v", got)
+	}
+
+	if status, _ := org.claim(t, "longtime.test"); status != http.StatusConflict {
+		t.Fatalf("claiming again over a once-verified claim = %d, want 409 (it must not be released as expired)", status)
+	}
+}
+
+func TestVerifyingADomainAnotherOrgHoldsRecordsTheAttempt(t *testing.T) {
+	r := memrepo.New()
+	dns := &fakeDomainResolver{records: map[string][]string{}}
+	first := newDomainTenant(t, r, dns, "early")
+	second := newDomainTenant(t, r, dns, "winner")
+
+	_, loser := first.claim(t, "contested.test")
+	_, winner := second.claim(t, "contested.test")
+	dns.records["_yauth-domain-verify.contested.test"] = []string{winner.VerificationToken, loser.VerificationToken}
+	if status, body := second.verify(t, winner.ID); status != http.StatusOK {
+		t.Fatalf("winner verify = %d; body=%s", status, body)
+	}
+	if status, _ := first.verify(t, loser.ID); status != http.StatusConflict {
+		t.Fatalf("loser verify = %d, want 409", status)
+	}
+	got, err := r.GetOrganizationDomainByID(t.Context(), loser.ID)
+	if err != nil || got.LastCheckedAt == nil {
+		t.Fatalf("losing claim after a refused verify = %+v (err=%v), want last_checked_at set", got, err)
+	}
+	if got.Status != domain.DomainPending {
+		t.Fatalf("losing claim status = %s, want it left pending", got.Status)
+	}
+	attempts := 0
+	for _, row := range orgAuditRows(t, r) {
+		if row.EventType == "organization.domain_verification_attempted" {
+			attempts++
+		}
+	}
+	if attempts != 2 {
+		t.Fatalf("verification attempts audited = %d, want 2 (the winner's and the refused one)", attempts)
+	}
+}

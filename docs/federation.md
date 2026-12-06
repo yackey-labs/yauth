@@ -329,6 +329,28 @@ pipe it into a DELETE.
    `false` does not produce a step-up — it refuses the login with 403. A
    `Block` from `lockout` is honoured regardless: a locked account gets no
    session through SSO either.
+9. **An org-scoped connection only vouches for addresses its org owns.** It
+   JIT-creates an account, or adopts an existing account whose address was
+   never verified, only for an address inside a domain the org has verified by
+   DNS (`/organizations/{id}/domains`). Anything else is refused with the same
+   403 as "not provisioned in this organization", so the response does not say
+   whether an account exists. Global connections are unaffected. An org admin
+   chooses the IdP, and any signed-up user can be an org admin, so without the
+   domain proof the IdP's `email_verified` is the admin's word.
+10. **Proving a mailbox claims an account someone else may have registered.**
+   When an account's address was never verified and its owner then proves it,
+   what was set up before the proof is removed. A password reset, a magic link
+   or an OAuth/SSO adoption removes the password, sessions, refresh tokens,
+   TOTP and backup codes, passkeys, OAuth and SSO links, personal API keys,
+   and memberships in orgs that have not verified the address's domain (the
+   last owner's membership stays, because the org cannot be left ownerless).
+   Bearer access tokens issued before that moment stop authenticating, and a
+   membership formed before it no longer lets its org's connection sign the
+   account in. The verification link is weaker evidence that someone else
+   registered the account, so it removes only passkeys, links and API keys: the
+   password, sessions, tokens, second factors and memberships stay. Turn on
+   `require_email_verification` if an unverified account should not be usable
+   at all.
 
 ## Login-state browser binding (`login_state_binding`)
 

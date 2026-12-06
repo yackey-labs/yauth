@@ -668,7 +668,7 @@ func (p *ssoOIDCPlugin) resolveOrJITUser(ctx context.Context, host plugin.Plugin
 		// The check runs before UpdateExternalIdentityLastLogin: refreshing
 		// last_login_at first would let a refused login still write to another
 		// tenant's identity row.
-		if !auth.ConnectionMayBindExistingUser(ctx, host.Repo(), conn, u.ID, u.Email) {
+		if !auth.ConnectionMayBindExistingUser(ctx, host.Repo(), conn, u) {
 			return "", false, errNotInConnectionOrg
 		}
 		// Existing link — refresh last_login_at and return.
@@ -725,9 +725,9 @@ func (p *ssoOIDCPlugin) resolveOrJITUser(ctx context.Context, host plugin.Plugin
 		// victim@corp.example there and be bound to the victim's existing
 		// yauth account, password and all. Refuse the adoption unless the IdP
 		// says it verified the address. Creating a NEW user from an unverified
-		// address is a different question and is deliberately left alone: it
-		// takes over nothing, and the address is stored with
-		// email_verified=false.
+		// address takes over nothing and is not gated on this claim (the
+		// address is stored with email_verified=false); it is gated instead on
+		// the connection vouching for the address, below.
 		if !emailVerified {
 			return "", false, errUnverifiedEmail
 		}
@@ -742,7 +742,7 @@ func (p *ssoOIDCPlugin) resolveOrJITUser(ctx context.Context, host plugin.Plugin
 		// DNS-verified the account's own email domain) is the piece of context
 		// that says "this IdP has no relationship to this person". Additive: the
 		// emailVerified gate above still applies.
-		if !auth.ConnectionMayBindExistingUser(ctx, host.Repo(), conn, existing.ID, existing.Email) {
+		if !auth.ConnectionMayBindExistingUser(ctx, host.Repo(), conn, existing) {
 			return "", false, errNotInConnectionOrg
 		}
 		if err := auth.ClaimUnverifiedAccountForConnection(ctx, host.Repo(), conn, existing); err != nil {

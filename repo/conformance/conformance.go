@@ -200,6 +200,27 @@ var userCases = []testCase{
 			t.Fatalf("email index not updated: %+v", got)
 		}
 	}},
+	{"update_user_claimed_at_is_stored_and_left_alone_by_other_updates", func(t *testing.T, r repo.Repository) {
+		u := mustCreateUser(t, r, "u1", "alice@example.com")
+		if u.ClaimedAt != nil {
+			t.Fatalf("a new user must not read as claimed; got %v", u.ClaimedAt)
+		}
+		claimedAt := nowUTC().Truncate(time.Second)
+		if _, err := r.UpdateUser(ctx(), "u1", domain.UpdateUser{ClaimedAt: &claimedAt}); err != nil {
+			t.Fatalf("UpdateUser(ClaimedAt): %v", err)
+		}
+		role := "admin"
+		if _, err := r.UpdateUser(ctx(), "u1", domain.UpdateUser{Role: &role}); err != nil {
+			t.Fatalf("UpdateUser(Role): %v", err)
+		}
+		got, err := r.GetUserByID(ctx(), "u1")
+		if err != nil {
+			t.Fatalf("GetUserByID: %v", err)
+		}
+		if got.ClaimedAt == nil || !got.ClaimedAt.Equal(claimedAt) {
+			t.Fatalf("ClaimedAt = %v, want %v", got.ClaimedAt, claimedAt)
+		}
+	}},
 	{"update_user_not_found", func(t *testing.T, r repo.Repository) {
 		newRole := "admin"
 		_, err := r.UpdateUser(ctx(), "missing", domain.UpdateUser{Role: &newRole})

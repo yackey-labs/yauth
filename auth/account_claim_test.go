@@ -85,20 +85,83 @@ func whatRemains(t *testing.T, r *memrepo.Repo, uid string) remaining {
 	return out
 }
 
-func TestClaimByTakeoverRemovesEverySignInMethodButKeepsSecondFactors(t *testing.T) {
+func TestClaimByTakeoverRemovesEverythingSetUpBeforeTheProof(t *testing.T) {
 	acct := seedSquattedAccount(t, false)
 
 	claimed, err := ClaimUnverifiedAccount(context.Background(), acct.repo, acct.user, InboxProofTakeover)
 	if err != nil || !claimed {
 		t.Fatalf("claim = (%v, %v); want (true, nil)", claimed, err)
 	}
-	want := remaining{totp: true, backupCodes: true}
-	if got := whatRemains(t, acct.repo, acct.user.ID); got != want {
-		t.Fatalf("a takeover removes every way in but leaves second factors;\n got %+v\nwant %+v", got, want)
+	if got := whatRemains(t, acct.repo, acct.user.ID); got != (remaining{}) {
+		t.Fatalf("a takeover removes every way in, second factors included;\n got %+v", got)
 	}
 	stored, _ := acct.repo.GetUserByID(context.Background(), acct.user.ID)
 	if !stored.EmailVerified || !acct.user.EmailVerified {
 		t.Fatalf("claimed account must read email_verified=true (stored %v, caller's copy %v)", stored.EmailVerified, acct.user.EmailVerified)
+	}
+	if stored.ClaimedAt == nil || acct.user.ClaimedAt == nil {
+		t.Fatalf("a takeover must stamp claimed_at (stored %v, caller's copy %v)", stored.ClaimedAt, acct.user.ClaimedAt)
+	}
+}
+
+// accessCheckingRepo fails the claim if it reaches the sign-in methods while
+// the account can still be used to add one.
+type accessCheckingRepo struct {
+	*memrepo.Repo
+	t *testing.T
+}
+
+func (r accessCheckingRepo) GetPasskeysByUserID(ctx context.Context, userID string) ([]*domain.WebauthnCredential, error) {
+	u, _ := r.GetUserByID(ctx, userID)
+	if u == nil || u.ClaimedAt == nil {
+		r.t.Error("sign-in methods were removed before claimed_at cut off bearer access tokens")
+	}
+	if s, _ := r.GetSessionByTokenHash(ctx, "sess-hash"); s != nil {
+		r.t.Error("sign-in methods were removed while the registrant's session was still live")
+	}
+	return r.Repo.GetPasskeysByUserID(ctx, userID)
+}
+
+func TestClaimByTakeoverCutsOffAccessBeforeRemovingSignInMethods(t *testing.T) {
+	acct := seedSquattedAccount(t, false)
+
+	if _, err := ClaimUnverifiedAccount(context.Background(), accessCheckingRepo{acct.repo, t}, acct.user, InboxProofTakeover); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClaimByTakeoverRemovesMembershipsInOrgsThatCannotVouchForTheAddress(t *testing.T) {
+	ctx := context.Background()
+	acct := seedSquattedAccount(t, false)
+	r := acct.repo
+	uid := acct.user.ID
+	seedOrg(t, r, "org-verified", "Corp", "corp")
+	seedDomain(t, r, "org-verified", "corp.example", domain.DomainVerified, false, true, "member")
+	seedOrg(t, r, "org-joined", "Joined", "joined")
+	seedOrg(t, r, "org-founded", "Founded", "founded")
+	now := time.Now().UTC()
+	for _, m := range []domain.NewMembership{
+		{ID: "m-verified", OrganizationID: "org-verified", UserID: uid, Role: RoleMember, Status: domain.MembershipActive, CreatedAt: now, UpdatedAt: now},
+		{ID: "m-joined", OrganizationID: "org-joined", UserID: uid, Role: RoleMember, Status: domain.MembershipActive, CreatedAt: now, UpdatedAt: now},
+		{ID: "m-founded", OrganizationID: "org-founded", UserID: uid, Role: RoleOwner, Status: domain.MembershipActive, CreatedAt: now, UpdatedAt: now, OwnerRoleAuthorized: true},
+	} {
+		if _, err := r.CreateMembership(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := ClaimUnverifiedAccount(ctx, r, acct.user, InboxProofTakeover); err != nil {
+		t.Fatal(err)
+	}
+
+	kept := map[string]bool{}
+	ms, _ := r.ListMembershipsByUser(ctx, uid)
+	for _, m := range ms {
+		kept[m.OrganizationID] = true
+	}
+	want := map[string]bool{"org-verified": true, "org-founded": true}
+	if len(kept) != len(want) || !kept["org-verified"] || !kept["org-founded"] {
+		t.Fatalf("memberships after the claim = %v; want the verified-domain org and the org it is last owner of (%v)", kept, want)
 	}
 }
 
@@ -115,6 +178,9 @@ func TestClaimByConfirmationKeepsPasswordSessionsAndSecondFactor(t *testing.T) {
 	}
 	if !acct.user.EmailVerified {
 		t.Fatal("claimed account must read email_verified=true")
+	}
+	if acct.user.ClaimedAt != nil {
+		t.Fatal("a verification link must not stamp claimed_at: the registrant's tokens are kept like their password")
 	}
 }
 

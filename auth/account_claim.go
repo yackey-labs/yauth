@@ -8,6 +8,7 @@ import (
 
 	"github.com/yackey-labs/yauth/domain"
 	"github.com/yackey-labs/yauth/repo"
+	"github.com/yackey-labs/yauth/yautherr"
 )
 
 // InboxProof says how the person who controls an account's mailbox has just
@@ -16,14 +17,16 @@ type InboxProof int
 
 const (
 	// InboxProofConfirmation is a followed verification link. The person
-	// confirming may well be the one who registered, so the password and
-	// signed-in sessions stay; every other sign-in method goes.
+	// confirming may well be the one who registered, so the password, signed-in
+	// sessions, tokens, second factors and org memberships stay; passkeys,
+	// social and SSO links and personal API keys go.
 	InboxProofConfirmation InboxProof = iota + 1
 	// InboxProofTakeover is a password reset, a magic link, or a sign-in
-	// through a provider that vouches for the address. The password, sessions
-	// and refresh tokens go too. TOTP and backup codes stay: they never sign
-	// anyone in on their own, and removing them would let a mailbox alone get
-	// past a second factor.
+	// through a provider that vouches for the address. Everything the account
+	// held before the proof goes: the password, sessions, refresh tokens and
+	// bearer access tokens, TOTP and backup codes, and memberships in orgs that
+	// have not verified the address's domain. The account is stamped
+	// domain.User.ClaimedAt.
 	InboxProofTakeover
 )
 
@@ -34,10 +37,14 @@ type AccountClaimRepo interface {
 	repo.SessionRepository
 	repo.PasswordRepository
 	repo.RefreshTokenRepository
+	repo.TOTPRepository
+	repo.BackupCodeRepository
 	repo.PasskeyRepository
 	repo.OAuthAccountRepository
 	repo.ExternalIdentityRepository
 	repo.APIKeyRepository
+	repo.MembershipRepository
+	repo.OrganizationDomainRepository
 }
 
 // ClaimUnverifiedAccount hands an account whose address was never proved to
@@ -46,11 +53,18 @@ type AccountClaimRepo interface {
 // verified.
 //
 // Anyone can register someone else's address and wait. Without this, the
-// passkeys, social and SSO links and API keys they attached survive the real
-// owner's password reset, verification click or first Google sign-in, and keep
-// working afterwards. A link records only an issuer and a subject, not which
-// connection made it, so SSO links are removed whoever made them; a connection
-// that vouches for the address re-links on its next sign-in.
+// passkeys, social and SSO links, API keys, second factors and org memberships
+// they attached survive the real owner's password reset, verification click or
+// first Google sign-in, and keep working afterwards. A link records only an
+// issuer and a subject, not which connection made it, so SSO links are removed
+// whoever made them; a connection that vouches for the address re-links on its
+// next sign-in.
+//
+// A takeover cuts off access before it removes anything, so a session or token
+// the registrant still holds cannot add a sign-in method while the claim runs.
+// A membership the repository refuses to remove because the account is the
+// org's last owner stays, but ClaimedAt keeps it from letting that org's SSO
+// connection sign in (ConnectionMayBindExistingUser).
 //
 // Any repository failure is returned before the address is marked verified,
 // so callers must refuse the sign-in or verification rather than carry on
@@ -59,11 +73,19 @@ func ClaimUnverifiedAccount(ctx context.Context, r AccountClaimRepo, u *domain.U
 	if u == nil || u.EmailVerified {
 		return false, nil
 	}
+	if proof == InboxProofTakeover {
+		if err := cutOffPreProofAccess(ctx, r, u.ID); err != nil {
+			return false, err
+		}
+		if err := removePreProofFactors(ctx, r, u.ID); err != nil {
+			return false, err
+		}
+	}
 	if err := removePreProofSignInMethods(ctx, r, u.ID); err != nil {
 		return false, err
 	}
 	if proof == InboxProofTakeover {
-		if err := removePreProofAccess(ctx, r, u.ID); err != nil {
+		if err := removePreProofMemberships(ctx, r, u.ID, u.Email); err != nil {
 			return false, err
 		}
 	}
@@ -75,6 +97,33 @@ func ClaimUnverifiedAccount(ctx context.Context, r AccountClaimRepo, u *domain.U
 	}
 	*u = updated
 	return true, nil
+}
+
+func cutOffPreProofAccess(ctx context.Context, r AccountClaimRepo, userID string) error {
+	now := time.Now().UTC()
+	if _, err := r.UpdateUser(ctx, userID, domain.UpdateUser{ClaimedAt: &now, UpdatedAt: &now}); err != nil {
+		return fmt.Errorf("claim account: stamp claimed_at: %w", err)
+	}
+	if _, err := r.DeleteUserSessions(ctx, userID); err != nil {
+		return fmt.Errorf("claim account: delete sessions: %w", err)
+	}
+	if _, err := r.RevokeAllUserRefreshTokens(ctx, userID); err != nil {
+		return fmt.Errorf("claim account: revoke refresh tokens: %w", err)
+	}
+	return nil
+}
+
+func removePreProofFactors(ctx context.Context, r AccountClaimRepo, userID string) error {
+	if err := r.DeletePassword(ctx, userID); err != nil {
+		return fmt.Errorf("claim account: delete password: %w", err)
+	}
+	if _, err := r.DeleteTOTPForUser(ctx, userID, nil); err != nil {
+		return fmt.Errorf("claim account: delete totp: %w", err)
+	}
+	if _, err := r.DeleteAllBackupCodesForUser(ctx, userID); err != nil {
+		return fmt.Errorf("claim account: delete backup codes: %w", err)
+	}
+	return nil
 }
 
 func removePreProofSignInMethods(ctx context.Context, r AccountClaimRepo, userID string) error {
@@ -117,15 +166,22 @@ func removePreProofSignInMethods(ctx context.Context, r AccountClaimRepo, userID
 	return nil
 }
 
-func removePreProofAccess(ctx context.Context, r AccountClaimRepo, userID string) error {
-	if err := r.DeletePassword(ctx, userID); err != nil {
-		return fmt.Errorf("claim account: delete password: %w", err)
+func removePreProofMemberships(ctx context.Context, r AccountClaimRepo, userID, email string) error {
+	memberships, err := r.ListMembershipsByUser(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("claim account: list memberships: %w", err)
 	}
-	if _, err := r.DeleteUserSessions(ctx, userID); err != nil {
-		return fmt.Errorf("claim account: delete sessions: %w", err)
-	}
-	if _, err := r.RevokeAllUserRefreshTokens(ctx, userID); err != nil {
-		return fmt.Errorf("claim account: revoke refresh tokens: %w", err)
+	for _, m := range memberships {
+		vouches, err := VerifiedDomainCoversEmail(ctx, r, m.OrganizationID, email)
+		if err != nil {
+			return fmt.Errorf("claim account: domain lookup: %w", err)
+		}
+		if vouches {
+			continue
+		}
+		if err := r.DeleteMembership(ctx, m.ID); err != nil && !errors.Is(err, yautherr.ErrOwnerProtected) {
+			return fmt.Errorf("claim account: delete membership: %w", err)
+		}
 	}
 	return nil
 }

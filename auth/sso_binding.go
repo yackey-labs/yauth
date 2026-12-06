@@ -37,11 +37,16 @@ type SSOBindLookup interface {
 //     JIT so an org that switched self-service provisioning off does not keep
 //     self-serving through its verified domain.
 //
-// localEmail MUST be the resolved local row's stored address, never the
-// asserted claim. On the existing-link branch the claim is arbitrary
-// attacker-supplied text and is not what identified the account; using it would
-// let an org that legitimately verified its own domain vouch for an account
-// that has nothing to do with it.
+// A membership formed before the account was claimed by its mailbox owner
+// (domain.User.PredatesClaim) is no anchor: whoever registered the address
+// could have founded or joined the org, and wired its connection to an IdP of
+// their own.
+//
+// user MUST be the resolved local row, never built from the asserted claims.
+// On the existing-link branch the claim is arbitrary attacker-supplied text and
+// is not what identified the account; using its address would let an org that
+// legitimately verified its own domain vouch for an account that has nothing
+// to do with it.
 //
 // It lives here rather than in either plugin because it was written twice, once
 // per protocol, with byte-identical bodies and no receiver use — and the
@@ -49,8 +54,8 @@ type SSOBindLookup interface {
 // function missing from one of the two files, and needed a follow-up to restore
 // it. One definition means a future third anchor, or a changed JIT gate, cannot
 // land in the OIDC path and miss the SAML one.
-func ConnectionMayBindExistingUser(ctx context.Context, lookup SSOBindLookup, conn *domain.SsoConnection, userID, localEmail string) bool {
-	if conn == nil || lookup == nil {
+func ConnectionMayBindExistingUser(ctx context.Context, lookup SSOBindLookup, conn *domain.SsoConnection, user *domain.User) bool {
+	if conn == nil || lookup == nil || user == nil {
 		return false
 	}
 	// Global, install-admin-wired connections have no organization to belong to
@@ -60,8 +65,8 @@ func ConnectionMayBindExistingUser(ctx context.Context, lookup SSOBindLookup, co
 		return true
 	}
 	// Anchor 1 — fail closed on anything that is not exactly Active.
-	if m, err := lookup.GetMembershipByOrgUser(ctx, conn.OrganizationID, userID); err == nil && m != nil {
-		if m.Status == domain.MembershipActive {
+	if m, err := lookup.GetMembershipByOrgUser(ctx, conn.OrganizationID, user.ID); err == nil && m != nil {
+		if m.Status == domain.MembershipActive && !user.PredatesClaim(m.CreatedAt) {
 			return true
 		}
 	}
@@ -69,6 +74,6 @@ func ConnectionMayBindExistingUser(ctx context.Context, lookup SSOBindLookup, co
 	if !conn.JitProvisioningEnabled {
 		return false
 	}
-	ok, err := VerifiedDomainCoversEmail(ctx, lookup, conn.OrganizationID, localEmail)
+	ok, err := VerifiedDomainCoversEmail(ctx, lookup, conn.OrganizationID, user.Email)
 	return err == nil && ok
 }

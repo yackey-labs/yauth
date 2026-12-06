@@ -147,6 +147,9 @@ func (r *Repo) UpdateUser(ctx context.Context, id string, changes domain.UpdateU
 		params.SetActivatesAt = true
 		params.ActivatesAt = tsPtr(*changes.ActivatesAt)
 	}
+	if changes.ClaimedAt != nil {
+		params.ClaimedAt = tsPtr(changes.ClaimedAt)
+	}
 
 	row, err := r.q.UpdateUserFull(ctx, params)
 	if err != nil {
@@ -2920,6 +2923,7 @@ func userToDomain(m pgxgen.YauthUser) domain.User {
 		SuspendedReason:    m.SuspendedReason,
 		ActivatesAt:        fromTSPtr(m.ActivatesAt),
 		MustChangePassword: m.MustChangePassword,
+		ClaimedAt:          fromTSPtr(m.ClaimedAt),
 		CreatedAt:          fromTS(m.CreatedAt),
 		UpdatedAt:          fromTS(m.UpdatedAt),
 	}

@@ -736,7 +736,7 @@ func (p *ssoSAMLPlugin) resolveOrJITUser(ctx context.Context, host plugin.Plugin
 		// It runs before UpdateExternalIdentityLastLogin: refreshing
 		// last_login_at first would let a refused login still write to another
 		// tenant's identity row.
-		if !auth.ConnectionMayBindExistingUser(ctx, host.Repo(), conn, u.ID, u.Email) {
+		if !auth.ConnectionMayBindExistingUser(ctx, host.Repo(), conn, u) {
 			return "", false, errNotInConnectionOrg
 		}
 		_ = host.Repo().UpdateExternalIdentityLastLogin(ctx, ident.ID, time.Now().UTC())
@@ -783,8 +783,8 @@ func (p *ssoSAMLPlugin) resolveOrJITUser(ctx context.Context, host plugin.Plugin
 		// SamlConnectionConfig.AllowAccountAdoption for why that, and not
 		// "trust the issuer".
 		//
-		// Creating a NEW user is deliberately untouched: it takes over
-		// nothing, so first-time SSO provisioning is unaffected.
+		// Creating a NEW user takes over nothing and does not need this
+		// opt-in; it needs the connection to vouch for the address, below.
 		if !allowAdoption {
 			return "", false, errAdoptionDisallowed
 		}
@@ -798,7 +798,7 @@ func (p *ssoSAMLPlugin) resolveOrJITUser(ctx context.Context, host plugin.Plugin
 		// the account has any relationship to the org doing the adopting. That
 		// is what this asks. Additive: the allowAdoption gate above still
 		// applies.
-		if !auth.ConnectionMayBindExistingUser(ctx, host.Repo(), conn, existing.ID, existing.Email) {
+		if !auth.ConnectionMayBindExistingUser(ctx, host.Repo(), conn, existing) {
 			return "", false, errNotInConnectionOrg
 		}
 		if err := auth.ClaimUnverifiedAccountForConnection(ctx, host.Repo(), conn, existing); err != nil {

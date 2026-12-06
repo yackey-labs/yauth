@@ -232,8 +232,8 @@ func (r *Repo) ListGroupNamesForUser(ctx context.Context, userID string) ([]stri
 	defer r.mu.RUnlock()
 	seen := make(map[string]struct{})
 	var out []string
-	for gid, mem := range r.groupMembers {
-		if _, ok := mem[userID]; !ok {
+	for gid := range r.groupMembers {
+		if !r.groupGrantsLocked(gid, userID) {
 			continue
 		}
 		if g, ok := r.groups[gid]; ok {
@@ -295,11 +295,31 @@ func (r *Repo) UserInAssignedGroup(ctx context.Context, clientID, userID string)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for gid := range r.clientGroups[clientID] {
-		if _, ok := r.groupMembers[gid][userID]; ok {
+		if r.groupGrantsLocked(gid, userID) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// groupGrantsLocked reports whether userID's membership of groupID confers
+// anything: they must be in the group, and must not hold a non-active
+// membership in the group's org. No membership row at all still grants.
+// Callers hold r.mu.
+func (r *Repo) groupGrantsLocked(groupID, userID string) bool {
+	if _, ok := r.groupMembers[groupID][userID]; !ok {
+		return false
+	}
+	g, ok := r.groups[groupID]
+	if !ok {
+		return true
+	}
+	for _, m := range r.memberships {
+		if m.OrganizationID == g.OrganizationID && m.UserID == userID {
+			return m.Status == domain.MembershipActive
+		}
+	}
+	return true
 }
 
 func (r *Repo) AssignClientRole(ctx context.Context, input domain.NewClientRoleAssignment) error {
@@ -358,10 +378,8 @@ func (r *Repo) ResolveUserRolesForClient(ctx context.Context, clientID, userID s
 		if a.UserID != nil && *a.UserID == userID {
 			match = true
 		}
-		if !match && a.GroupID != nil {
-			if _, ok := r.groupMembers[*a.GroupID][userID]; ok {
-				match = true
-			}
+		if !match && a.GroupID != nil && r.groupGrantsLocked(*a.GroupID, userID) {
+			match = true
 		}
 		if match {
 			if _, dup := seen[a.Role]; !dup {

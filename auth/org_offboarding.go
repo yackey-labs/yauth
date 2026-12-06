@@ -24,13 +24,12 @@
 // again) kept their app access and their groups claim.
 //
 // This helper closes it on the write side, where the membership row is
-// deleted, rather than by adding a membership join to the group queries. The
-// read-side fix would be strictly stronger, but it would deny group access in
-// every deployment that uses groups without matching membership rows, and it
-// would drag sqlc regeneration, memrepo, repo/conformance and four
-// *_group_stub_test.go files along with it. Removing the rows at the moment
-// their justification disappears satisfies the invariant the plugins already
-// claim to hold.
+// deleted (or, for SCIM active:false, suspended). The group queries now also
+// skip a group whose org holds a non-active membership for the user, but they
+// cannot see a membership that was deleted outright — a missing row still
+// grants, so deployments that use groups without memberships keep working —
+// so removing the rows at the moment their justification disappears is still
+// what holds the invariant on removal.
 //
 // SCOPE, deliberately: this revokes GROUP rows inside ONE org and nothing
 // else. It does not delete sessions and it does not revoke refresh tokens —

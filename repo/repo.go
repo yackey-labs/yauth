@@ -727,7 +727,9 @@ type GroupRepository interface {
 	ListGroupsForUser(ctx context.Context, orgID, userID string) ([]*domain.Group, error)
 	// ListGroupNamesForUser returns the distinct names of every group the user
 	// belongs to, across all organizations — used to populate the OIDC
-	// "groups" claim.
+	// "groups" claim. A group is skipped while the user's membership in the
+	// group's organization exists but is not active; a user with no
+	// membership row in that organization still gets the group.
 	ListGroupNamesForUser(ctx context.Context, userID string) ([]string, error)
 	IsGroupMember(ctx context.Context, groupID, userID string) (bool, error)
 
@@ -737,7 +739,8 @@ type GroupRepository interface {
 	UnassignClientGroup(ctx context.Context, clientID, groupID string) error
 	ListClientGroups(ctx context.Context, clientID string) ([]*domain.Group, error)
 	// UserInAssignedGroup reports whether userID is a member of any group
-	// assigned to clientID — the /authorize enforcement check.
+	// assigned to clientID — the /authorize enforcement check. Groups are
+	// skipped under the same membership-status rule as ListGroupNamesForUser.
 	UserInAssignedGroup(ctx context.Context, clientID, userID string) (bool, error)
 
 	// SetClientEnforceGroupAssignment toggles the per-client access gate.
@@ -749,7 +752,8 @@ type GroupRepository interface {
 	ListClientRoleAssignments(ctx context.Context, clientID string) ([]*domain.ClientRoleAssignment, error)
 	// ResolveUserRolesForClient returns the distinct role names granted to the
 	// user on the client, directly and via the user's groups — the per-app
-	// "roles" claim.
+	// "roles" claim. Group grants follow the membership-status rule of
+	// ListGroupNamesForUser; direct grants do not depend on membership.
 	ResolveUserRolesForClient(ctx context.Context, clientID, userID string) ([]string, error)
 }
 

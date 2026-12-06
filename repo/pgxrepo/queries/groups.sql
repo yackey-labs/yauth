@@ -52,9 +52,14 @@ ORDER BY g.name;
 SELECT EXISTS(SELECT 1 FROM yauth_group_members WHERE group_id = $1 AND user_id = $2);
 
 -- name: ListGroupNamesForUser :many
+-- A group grants nothing while the user's membership in its org is not active.
 SELECT DISTINCT g.name FROM yauth_groups g
 JOIN yauth_group_members gm ON gm.group_id = g.id
 WHERE gm.user_id = $1
+  AND NOT EXISTS (
+    SELECT 1 FROM yauth_memberships m
+    WHERE m.organization_id = g.organization_id AND m.user_id = gm.user_id AND m.status <> 'active'
+  )
 ORDER BY g.name;
 
 -- name: AssignClientGroup :exec
@@ -72,8 +77,14 @@ WHERE a.client_id = $1
 ORDER BY g.name;
 
 -- name: UserInAssignedGroup :one
+-- A group grants nothing while the user's membership in its org is not active.
 SELECT EXISTS(
   SELECT 1 FROM yauth_client_group_assignments a
   JOIN yauth_group_members gm ON gm.group_id = a.group_id
   WHERE a.client_id = $1 AND gm.user_id = $2
+    AND NOT EXISTS (
+      SELECT 1 FROM yauth_groups g
+      JOIN yauth_memberships m ON m.organization_id = g.organization_id
+      WHERE g.id = gm.group_id AND m.user_id = gm.user_id AND m.status <> 'active'
+    )
 );

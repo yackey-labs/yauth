@@ -88,9 +88,9 @@ func loadOrgGroup(ctx context.Context, host plugin.PluginHost, orgID, groupID st
 // The status check is the fix for a real gap: the test used to be `m == nil`
 // alone, so a SUSPENDED membership — the exact state handleUpdateUser /
 // handlePatchUser write on `active:false` — was still good enough to be
-// written into a group, and a group grants OAuth2 app access via
-// UserInAssignedGroup, which never joins memberships. A deactivated user then
-// held app access the rest of the library refuses them.
+// written into a group. The group reads now ignore groups in an org where the
+// membership is not active, but the row would start granting the moment the
+// membership was reactivated, without the IdP ever having pushed it.
 //
 // It stays a SILENT skip that returns nothing, on purpose. This is called
 // per-member from POST, PUT and PATCH /Groups; turning a skipped member into

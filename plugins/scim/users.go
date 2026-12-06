@@ -1307,6 +1307,13 @@ func (p *scimPlugin) handleDeleteUser(host plugin.PluginHost) http.HandlerFunc {
 		// active:false) so a later re-POST provisions a clean, usable account.
 		_, _ = repo.DeleteUserSessions(ctx, userID)
 		_, _ = repo.RevokeAllUserRefreshTokens(ctx, userID)
+		// If this org's earlier active:false was the last thing holding a
+		// SCIM suspension, removing the membership releases it: another org
+		// that already reactivated the user has no reason to push again.
+		if err := liftScimSuspensionIfClear(ctx, host, userID, time.Now().UTC()); err != nil {
+			host.Logger().Error("scim: failed to lift suspension after deprovision",
+				"org_id", orgID, "user_id", userID, "error", err)
+		}
 		auditScim(ctx, host, principal, "scim_user_deleted", userID)
 		writeScimNoContent(w)
 	}
@@ -1318,6 +1325,12 @@ func (p *scimPlugin) handleDeleteUser(host plugin.PluginHost) http.HandlerFunc {
 // active to true). See applyScimActiveLifecycle.
 const scimSuspendReason = "SCIM deprovisioned"
 
+// errScimGroupRevoke is returned when active:false could not remove the user
+// from the org's groups. It maps to a 500 so the IdP retries the (idempotent)
+// deprovisioning instead of leaving a group row that would grant again once
+// the membership is reactivated.
+var errScimGroupRevoke = errors.New("scim: could not remove the user from the organization's groups")
+
 // applyScimActiveLifecycle maps the SCIM `active` attribute onto the user's
 // *global* lifecycle, not just their membership in one org. SCIM is the
 // workforce system of record: when an IdP de-provisions a user (active:false),
@@ -1326,8 +1339,9 @@ const scimSuspendReason = "SCIM deprovisioned"
 // every refresh token. active:true reverses it, but ONLY for SCIM-originated
 // suspensions — an admin's manual offboard is never silently undone by a
 // routine SCIM sync — and only once no org still has the user's membership
-// suspended. Callers write orgID's membership status first, so a sync from one
-// org cannot undo another org's de-provisioning.
+// suspended (see liftScimSuspensionIfClear). Callers write orgID's membership
+// status first, so a sync from one org cannot undo another org's
+// de-provisioning.
 //
 // active:false also removes the user from orgID's groups, as DELETE does, so
 // that org's group-gated apps and groups claim stop granting them anything
@@ -1351,86 +1365,121 @@ const scimSuspendReason = "SCIM deprovisioned"
 //
 // It is idempotent: a no-op when the user is already in the requested state.
 // Errors from the kill-switch calls are intentionally ignored (best-effort
-// cleanup); only the UpdateUser write is surfaced.
+// cleanup); the user writes and the group removal are surfaced.
 func applyScimActiveLifecycle(ctx context.Context, host plugin.PluginHost, orgID string, u *domain.User, active bool, now time.Time) error {
-	repo := host.Repo()
 	if !active {
-		if err := auth.RevokeOrgGroupMemberships(ctx, repo, orgID, u.ID); err != nil {
+		if err := suspendForScim(ctx, host, u.ID, now); err != nil {
+			return err
+		}
+		if err := auth.RevokeOrgGroupMemberships(ctx, host.Repo(), orgID, u.ID); err != nil {
 			host.Logger().Error("scim: failed to revoke group memberships on deactivation",
 				"org_id", orgID, "user_id", u.ID, "error", err)
+			return errScimGroupRevoke
 		}
-		if u.SuspendedAt == nil {
-			reason := scimSuspendReason
-			nowPtr := &now
-			reasonPtr := &reason
-			if _, err := repo.UpdateUser(ctx, u.ID, domain.UpdateUser{
-				SuspendedAt:     &nowPtr,
-				SuspendedReason: &reasonPtr,
-				UpdatedAt:       &now,
-			}); err != nil {
-				return err
-			}
-		}
-		// Always (re-)assert the kill switch on active:false so a repeated
-		// de-provision still flushes any sessions/tokens minted in between.
-		_, _ = repo.DeleteUserSessions(ctx, u.ID)
-		_, _ = repo.RevokeAllUserRefreshTokens(ctx, u.ID)
-		// Notify the event pipeline (OIDC Back-Channel Logout fan-out, webhooks).
-		uid := u.ID
-		_, _ = host.Emit(ctx, events.AuthEvent{
-			Type: events.EventUserSuspended, UserID: &uid, Timestamp: now,
-		})
 		return nil
 	}
-	// active:true → reactivate, but never silently override an admin offboard.
-	if u.SuspendedAt == nil {
-		return nil
-	}
-	if u.SuspendedReason == nil || *u.SuspendedReason != scimSuspendReason {
-		// Manually-suspended (or unknown-origin) account: leave it locked.
-		// An operator must reactivate via the admin API on purpose.
-		return nil
-	}
-	stillSuspended, err := hasSuspendedMembership(ctx, repo, u.ID)
+	return liftScimSuspensionIfClear(ctx, host, u.ID, now)
+}
+
+// suspendForScim sets a SCIM suspension unless the account is already
+// suspended (keeping an admin's reason), then trips the kill switch. The user
+// is re-read here rather than trusted from the start of the request, so a
+// concurrent reactivation from another org that cleared suspended_at in
+// between is overridden rather than skipped.
+func suspendForScim(ctx context.Context, host plugin.PluginHost, userID string, now time.Time) error {
+	repo := host.Repo()
+	u, err := repo.GetUserByID(ctx, userID)
 	if err != nil {
 		return err
 	}
-	if stillSuspended {
+	if u == nil {
+		return yautherr.ErrNotFound
+	}
+	if u.SuspendedAt == nil {
+		reason := scimSuspendReason
+		nowPtr := &now
+		reasonPtr := &reason
+		if _, err := repo.UpdateUser(ctx, userID, domain.UpdateUser{
+			SuspendedAt:     &nowPtr,
+			SuspendedReason: &reasonPtr,
+			UpdatedAt:       &now,
+		}); err != nil {
+			return err
+		}
+	}
+	// Always (re-)assert the kill switch so a repeated de-provision still
+	// flushes any sessions/tokens minted in between.
+	_, _ = repo.DeleteUserSessions(ctx, userID)
+	_, _ = repo.RevokeAllUserRefreshTokens(ctx, userID)
+	// Notify the event pipeline (OIDC Back-Channel Logout fan-out, webhooks).
+	uid := userID
+	_, _ = host.Emit(ctx, events.AuthEvent{
+		Type: events.EventUserSuspended, UserID: &uid, Timestamp: now,
+	})
+	return nil
+}
+
+// liftScimSuspensionIfClear clears a SCIM-originated suspension once no org
+// still holds the user's membership as suspended and at least one membership
+// is active. It runs on SCIM active:true and after a SCIM DELETE, so the
+// account comes back when the last deprovisioning org reactivates the user
+// or removes them, and stays locked when that org was the user's only one.
+// An admin's suspension is never lifted here.
+//
+// The check and the clear are separate writes, so a concurrent active:false
+// from another org can land in between; the memberships are checked again
+// after the clear and the suspension is put back if one turned up.
+func liftScimSuspensionIfClear(ctx context.Context, host plugin.PluginHost, userID string, now time.Time) error {
+	repo := host.Repo()
+	u, err := repo.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if u == nil {
+		return yautherr.ErrNotFound
+	}
+	if u.SuspendedAt == nil || u.SuspendedReason == nil || *u.SuspendedReason != scimSuspendReason {
+		return nil
+	}
+	ms, err := repo.ListMembershipsByUser(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if anyMembershipIn(ms, domain.MembershipSuspended) || !anyMembershipIn(ms, domain.MembershipActive) {
 		return nil
 	}
 	var nilT *time.Time
 	var nilS *string
-	if _, err := repo.UpdateUser(ctx, u.ID, domain.UpdateUser{
+	if _, err := repo.UpdateUser(ctx, userID, domain.UpdateUser{
 		SuspendedAt:     &nilT,
 		SuspendedReason: &nilS,
 		UpdatedAt:       &now,
 	}); err != nil {
 		return err
 	}
+	ms, err = repo.ListMembershipsByUser(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if anyMembershipIn(ms, domain.MembershipSuspended) {
+		return suspendForScim(ctx, host, userID, now)
+	}
 	// Mirror the suspend path's EventUserSuspended: a re-provision is as
 	// audit- and fan-out-relevant as a deprovision (OIDC Back-Channel
 	// Logout, webhooks), and without it the account silently flips from
 	// suspended to live with no event in the pipeline.
-	uid := u.ID
+	uid := userID
 	_, _ = host.Emit(ctx, events.AuthEvent{
 		Type: events.EventUserUnsuspended, UserID: &uid, Timestamp: now,
 	})
 	return nil
 }
 
-type membershipsByUserLister interface {
-	ListMembershipsByUser(ctx context.Context, userID string) ([]*domain.Membership, error)
-}
-
-func hasSuspendedMembership(ctx context.Context, r membershipsByUserLister, userID string) (bool, error) {
-	ms, err := r.ListMembershipsByUser(ctx, userID)
-	if err != nil {
-		return false, err
-	}
+func anyMembershipIn(ms []*domain.Membership, status domain.MembershipStatus) bool {
 	for _, m := range ms {
-		if m != nil && m.Status == domain.MembershipSuspended {
-			return true, nil
+		if m != nil && m.Status == status {
+			return true
 		}
 	}
-	return false, nil
+	return false
 }

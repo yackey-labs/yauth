@@ -10,6 +10,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/yackey-labs/yauth/auth/safehttp"
 	"github.com/yackey-labs/yauth/events"
 	"github.com/yackey-labs/yauth/plugin"
 )
@@ -48,13 +49,6 @@ func (h *bclEventHandler) Handle(ctx context.Context, e events.AuthEvent) (event
 		}
 	}
 	return events.Continue(), nil
-}
-
-// bclHTTPClient delivers logout_tokens. It does NOT follow redirects: a
-// compromised/misconfigured RP must not be able to 302 the logout_token POST
-// toward an internal address (SSRF defense-in-depth).
-var bclHTTPClient = &http.Client{
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
 // fanOutBackchannelLogout sends a logout_token to every RP the user authorized
@@ -137,6 +131,17 @@ func (p *oauth2Plugin) signLogoutToken(host plugin.PluginHost, audience, userID 
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims(claims)).SignedString(secret)
 }
 
+// newBackchannelLogoutClient builds the client logout_tokens are delivered
+// with. backchannel_logout_uri is whatever the client registered, anonymous
+// DCR included, so delivery goes through the shared egress guard: private and
+// loopback addresses only with AllowPrivateBackchannelLogoutURI, link-local
+// (the cloud metadata service) never, and no redirects, so a public endpoint
+// cannot bounce the POST somewhere internal. The per-delivery deadline is the
+// context in deliverLogoutToken.
+func newBackchannelLogoutClient(allowPrivate bool) *http.Client {
+	return safehttp.Client(allowPrivate, 0, 0)
+}
+
 // deliverLogoutToken POSTs the logout_token to the RP's back-channel logout
 // endpoint as application/x-www-form-urlencoded (OIDC BCL §2.5). Best-effort.
 func (p *oauth2Plugin) deliverLogoutToken(endpoint, clientID, token string) {
@@ -154,7 +159,7 @@ func (p *oauth2Plugin) deliverLogoutToken(endpoint, clientID, token string) {
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	resp, err := bclHTTPClient.Do(req)
+	resp, err := p.bclClient.Do(req)
 	if err != nil {
 		if bclDeliveryHook != nil {
 			bclDeliveryHook(clientID, 0, err)

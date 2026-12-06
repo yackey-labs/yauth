@@ -376,6 +376,7 @@ func validateRateLimits(c *RateLimitConfig) error {
 		{"mfa_verify", c.MFAVerify},
 		{"oauth_token", c.OAuthToken},
 		{"oauth_introspect", c.OAuthIntrospect},
+		{"oauth_device_verify", c.OAuthDeviceVerify},
 	} {
 		if r.rule.Max != nil && *r.rule.Max < 0 {
 			return fmt.Errorf("rate_limit.%s.max must be non-negative (0 means no limit)", r.name)

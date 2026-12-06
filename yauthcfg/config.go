@@ -280,6 +280,7 @@ type SessionConfig struct {
 //	                 POST /mfa/backup-codes/regenerate
 //	oauth_token      POST /oauth/token, POST /oauth/device/code
 //	oauth_introspect POST /oauth/introspect, POST /oauth/revoke
+//	oauth_device_verify POST /oauth/device (device-flow user-code entry)
 //
 // The three MFA management routes join mfa_verify because they check the same
 // six-digit secret via the X-MFA-Code step-up header; sharing the bucket stops
@@ -309,8 +310,9 @@ type RateLimitConfig struct {
 	UnlockRequest  RateLimitRule `yaml:"unlock_request" toml:"unlock_request"`
 	MFAVerify      RateLimitRule `yaml:"mfa_verify" toml:"mfa_verify"`
 
-	OAuthToken      RateLimitRule `yaml:"oauth_token" toml:"oauth_token"`
-	OAuthIntrospect RateLimitRule `yaml:"oauth_introspect" toml:"oauth_introspect"`
+	OAuthToken        RateLimitRule `yaml:"oauth_token" toml:"oauth_token"`
+	OAuthIntrospect   RateLimitRule `yaml:"oauth_introspect" toml:"oauth_introspect"`
+	OAuthDeviceVerify RateLimitRule `yaml:"oauth_device_verify" toml:"oauth_device_verify"`
 }
 
 // RateLimitRule is one (max, window) pair.
@@ -843,6 +845,10 @@ type OAuth2ServerPluginConfig struct {
 	// BackchannelLogoutTimeout bounds each OIDC Back-Channel Logout delivery
 	// (the OP→RP logout_token POST). Empty → the plugin default (5s).
 	BackchannelLogoutTimeout time.Duration `yaml:"backchannel_logout_timeout" toml:"backchannel_logout_timeout"`
+	// AllowPrivateBackchannelLogoutURI lets back-channel logout reach a
+	// backchannel_logout_uri on a loopback or private-network address (an RP
+	// in the same cluster). Default false. Link-local addresses stay refused.
+	AllowPrivateBackchannelLogoutURI bool `yaml:"allow_private_backchannel_logout_uri" toml:"allow_private_backchannel_logout_uri"`
 
 	// RequirePKCE is accepted for backward compatibility but ignored — PKCE
 	// (S256) is always required for the authorization-code flow.

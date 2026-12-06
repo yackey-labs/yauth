@@ -584,6 +584,7 @@ export interface DeliveryJSON {
 
 export interface DiscoveryDoc {
   authorization_endpoint?: string;
+  authorization_response_iss_parameter_supported?: boolean;
   backchannel_logout_session_supported?: boolean;
   backchannel_logout_supported?: boolean;
   /** @nullable */

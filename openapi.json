@@ -1377,6 +1377,9 @@
           "authorization_endpoint": {
             "type": "string"
           },
+          "authorization_response_iss_parameter_supported": {
+            "type": "boolean"
+          },
           "backchannel_logout_session_supported": {
             "type": "boolean"
           },

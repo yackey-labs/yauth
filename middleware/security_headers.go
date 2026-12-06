@@ -5,11 +5,13 @@ import "net/http"
 // defaultCSP is the Content-Security-Policy yauth's own responses carry.
 //
 // INVARIANT this policy depends on: the ONLY HTML that YAuth.Router() serves is
-// oauth2server.writeLoggedOut's logout confirmation page, and that page is
-// fully self-contained — no <script>, <style>, <link>, <img> or <form>, and no
-// route renders an auto-submitting POST form (ssosaml uses the HTTP-Redirect
-// binding for its AuthnRequest). Everything else the router emits is JSON.
-// So `default-src 'none'` and `form-action 'none'` cost nothing today.
+// oauth2server's two end_session pages. writeLoggedOut's "logged out" page is
+// fully self-contained — no <script>, <style>, <link>, <img> or <form> — and
+// writeLogoutConfirmation's sign-out prompt, whose one <form> posts back to
+// end_session, sets its own policy allowing exactly that. No route renders an
+// auto-submitting POST form (ssosaml uses the HTTP-Redirect binding for its
+// AuthnRequest). Everything else the router emits is JSON. So
+// `default-src 'none'` and `form-action 'none'` cost nothing today.
 //
 // If a future router-served document needs subresources, it must either narrow
 // this constant or set its own Content-Security-Policy header before the

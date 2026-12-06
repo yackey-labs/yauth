@@ -119,6 +119,10 @@ func TestDiscovery_AgreesWithAuthServerMetadata(t *testing.T) {
 		t.Fatalf("registration_endpoint presence disagrees: oidc=%v oauth=%v (DCR is disabled on this server)",
 			oidcDoc["registration_endpoint"], oauthDoc["registration_endpoint"])
 	}
+	if oidcDoc["authorization_response_iss_parameter_supported"] != true || oauthDoc["authorization_response_iss_parameter_supported"] != true {
+		t.Fatalf("authorization_response_iss_parameter_supported: oidc=%v oauth=%v, want true in both",
+			oidcDoc["authorization_response_iss_parameter_supported"], oauthDoc["authorization_response_iss_parameter_supported"])
+	}
 	for _, field := range []string{"grant_types_supported", "scopes_supported", "code_challenge_methods_supported"} {
 		if !sameStringSet(oidcDoc[field], oauthDoc[field]) {
 			t.Fatalf("%s disagrees: oidc=%v oauth=%v", field, oidcDoc[field], oauthDoc[field])

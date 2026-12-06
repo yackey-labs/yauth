@@ -29,6 +29,9 @@ type discoveryDoc struct {
 	ClaimsSupported                   []string `json:"claims_supported,omitempty"`
 	BackchannelLogoutSupported        bool     `json:"backchannel_logout_supported,omitempty"`
 	BackchannelLogoutSessionSupported bool     `json:"backchannel_logout_session_supported,omitempty"`
+	// AuthorizationResponseISSParameterSupported (RFC 9207) is set with the
+	// other oauth2-server fields so the two metadata documents agree.
+	AuthorizationResponseISSParameterSupported bool `json:"authorization_response_iss_parameter_supported,omitempty"`
 }
 
 // discoveryInput has no fields — GET /.well-known/openid-configuration takes
@@ -106,6 +109,7 @@ func (p *oidcPlugin) discovery(host plugin.PluginHost, api huma.API, prefix stri
 		// (no sid), so session-based logout is not advertised.
 		doc.BackchannelLogoutSupported = true
 		doc.BackchannelLogoutSessionSupported = false
+		doc.AuthorizationResponseISSParameterSupported = true
 	}
 
 	return &discoveryOutput{CacheControl: "public, max-age=300", Body: doc}

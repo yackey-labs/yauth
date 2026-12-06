@@ -373,6 +373,30 @@ func (q *Queries) GetOIDCNonceByHash(ctx context.Context, nonceHash string) (Yau
 	return i, err
 }
 
+const getUsedAuthorizationCodeByHash = `-- name: GetUsedAuthorizationCodeByHash :one
+SELECT id, code_hash, client_id, user_id, scopes, redirect_uri, code_challenge, code_challenge_method, expires_at, used, nonce, created_at FROM yauth_authorization_codes WHERE code_hash = $1 AND used = true LIMIT 1
+`
+
+func (q *Queries) GetUsedAuthorizationCodeByHash(ctx context.Context, codeHash string) (YauthAuthorizationCode, error) {
+	row := q.db.QueryRow(ctx, getUsedAuthorizationCodeByHash, codeHash)
+	var i YauthAuthorizationCode
+	err := row.Scan(
+		&i.ID,
+		&i.CodeHash,
+		&i.ClientID,
+		&i.UserID,
+		&i.Scopes,
+		&i.RedirectUri,
+		&i.CodeChallenge,
+		&i.CodeChallengeMethod,
+		&i.ExpiresAt,
+		&i.Used,
+		&i.Nonce,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const listBannedOAuth2Clients = `-- name: ListBannedOAuth2Clients :many
 SELECT id, client_id, client_secret_hash, redirect_uris, client_name, grant_types, scopes, is_public, created_at, token_endpoint_auth_method, public_key_pem, jwks_uri, banned_at, banned_reason, enforce_group_assignment, post_logout_redirect_uris, backchannel_logout_uri, backchannel_logout_session_required, dynamically_registered, last_used_at, initiate_login_uri, client_uri, logo_uri FROM yauth_oauth2_clients WHERE banned_at IS NOT NULL ORDER BY banned_at DESC
 `

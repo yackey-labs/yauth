@@ -1,14 +1,20 @@
 package oauth2server
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"html/template"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/lestrrat-go/jwx/v3/jwk"
 
 	"github.com/yackey-labs/yauth/auth"
+	"github.com/yackey-labs/yauth/domain"
 	"github.com/yackey-labs/yauth/plugin"
 	"github.com/yackey-labs/yauth/yautherr"
 )
@@ -16,6 +22,15 @@ import (
 // handleEndSession implements the OIDC RP-Initiated Logout 1.0 end_session
 // endpoint. It logs out the End-User's current browser session and, when a
 // validated post_logout_redirect_uri is supplied, redirects back to the RP.
+//
+// Signing out is a state change any page can link to, so a signed-in user is
+// only signed out at once when the request carries a valid id_token_hint for
+// that same user (§2: the hint is how the RP shows it is acting for them).
+// Without one, or with a hint that does not verify, the user is shown a
+// confirmation page and signed out only when they submit it (§3: the OP
+// "SHOULD ask the End-User whether to log out"). A hint naming a different
+// user than the one signed in is refused outright. With no session there is
+// nothing to protect and the request proceeds as before.
 //
 // Security: a post_logout_redirect_uri is honored ONLY when it exactly matches
 // one registered for the client identified by id_token_hint (its aud) or the
@@ -37,69 +52,158 @@ func (p *oauth2Plugin) handleEndSession(host plugin.PluginHost) http.HandlerFunc
 
 		// Identify the client (for redirect validation) and whether the hint
 		// was cryptographically valid.
-		var clientID string
+		var clientID, hintSubject string
 		hintValid := true
 		if idTokenHint != "" {
 			claims, err := verifyIDTokenHint(host, idTokenHint)
 			if err != nil {
 				// A bad hint MUST NOT be trusted to authorize a redirect.
 				hintValid = false
-			} else if aud, ok := claims["aud"].(string); ok {
-				clientID = aud
+			} else {
+				clientID, _ = claims["aud"].(string)
+				hintSubject, _ = claims["sub"].(string)
 			}
 		}
 		if clientID == "" && clientIDParam != "" {
 			clientID = clientIDParam
+		}
+		dest, redirectErr := postLogoutDestination(r.Context(), host, postLogoutRedirectURI, state, hintValid, clientID)
+
+		var rawSession string
+		if c, err := r.Cookie(host.CookieName()); err == nil {
+			rawSession = c.Value
+		}
+		var session *domain.Session
+		if rawSession != "" {
+			session, _ = host.Repo().GetSessionByTokenHash(r.Context(), auth.HashToken(rawSession))
+		}
+		if session != nil {
+			switch {
+			case idTokenHint != "" && hintValid:
+				if hintSubject != session.UserID {
+					writeOAuthError(w, "invalid_request", "id_token_hint was issued for a different user than the one signed in")
+					return
+				}
+			case r.Method == http.MethodPost && constantTimeStringEq(r.PostForm.Get("confirm"), endSessionConfirmation(rawSession)):
+			default:
+				writeLogoutConfirmation(w, endSessionConfirmation(rawSession), r.Form, dest)
+				return
+			}
 		}
 
 		// Terminate the current browser session (instant local logout). This is
 		// RP-Initiated Logout only — we do NOT fan out Back-Channel Logout here
 		// (a sub-only logout_token would kill the user's other devices); BCL is
 		// reserved for offboarding (suspend/ban/SCIM-deprovision).
-		if c, err := r.Cookie(host.CookieName()); err == nil && c.Value != "" {
-			_, _ = host.Repo().DeleteSession(r.Context(), auth.HashToken(c.Value))
+		if rawSession != "" {
+			_, _ = host.Repo().DeleteSession(r.Context(), auth.HashToken(rawSession))
 		}
 		http.SetCookie(w, auth.ClearSessionCookie(endSessionCookieOptions(host, r)))
 
-		// No redirect requested → render a minimal logged-out page.
-		if postLogoutRedirectURI == "" {
+		if redirectErr != nil {
+			writeOAuthError(w, redirectErr.code, redirectErr.desc)
+			return
+		}
+		if dest == "" {
 			writeLoggedOut(w)
 			return
 		}
-
-		// A redirect was requested but the hint (if any) was invalid, or we
-		// cannot identify the client → refuse to redirect (open-redirect guard).
-		if !hintValid || clientID == "" {
-			writeOAuthError(w, "invalid_request", "post_logout_redirect_uri requires a valid id_token_hint or client_id")
-			return
-		}
-
-		client, err := host.Repo().GetOAuth2ClientByClientID(r.Context(), clientID)
-		if err != nil {
-			if errors.Is(err, yautherr.ErrNotFound) {
-				writeOAuthError(w, "invalid_request", "unknown client")
-				return
-			}
-			writeOAuthError(w, "server_error", "lookup client")
-			return
-		}
-		if !uriRegistered(decodeScopes(client.PostLogoutRedirectURIs), postLogoutRedirectURI) {
-			writeOAuthError(w, "invalid_request", "post_logout_redirect_uri not registered for client")
-			return
-		}
-
-		// Validated: redirect back to the RP, echoing state if present.
-		dest := postLogoutRedirectURI
-		if state != "" {
-			if u, perr := url.Parse(dest); perr == nil {
-				q := u.Query()
-				q.Set("state", state)
-				u.RawQuery = q.Encode()
-				dest = u.String()
-			}
-		}
 		http.Redirect(w, r, dest, http.StatusFound)
 	}
+}
+
+// postLogoutDestination validates a requested post_logout_redirect_uri and
+// returns where to send the browser after sign-out, with state echoed. Both
+// results are empty when no redirect was requested.
+func postLogoutDestination(ctx context.Context, host plugin.PluginHost, uri, state string, hintValid bool, clientID string) (string, *authErr) {
+	if uri == "" {
+		return "", nil
+	}
+	// A redirect was requested but the hint (if any) was invalid, or we
+	// cannot identify the client → refuse to redirect (open-redirect guard).
+	if !hintValid || clientID == "" {
+		return "", &authErr{"invalid_request", "post_logout_redirect_uri requires a valid id_token_hint or client_id"}
+	}
+	client, err := host.Repo().GetOAuth2ClientByClientID(ctx, clientID)
+	if err != nil {
+		if errors.Is(err, yautherr.ErrNotFound) {
+			return "", &authErr{"invalid_request", "unknown client"}
+		}
+		return "", &authErr{"server_error", "lookup client"}
+	}
+	if !uriRegistered(decodeScopes(client.PostLogoutRedirectURIs), uri) {
+		return "", &authErr{"invalid_request", "post_logout_redirect_uri not registered for client"}
+	}
+	if state == "" {
+		return uri, nil
+	}
+	u, err := url.Parse(uri)
+	if err != nil {
+		return uri, nil
+	}
+	q := u.Query()
+	q.Set("state", state)
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
+// endSessionConfirmation is the value the confirmation form must post back.
+// It is derived from the raw session cookie, which only the user's browser
+// holds, so a page elsewhere cannot forge the confirming POST; and it is not
+// the stored session hash, so the database does not hold it either.
+func endSessionConfirmation(rawSession string) string {
+	sum := sha256.Sum256([]byte("yauth end_session confirmation\x00" + rawSession))
+	return hex.EncodeToString(sum[:])
+}
+
+var logoutConfirmationPage = template.Must(template.New("confirm").Parse(`<!doctype html><html><head><meta charset="utf-8"><title>Sign out?</title></head><body><form method="post"><p>Do you want to sign out?</p><input type="hidden" name="confirm" value="{{.Confirm}}">{{range .Carry}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}<button type="submit">Sign out</button></form></body></html>`))
+
+// endSessionParams are the request parameters the confirmation form carries
+// through to the confirming POST.
+var endSessionParams = []string{"id_token_hint", "post_logout_redirect_uri", "state", "client_id"}
+
+// writeLogoutConfirmation renders the page that asks the user to confirm
+// sign-out. Its own Content-Security-Policy replaces the router default
+// (see middleware.defaultCSP): the form must be allowed to post back here,
+// and, when a validated redirect follows, browsers that check form-action on
+// redirects must be allowed to land on the RP.
+func writeLogoutConfirmation(w http.ResponseWriter, confirm string, form url.Values, dest string) {
+	type field struct{ Name, Value string }
+	data := struct {
+		Confirm string
+		Carry   []field
+	}{Confirm: confirm}
+	for _, name := range endSessionParams {
+		if v := form.Get(name); v != "" {
+			data.Carry = append(data.Carry, field{name, v})
+		}
+	}
+	formAction := "'self'"
+	if src := cspSource(dest); src != "" {
+		formAction += " " + src
+	}
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'; default-src 'none'; base-uri 'none'; form-action "+formAction)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_ = logoutConfirmationPage.Execute(w, data)
+}
+
+// cspSource is the CSP source expression for dest: its origin for http(s),
+// its scheme for anything else (a native app's custom scheme). It is empty
+// when dest is empty or unparseable.
+func cspSource(dest string) string {
+	u, err := url.Parse(dest)
+	if err != nil || u.Scheme == "" {
+		return ""
+	}
+	if u.Scheme == "http" || u.Scheme == "https" {
+		if u.Host == "" || strings.ContainsAny(u.Host, " ;'") {
+			return ""
+		}
+		return u.Scheme + "://" + u.Host
+	}
+	return u.Scheme + ":"
 }
 
 // uriRegistered reports whether candidate exactly matches one of the registered
@@ -127,11 +231,11 @@ func uriRegistered(registered []string, candidate string) bool {
 // writeLoggedOut renders a minimal HTML confirmation for a browser-facing
 // logout with no redirect target.
 //
-// This is the ONLY HTML YAuth.Router() serves, and middleware.defaultCSP is
-// written for it: the markup below is fully self-contained (no script, style,
-// link, img or form), which is what makes a `default-src 'none'` router-wide
-// CSP free. If this page ever grows a subresource, narrow defaultCSP or set a
-// Content-Security-Policy header here — the middleware only fills in headers a
+// middleware.defaultCSP is written for this page: the markup below is fully
+// self-contained (no script, style, link, img or form), which is what makes a
+// `default-src 'none'` router-wide CSP free. If this page ever grows a
+// subresource, narrow defaultCSP or set a Content-Security-Policy header here,
+// as writeLogoutConfirmation does — the middleware only fills in headers a
 // handler left unset, so a value written here wins.
 func writeLoggedOut(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

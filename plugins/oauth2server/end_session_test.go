@@ -150,7 +150,6 @@ func TestEndSession_InvalidHintNoRedirect(t *testing.T) {
 	q.Set("id_token_hint", "not.a.valid.jwt")
 	q.Set("post_logout_redirect_uri", "https://app.example/after-logout")
 	req, _ := http.NewRequest(http.MethodGet, h.srv.URL+"/api/auth/oauth/end_session?"+q.Encode(), nil)
-	req.AddCookie(&http.Cookie{Name: "yauth_session", Value: userCookie})
 
 	res, err := noRedirectClient().Do(req)
 	if err != nil {
@@ -162,27 +161,5 @@ func TestEndSession_InvalidHintNoRedirect(t *testing.T) {
 	}
 	if res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid hint, got %d", res.StatusCode)
-	}
-}
-
-// TestEndSession_NoRedirectLogsOut proves end_session with no redirect target
-// still terminates the session and returns a 200 logged-out page.
-func TestEndSession_NoRedirectLogsOut(t *testing.T) {
-	h := newHarness(t)
-	userID, userCookie := h.seedUser(t, "alice@idp.test", "user")
-
-	req, _ := http.NewRequest(http.MethodGet, h.srv.URL+"/api/auth/oauth/end_session", nil)
-	req.AddCookie(&http.Cookie{Name: "yauth_session", Value: userCookie})
-
-	res, err := noRedirectClient().Do(req)
-	if err != nil {
-		t.Fatalf("end_session: %v", err)
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200, got %d", res.StatusCode)
-	}
-	if h.userHasSession(t, userID) {
-		t.Fatalf("expected session terminated")
 	}
 }

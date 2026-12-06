@@ -184,6 +184,13 @@ const (
 	// separate and more generous bucket — sharing one with /oauth/token
 	// would let login traffic starve introspection from the same address.
 	RateLimitOAuthIntrospect RateLimitOp = "oauth_introspect"
+	// RateLimitOAuthDeviceVerify meters POST /oauth/device, where a signed-in
+	// user types the user_code a device showed them. A user_code is short by
+	// design, so this is the route someone guessing codes would hammer to
+	// approve another person's device for themselves. oauth2server also keeps
+	// a per-user budget on the same route, so changing address does not reset
+	// the count.
+	RateLimitOAuthDeviceVerify RateLimitOp = "oauth_device_verify"
 )
 
 // RateLimitConfigurer is the optional extension a PluginHost implements to

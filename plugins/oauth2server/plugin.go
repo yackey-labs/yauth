@@ -132,6 +132,14 @@ type Config struct {
 	// (SSRF protection). Set true only in development/test environments where
 	// local JWKS endpoints are needed.
 	AllowPrivateNetworkJWKSURI bool
+	// AllowPrivateBackchannelLogoutURI lets back-channel logout deliveries
+	// reach a backchannel_logout_uri on a loopback or private-network address.
+	// Default: false. The logout_token POST goes through auth/safehttp, so a
+	// client (one registered through anonymous DCR included) cannot point it at
+	// an internal service. Link-local addresses such as the cloud metadata
+	// service stay refused even when this is true. Set it for an RP that runs
+	// in the same cluster as yauth, or in development.
+	AllowPrivateBackchannelLogoutURI bool
 	// BackchannelLogoutTimeout bounds each OIDC Back-Channel Logout delivery
 	// (the OP→RP logout_token POST). Default: 5s. Delivery is best-effort and
 	// asynchronous; this only caps how long a single attempt may hang.
@@ -190,6 +198,10 @@ type oauth2Plugin struct {
 	// sweepOnce guards one-time start of the stale-DCR-client sweep goroutine.
 	sweepOnce sync.Once
 
+	// bclClient delivers back-channel logout tokens; see
+	// newBackchannelLogoutClient.
+	bclClient *http.Client
+
 	// fedGrants* hold the in-process one-time grant store for the guided
 	// federation handshake (see federate_handshake.go).
 	fedGrantsOnce sync.Once
@@ -226,9 +238,10 @@ func New(cfg Config) plugin.Plugin {
 		cfg.DCRStaleSweepInterval = 24 * time.Hour
 	}
 	return &oauth2Plugin{
-		cfg:     cfg,
-		pending: map[string]*pendingRequest{},
-		jwks:    map[string]*jwksEntry{},
+		cfg:       cfg,
+		pending:   map[string]*pendingRequest{},
+		jwks:      map[string]*jwksEntry{},
+		bclClient: newBackchannelLogoutClient(cfg.AllowPrivateBackchannelLogoutURI),
 	}
 }
 

@@ -150,6 +150,10 @@ type RateLimitConfig struct {
 	// ONE source of truth for the number.
 	OAuthToken      RateLimitRule
 	OAuthIntrospect RateLimitRule
+	// OAuthDeviceVerify covers POST /oauth/device, the user-code entry of the
+	// device flow. See plugin.RateLimitOAuthDeviceVerify. Like the two above it
+	// has no value here, so oauth2server's own default applies.
+	OAuthDeviceVerify RateLimitRule
 }
 
 // Rule returns the rule configured for op, and whether op is one this
@@ -173,6 +177,8 @@ func (c RateLimitConfig) Rule(op plugin.RateLimitOp) (RateLimitRule, bool) {
 		return c.OAuthToken, true
 	case plugin.RateLimitOAuthIntrospect:
 		return c.OAuthIntrospect, true
+	case plugin.RateLimitOAuthDeviceVerify:
+		return c.OAuthDeviceVerify, true
 	}
 	return RateLimitRule{}, false
 }

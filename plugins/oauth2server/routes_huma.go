@@ -249,6 +249,12 @@ func (p *oauth2Plugin) registerRoutes(host plugin.PluginHost, api huma.API, mw *
 	// and corrupt the chain of every other route sharing it.
 	tokenChain := append(huma.Middlewares{middleware.RateLimitHuma(tokenRL)}, public...)
 	introspectChain := append(huma.Middlewares{middleware.RateLimitHuma(introspectRL)}, public...)
+	// User-code entry is the guessing surface of the device flow: a short
+	// code typed by a signed-in user approves somebody's device for them.
+	// The per-IP bucket goes outermost like the two above; the per-user
+	// bucket lives in handleDeviceVerify, after the user is known.
+	deviceVerifyRL := plugin.RateLimitFor(host, plugin.RateLimitOAuthDeviceVerify, deviceVerifyPerIPMax, time.Minute)
+	deviceVerifyChain := append(huma.Middlewares{middleware.RateLimitHuma(deviceVerifyRL)}, authed...)
 
 	tag := []string{"oauth2"}
 	sessionSec := []map[string][]string{{"sessionCookie": {}}}
@@ -386,8 +392,8 @@ func (p *oauth2Plugin) registerRoutes(host plugin.PluginHost, api huma.API, mw *
 
 	// --- device flow ---
 	reg("oauth2-device-authorize", http.MethodPost, "/oauth/device/code", "OAuth2 device authorization (RFC 8628)", publicSec, tokenChain, p.handleDeviceAuth(host))
-	reg("oauth2-device-verify", http.MethodPost, "/oauth/device", "Approve a device authorization", sessionSec, authed, p.handleDeviceVerify(host))
-	reg("oauth2-device-verify-get", http.MethodGet, "/oauth/device", "Device verification page", sessionSec, authed, p.handleDeviceVerify(host))
+	reg("oauth2-device-verify", http.MethodPost, "/oauth/device", "Approve a device authorization", sessionSec, deviceVerifyChain, p.handleDeviceVerify(host))
+	reg("oauth2-device-verify-get", http.MethodGet, "/oauth/device", "Device verification page", sessionSec, deviceVerifyChain, p.handleDeviceVerify(host))
 
 	// --- RFC 7591 dynamic client registration (opt-in, self-gating) ---
 	// The handler enforces its own split policy (anonymous loopback public

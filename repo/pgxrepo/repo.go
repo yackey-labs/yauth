@@ -1465,6 +1465,15 @@ func (r *Repo) ConsumeAuthorizationCode(ctx context.Context, codeHash string) (*
 	return &ac, nil
 }
 
+func (r *Repo) GetUsedAuthorizationCodeByHash(ctx context.Context, codeHash string) (*domain.AuthorizationCode, error) {
+	row, err := r.q.GetUsedAuthorizationCodeByHash(ctx, codeHash)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	ac := authCodeToDomain(row)
+	return &ac, nil
+}
+
 func (r *Repo) MarkAuthorizationCodeUsed(ctx context.Context, id string) error {
 	n, err := r.q.MarkAuthorizationCodeUsed(ctx, id)
 	if err != nil {

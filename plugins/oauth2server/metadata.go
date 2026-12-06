@@ -28,6 +28,9 @@ type authServerMetadata struct {
 	IDTokenSigningAlgValuesSupported           []string `json:"id_token_signing_alg_values_supported,omitempty"`
 	CodeChallengeMethodsSupported              []string `json:"code_challenge_methods_supported"`
 	ScopesSupported                            []string `json:"scopes_supported,omitempty"`
+	// AuthorizationResponseISSParameterSupported is RFC 9207 §3: every
+	// authorization response, success or error, carries iss.
+	AuthorizationResponseISSParameterSupported bool `json:"authorization_response_iss_parameter_supported"`
 }
 
 // handleAuthServerMetadata returns the RFC 8414 metadata document for
@@ -69,6 +72,8 @@ func (p *oauth2Plugin) handleAuthServerMetadata(host plugin.PluginHost) http.Han
 			// servers, so an RP that read this one refused to request a scope
 			// it was entitled to.
 			ScopesSupported: []string{"openid", "email", "profile", "groups"},
+
+			AuthorizationResponseISSParameterSupported: true,
 		}
 
 		if signer := host.JWTSigner(); signer != nil {

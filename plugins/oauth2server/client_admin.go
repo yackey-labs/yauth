@@ -179,6 +179,20 @@ func toClientJSON(c domain.OAuth2Client) clientJSON {
 // its cache expires, so an edit here would not hold. A ban, group gating and
 // the fields the document does not set (logout URIs, initiate_login_uri,
 // logo_uri) stay editable.
+// isMetadataDocumentClient reports whether clientID names a metadata document
+// client. An unknown client is not one; any other lookup failure is returned,
+// so an edit guard built on it fails closed.
+func isMetadataDocumentClient(ctx context.Context, host plugin.PluginHost, clientID string) (bool, error) {
+	c, err := host.Repo().GetOAuth2ClientByClientID(ctx, clientID)
+	switch {
+	case errors.Is(err, yautherr.ErrNotFound):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return c.ClientIDMetadataDocument, nil
+}
+
 func errMetadataDocumentClientEdit() error {
 	return huma.Error409Conflict("this client's client_uri and keys come from its metadata document and cannot be edited here")
 }
@@ -354,8 +368,11 @@ func (p *oauth2Plugin) handlePatchClient(host plugin.PluginHost) func(context.Co
 		id := in.ID
 
 		if req.editsDocumentDerivedFields() {
-			cur, err := host.Repo().GetOAuth2ClientByClientID(ctx, id)
-			if err == nil && cur.ClientIDMetadataDocument {
+			isDocument, err := isMetadataDocumentClient(ctx, host, id)
+			if err != nil {
+				return nil, huma.Error500InternalServerError("client lookup failed")
+			}
+			if isDocument {
 				return nil, errMetadataDocumentClientEdit()
 			}
 		}
@@ -557,7 +574,12 @@ func (p *oauth2Plugin) handleRotatePublicKey(host plugin.PluginHost) http.Handle
 			return
 		}
 		id := r.PathValue("id")
-		if cur, err := host.Repo().GetOAuth2ClientByClientID(r.Context(), id); err == nil && cur.ClientIDMetadataDocument {
+		isDocument, err := isMetadataDocumentClient(r.Context(), host, id)
+		if err != nil {
+			writeOAuthError(w, "server_error", "client lookup failed")
+			return
+		}
+		if isDocument {
 			writeJSON(w, http.StatusConflict, oauthError{Error: "invalid_request", ErrorDescription: "this client's keys come from its metadata document and cannot be rotated here"})
 			return
 		}

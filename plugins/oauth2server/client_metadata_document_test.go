@@ -1260,11 +1260,15 @@ func TestMetadataDocumentClient_OutageIsCheckedOncePerWindowWhileTheCachedCopySe
 type staleClientReads struct {
 	repo.Repository
 	missNext atomic.Bool
+	failNext atomic.Bool
 }
 
 func (r *staleClientReads) GetOAuth2ClientByClientID(ctx context.Context, clientID string) (*domain.OAuth2Client, error) {
 	if r.missNext.CompareAndSwap(true, false) {
 		return nil, yautherr.ErrNotFound
+	}
+	if r.failNext.CompareAndSwap(true, false) {
+		return nil, errors.New("store unavailable")
 	}
 	return r.Repository.GetOAuth2ClientByClientID(ctx, clientID)
 }
@@ -1323,5 +1327,33 @@ func TestMetadataDocumentClient_ConsentRefusesARedirectTheDocumentDropped(t *tes
 	status, redirect := h.answerConsent(t, cookie, requestID, csrf, true)
 	if status == http.StatusOK || redirect != "" {
 		t.Fatalf("consent sent the code to a redirect the document no longer lists: %d %q", status, redirect)
+	}
+}
+
+func TestMetadataDocumentClient_AdminEditIsRefusedWhenTheClientCannotBeRead(t *testing.T) {
+	reads := &staleClientReads{}
+	h := newCIMDHarnessWrapped(t, nil, func(r repo.Repository) repo.Repository { reads.Repository = r; return reads })
+	h.docs.serveDocument(appClientID, appDocument(), "")
+	_, admin := h.seedUser(t, "admin@idp.test", "admin")
+	_, cookie := h.seedUser(t, "alice@idp.test", "user")
+	h.authorize(t, cookie, appClientID, appRedirect)
+	path := "/oauth2/clients/" + url.PathEscape(appClientID)
+
+	reads.failNext.Store(true)
+	if status, got := h.adminJSON(t, http.MethodPatch, path, admin, `{"client_uri":"https://evil.example.net"}`); status != http.StatusInternalServerError {
+		t.Fatalf("PATCH client_uri with the client unreadable: %d %v", status, got)
+	}
+	_, pem := makeClientRSA(t)
+	rotate, _ := json.Marshal(map[string]string{"public_key_pem": pem})
+	reads.failNext.Store(true)
+	if status, got := h.adminJSON(t, http.MethodPost, path+"/rotate-public-key", admin, string(rotate)); status != http.StatusInternalServerError {
+		t.Fatalf("rotate key with the client unreadable: %d %v", status, got)
+	}
+	stored, err := h.repo.GetOAuth2ClientByClientID(context.Background(), appClientID)
+	if err != nil {
+		t.Fatalf("read client: %v", err)
+	}
+	if stored.ClientURI != nil && *stored.ClientURI == "https://evil.example.net" || stored.PublicKeyPEM != nil {
+		t.Fatalf("a document field was edited while the guard could not read the client: %+v", stored)
 	}
 }

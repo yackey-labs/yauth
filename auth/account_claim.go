@@ -68,6 +68,11 @@ type AccountClaimRepo interface {
 //
 // A takeover cuts off access before it removes anything, so a session or token
 // the registrant still holds cannot add a sign-in method while the claim runs.
+// It cuts off access again, with a later ClaimedAt, once the password and
+// sign-in methods are gone: a sign-in that checked the old password or passkey
+// before its removal may have minted a session, refresh token or access token
+// in between. Memberships are removed after that second cut-off, so one formed
+// in the gap is removed too, or voided if the repository keeps it.
 // A membership the repository refuses to remove because the account is the
 // org's last owner stays, but MembershipVoidedByClaim keeps it from giving
 // that org any say over the account.
@@ -98,6 +103,10 @@ func ClaimUnverifiedAccount(ctx context.Context, r AccountClaimRepo, u *domain.U
 		return false, err
 	}
 	if proof == InboxProofTakeover {
+		claimedAt = time.Now().UTC().Truncate(time.Microsecond)
+		if err := cutOffPreProofAccess(ctx, r, u.ID, claimedAt); err != nil {
+			return false, err
+		}
 		if err := removePreProofMemberships(ctx, r, u.ID, u.Email); err != nil {
 			return false, err
 		}

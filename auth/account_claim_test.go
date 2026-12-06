@@ -140,6 +140,60 @@ func TestClaimByTakeoverCutsOffAccessBeforeRemovingSignInMethods(t *testing.T) {
 	}
 }
 
+// signInDuringClaimRepo plays a registrant whose sign-in checked the old
+// password before the claim removed it and finishes while the claim is still
+// removing sign-in methods: it mints a session, a refresh token and an access
+// token, and joins an org through that session.
+type signInDuringClaimRepo struct {
+	*memrepo.Repo
+	t        *testing.T
+	signedIn time.Time
+}
+
+func (r *signInDuringClaimRepo) GetPasskeysByUserID(ctx context.Context, userID string) ([]*domain.WebauthnCredential, error) {
+	if r.signedIn.IsZero() {
+		r.signedIn = time.Now().UTC()
+		steps := []error{
+			r.CreateSession(ctx, domain.NewSession{ID: "late-s", UserID: userID, TokenHash: "late-sess-hash", ExpiresAt: r.signedIn.Add(time.Hour), CreatedAt: r.signedIn}),
+			r.CreateRefreshToken(ctx, domain.NewRefreshToken{ID: "late-rt", UserID: userID, TokenHash: "late-rt-hash", FamilyID: "late-fam", ExpiresAt: r.signedIn.Add(time.Hour), CreatedAt: r.signedIn}),
+		}
+		for _, err := range steps {
+			if err != nil {
+				r.t.Fatal(err)
+			}
+		}
+		seedOrg(r.t, r.Repo, "org-joined-late", "Late", "late")
+		if _, err := r.CreateMembership(ctx, domain.NewMembership{ID: "m-late", OrganizationID: "org-joined-late", UserID: userID, Role: RoleMember, Status: domain.MembershipActive, CreatedAt: r.signedIn, UpdatedAt: r.signedIn}); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	return r.Repo.GetPasskeysByUserID(ctx, userID)
+}
+
+func TestClaimByTakeoverCutsOffASignInThatCompletesWhileTheClaimRuns(t *testing.T) {
+	ctx := context.Background()
+	acct := seedSquattedAccount(t, false)
+	r := &signInDuringClaimRepo{Repo: acct.repo, t: t}
+
+	if _, err := ClaimUnverifiedAccount(ctx, r, acct.user, InboxProofTakeover); err != nil {
+		t.Fatal(err)
+	}
+
+	if s, _ := acct.repo.GetSessionByTokenHash(ctx, "late-sess-hash"); s != nil {
+		t.Error("a session minted while the claim ran survived it")
+	}
+	if rt, _ := acct.repo.GetRefreshTokenByHash(ctx, "late-rt-hash"); rt != nil && !rt.Revoked {
+		t.Error("a refresh token minted while the claim ran survived it")
+	}
+	stored, _ := acct.repo.GetUserByID(ctx, acct.user.ID)
+	if !stored.PredatesClaim(r.signedIn) {
+		t.Errorf("an access token issued at %v while the claim ran is still accepted (claimed_at %v)", r.signedIn, stored.ClaimedAt)
+	}
+	if m, _ := acct.repo.GetMembershipByOrgUser(ctx, "org-joined-late", acct.user.ID); m != nil {
+		t.Error("a membership formed while the claim ran survived it")
+	}
+}
+
 func TestClaimByTakeoverRemovesMembershipsInOrgsThatCannotVouchForTheAddress(t *testing.T) {
 	ctx := context.Background()
 	acct := seedSquattedAccount(t, false)

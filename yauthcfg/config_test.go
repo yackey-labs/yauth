@@ -623,15 +623,22 @@ plugins:
 
 func TestValidate_RefusesClientIDMetadataDocumentSettingsItWouldIgnore(t *testing.T) {
 	cases := map[string]func(*OAuth2ServerPluginConfig){
-		"document cap above 64KiB":   func(o *OAuth2ServerPluginConfig) { o.CIMDMaxDocumentBytes = 1 << 20 },
-		"negative document cap":      func(o *OAuth2ServerPluginConfig) { o.CIMDMaxDocumentBytes = -1 },
-		"fetch timeout above 30s":    func(o *OAuth2ServerPluginConfig) { o.CIMDFetchTimeout = time.Minute },
-		"negative cache lifetime":    func(o *OAuth2ServerPluginConfig) { o.CIMDDefaultCacheTTL = -time.Second },
-		"minimum above maximum":      func(o *OAuth2ServerPluginConfig) { o.CIMDMinCacheTTL = 2 * time.Hour; o.CIMDMaxCacheTTL = time.Hour },
-		"allowed host with a scheme": func(o *OAuth2ServerPluginConfig) { o.CIMDAllowedHosts = []string{"https://example.com"} },
-		"denied host with a path":    func(o *OAuth2ServerPluginConfig) { o.CIMDDeniedHosts = []string{"example.com/x"} },
-		"wildcard in the middle":     func(o *OAuth2ServerPluginConfig) { o.CIMDAllowedHosts = []string{"app.*.example.com"} },
-		"bare wildcard":              func(o *OAuth2ServerPluginConfig) { o.CIMDAllowedHosts = []string{"*"} },
+		"document cap above 64KiB":          func(o *OAuth2ServerPluginConfig) { o.CIMDMaxDocumentBytes = 1 << 20 },
+		"negative document cap":             func(o *OAuth2ServerPluginConfig) { o.CIMDMaxDocumentBytes = -1 },
+		"fetch timeout above 30s":           func(o *OAuth2ServerPluginConfig) { o.CIMDFetchTimeout = time.Minute },
+		"negative cache lifetime":           func(o *OAuth2ServerPluginConfig) { o.CIMDDefaultCacheTTL = -time.Second },
+		"minimum above maximum":             func(o *OAuth2ServerPluginConfig) { o.CIMDMinCacheTTL = 2 * time.Hour; o.CIMDMaxCacheTTL = time.Hour },
+		"minimum above the default maximum": func(o *OAuth2ServerPluginConfig) { o.CIMDMinCacheTTL = 48 * time.Hour },
+		"maximum below the default minimum": func(o *OAuth2ServerPluginConfig) { o.CIMDMaxCacheTTL = 30 * time.Second },
+		"default below the minimum": func(o *OAuth2ServerPluginConfig) {
+			o.CIMDMinCacheTTL = 10 * time.Minute
+			o.CIMDDefaultCacheTTL = time.Minute
+		},
+		"default above the default maximum": func(o *OAuth2ServerPluginConfig) { o.CIMDDefaultCacheTTL = 48 * time.Hour },
+		"allowed host with a scheme":        func(o *OAuth2ServerPluginConfig) { o.CIMDAllowedHosts = []string{"https://example.com"} },
+		"denied host with a path":           func(o *OAuth2ServerPluginConfig) { o.CIMDDeniedHosts = []string{"example.com/x"} },
+		"wildcard in the middle":            func(o *OAuth2ServerPluginConfig) { o.CIMDAllowedHosts = []string{"app.*.example.com"} },
+		"bare wildcard":                     func(o *OAuth2ServerPluginConfig) { o.CIMDAllowedHosts = []string{"*"} },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {

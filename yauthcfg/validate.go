@@ -1,6 +1,7 @@
 package yauthcfg
 
 import (
+	"cmp"
 	"fmt"
 	"net/netip"
 	"strings"
@@ -416,8 +417,14 @@ func validateClientIDMetadataDocuments(o OAuth2ServerPluginConfig) error {
 		return fmt.Errorf("%scimd_fetch_timeout must be between 0 and 30s", key)
 	case o.CIMDMinCacheTTL < 0 || o.CIMDMaxCacheTTL < 0 || o.CIMDDefaultCacheTTL < 0:
 		return fmt.Errorf("%scimd cache lifetimes must be non-negative", key)
-	case o.CIMDMinCacheTTL > 0 && o.CIMDMaxCacheTTL > 0 && o.CIMDMinCacheTTL > o.CIMDMaxCacheTTL:
-		return fmt.Errorf("%scimd_min_cache_ttl must not exceed cimd_max_cache_ttl", key)
+	}
+	// The plugin's defaults for the values left at 0, as the field docs say.
+	minTTL, maxTTL := cmp.Or(o.CIMDMinCacheTTL, time.Minute), cmp.Or(o.CIMDMaxCacheTTL, 24*time.Hour)
+	if minTTL > maxTTL {
+		return fmt.Errorf("%scimd_min_cache_ttl (%s) must not exceed cimd_max_cache_ttl (%s; 0 means 24h)", key, minTTL, maxTTL)
+	}
+	if d := o.CIMDDefaultCacheTTL; d > 0 && (d < minTTL || d > maxTTL) {
+		return fmt.Errorf("%scimd_default_cache_ttl (%s) must lie between cimd_min_cache_ttl (%s) and cimd_max_cache_ttl (%s)", key, d, minTTL, maxTTL)
 	}
 	for name, hosts := range map[string][]string{"cimd_allowed_hosts": o.CIMDAllowedHosts, "cimd_denied_hosts": o.CIMDDeniedHosts} {
 		for _, h := range hosts {

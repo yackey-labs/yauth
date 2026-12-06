@@ -183,6 +183,10 @@ type oauth2Plugin struct {
 	jwksMu sync.Mutex
 	jwks   map[string]*jwksEntry
 
+	// statementMu makes spending a signed registration request's jti a single
+	// step within this process.
+	statementMu sync.Mutex
+
 	// sweepOnce guards one-time start of the stale-DCR-client sweep goroutine.
 	sweepOnce sync.Once
 

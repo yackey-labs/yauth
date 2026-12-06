@@ -39,6 +39,8 @@ const (
 // record is kept until it expires, so it has to be short-lived.
 const statementMaxLifetime = 15 * time.Minute
 
+// statementClockSkew is the tolerance applied to a statement's time claims,
+// and the margin its replay record outlives the statement by.
 const statementClockSkew = 60 * time.Second
 
 // trustedStatement is the verified result of a DCR software_statement.
@@ -141,12 +143,13 @@ func statementErrMessage(ctx context.Context, log *slog.Logger, err error) strin
 }
 
 // verifySoftwareStatement validates a DCR software_statement (RFC 7591): it reads
-// the unverified `iss`, requires it to be allow-listed, verifies the statement
-// against that issuer's JWKS (see verifyStatementSignature), and spends its
-// `jti` so it registers at most one client. On success the registrant has
-// proven control of a trusted issuer — no admin credential or shared secret
-// required. Returns the attested client metadata.
-func (p *oauth2Plugin) verifySoftwareStatement(ctx context.Context, host plugin.PluginHost, jws string) (*trustedStatement, error) {
+// the unverified `iss`, requires it to be allow-listed and verifies the
+// statement against that issuer's JWKS (see verifyStatementSignature). On
+// success the registrant has proven control of a trusted issuer — no admin
+// credential or shared secret required. The caller spends the statement with
+// spendStatement once the rest of the registration has been validated.
+// Returns the attested client metadata.
+func (p *oauth2Plugin) verifySoftwareStatement(ctx context.Context, jws string) (*trustedStatement, error) {
 	if len(p.cfg.DCRTrustedIssuers) == 0 {
 		return nil, errors.New("trusted-issuer DCR is disabled")
 	}
@@ -158,14 +161,7 @@ func (p *oauth2Plugin) verifySoftwareStatement(ctx context.Context, host plugin.
 	if iss := strings.TrimSpace(unverifiedIss); iss == "" || !issuerAllowed(iss, p.cfg.DCRTrustedIssuers) {
 		return nil, fmt.Errorf("software_statement issuer %q is not trusted", iss)
 	}
-	ts, err := p.verifyStatementSignature(ctx, jws, softwareStatementKind)
-	if err != nil {
-		return nil, err
-	}
-	if err := spendStatement(ctx, host, ts); err != nil {
-		return nil, err
-	}
-	return ts, nil
+	return p.verifyStatementSignature(ctx, jws, softwareStatementKind)
 }
 
 // verifyStatementSignature verifies a signed registration request against its
@@ -234,10 +230,11 @@ func (p *oauth2Plugin) verifyStatementSignature(ctx context.Context, jws string,
 		out.RedirectURIs = toStringSlice(v)
 	}
 	if v, ok := claim(tok, "grant_types"); ok {
-		out.GrantTypes = toStringSlice(v)
-		if out.GrantTypes == nil {
-			out.GrantTypes = []string{}
+		grants, ok := strictStringSlice(v)
+		if !ok {
+			return nil, errors.New("signed grant_types must be an array of strings")
 		}
+		out.GrantTypes = grants
 	}
 	out.ClientName = stringClaim(tok, "client_name")
 	out.Scope = stringClaim(tok, "scope")
@@ -274,9 +271,12 @@ func (p *oauth2Plugin) checkStatementClaims(tok jwt.Token, kind statementKind) e
 // cannot be acted on twice. It reuses the revocation store, as the
 // private_key_jwt assertion replay check does; the key is namespaced by kind
 // and issuer so it collides neither with access-token jtis nor with another
-// issuer's statements. Like that check it is check-then-set, so two exactly
-// simultaneous presentations could both pass.
-func spendStatement(ctx context.Context, host plugin.PluginHost, ts *trustedStatement) error {
+// issuer's statements. The check and the record run under one lock, so a
+// replica acts on a statement once; replicas that share a database can still
+// race between the check and the record.
+func (p *oauth2Plugin) spendStatement(ctx context.Context, host plugin.PluginHost, ts *trustedStatement) error {
+	p.statementMu.Lock()
+	defer p.statementMu.Unlock()
 	key := "statement:" + string(ts.Kind) + ":" + ts.Issuer + ":" + ts.JTI
 	used, err := host.Repo().IsTokenRevoked(ctx, key)
 	if err != nil {
@@ -353,6 +353,26 @@ func fetchIssuerJWKSURI(ctx context.Context, hc *http.Client, issuer string) (st
 		return "", errors.New("trusted issuer advertises no jwks_uri")
 	}
 	return doc.JWKSURI, nil
+}
+
+// strictStringSlice converts a JSON array of strings, refusing any other shape
+// rather than dropping what it cannot read.
+func strictStringSlice(v any) ([]string, bool) {
+	switch t := v.(type) {
+	case []string:
+		return t, true
+	case []any:
+		out := make([]string, 0, len(t))
+		for _, e := range t {
+			s, ok := e.(string)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, s)
+		}
+		return out, true
+	}
+	return nil, false
 }
 
 func toStringSlice(v any) []string {

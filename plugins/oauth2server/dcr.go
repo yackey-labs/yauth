@@ -108,7 +108,7 @@ func (p *oauth2Plugin) handleDCRRegister(host plugin.PluginHost, prefix string) 
 		// its signed metadata then takes precedence over the request body.
 		var trusted *trustedStatement
 		if req.SoftwareStatement != nil && strings.TrimSpace(*req.SoftwareStatement) != "" {
-			ts, err := p.verifySoftwareStatement(r.Context(), host, *req.SoftwareStatement)
+			ts, err := p.verifySoftwareStatement(r.Context(), *req.SoftwareStatement)
 			if err != nil {
 				writeDCRError(w, http.StatusForbidden, "access_denied", "software_statement: "+statementErrMessage(r.Context(), host.Logger(), err))
 				return
@@ -246,6 +246,13 @@ func (p *oauth2Plugin) handleDCRRegister(host plugin.PluginHost, prefix string) 
 			// escape hatches from the response.
 			if host.Middleware().RefuseCrossSiteWrite(r, au) {
 				writeDCRError(w, http.StatusForbidden, "access_denied", middleware.CrossSiteWriteDetail)
+				return
+			}
+		}
+
+		if trusted != nil {
+			if err := p.spendStatement(r.Context(), host, trusted); err != nil {
+				writeDCRError(w, http.StatusForbidden, "access_denied", "software_statement: "+err.Error())
 				return
 			}
 		}

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -87,6 +88,64 @@ func TestTrustedDCR_RefusesReplayedStatement(t *testing.T) {
 	}
 	if n := clientCount(t, r); n != 1 {
 		t.Fatalf("clients = %d, want 1", n)
+	}
+}
+
+func TestTrustedDCR_RefusedRegistrationLeavesStatementUsable(t *testing.T) {
+	peer := newPeerIssuer(t)
+	srv, r := trustedDCRServer(t, []string{peer.srv.URL})
+	stmt := peer.sign(t, peer.srv.URL, []string{"https://app.test/cb"})
+
+	if code, out := postRegister(t, srv, `{"software_statement":"`+stmt+`","logo_uri":"not a url"}`); code != http.StatusBadRequest {
+		t.Fatalf("bad body: status = %d, want 400; body=%v", code, out)
+	}
+	if code, out := postRegister(t, srv, `{"software_statement":"`+stmt+`"}`); code != http.StatusCreated {
+		t.Fatalf("corrected body: status = %d, want 201; body=%v", code, out)
+	}
+	if n := clientCount(t, r); n != 1 {
+		t.Fatalf("clients = %d, want 1", n)
+	}
+}
+
+func TestTrustedDCR_SimultaneousPresentationsRegisterOneClient(t *testing.T) {
+	peer := newPeerIssuer(t)
+	srv, r := trustedDCRServer(t, []string{peer.srv.URL})
+	body := `{"software_statement":"` + peer.sign(t, peer.srv.URL, []string{"https://app.test/cb"}) + `"}`
+
+	const attempts = 8
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range attempts {
+		wg.Go(func() {
+			<-start
+			postRegister(t, srv, body)
+		})
+	}
+	close(start)
+	wg.Wait()
+	if n := clientCount(t, r); n != 1 {
+		t.Fatalf("clients = %d, want 1", n)
+	}
+}
+
+func TestTrustedDCR_RefusesMalformedSignedGrantTypes(t *testing.T) {
+	for name, grants := range map[string]any{
+		"string":            "client_credentials",
+		"non-string member": []any{"authorization_code", 7},
+	} {
+		t.Run(name, func(t *testing.T) {
+			peer := newPeerIssuer(t)
+			srv, r := trustedDCRServer(t, []string{peer.srv.URL})
+			claims := statementClaims(peer.srv.URL, []string{"https://app.test/cb"})
+			claims["grant_types"] = grants
+
+			if code, out := postRegister(t, srv, `{"software_statement":"`+peer.signClaims(t, claims)+`"}`); code != http.StatusForbidden {
+				t.Fatalf("status = %d, want 403; body=%v", code, out)
+			}
+			if n := clientCount(t, r); n != 0 {
+				t.Fatalf("clients = %d, want 0", n)
+			}
+		})
 	}
 }
 

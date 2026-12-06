@@ -156,7 +156,7 @@ func (p *oauth2Plugin) handleFederateApprove(host plugin.PluginHost) http.Handle
 			federateErr(w, http.StatusBadRequest, "federation_request return_uri must be an https URL")
 			return
 		}
-		if err := spendStatement(r.Context(), host, ts); err != nil {
+		if err := p.spendStatement(r.Context(), host, ts); err != nil {
 			federateErr(w, http.StatusBadRequest, "invalid federation_request: "+err.Error())
 			return
 		}

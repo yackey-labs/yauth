@@ -97,22 +97,21 @@ func (p *ssoOIDCPlugin) registerFederate(host plugin.PluginHost, api huma.API, m
 			}
 		}
 
-		// Prefer keyless issuer trust: sign a software_statement with our own key.
-		var stmt string
+		// Prefer keyless issuer trust: sign a software_statement with our own
+		// key, addressed to the issuer the IdP's discovery document publishes.
+		var signStatement func(string) (string, error)
 		if signer := host.JWTSigner(); signer != nil && strings.TrimSpace(p.cfg.SelfIssuer) != "" {
-			s, serr := SignSoftwareStatement(signer, p.cfg.SelfIssuer, IssuerFromDiscoveryURL(req.DiscoveryURL), []string{redirect}, appName, strings.Join(scopes, " "), 5*time.Minute)
-			if serr != nil {
-				return nil, huma.Error500InternalServerError("sign software_statement failed")
+			signStatement = func(idpIssuer string) (string, error) {
+				return SignSoftwareStatement(signer, p.cfg.SelfIssuer, idpIssuer, []string{redirect}, appName, strings.Join(scopes, " "), 5*time.Minute)
 			}
-			stmt = s
 		}
-		if stmt == "" && strings.TrimSpace(req.AdminAPIKey) == "" {
+		if signStatement == nil && strings.TrimSpace(req.AdminAPIKey) == "" {
 			return nil, huma.Error400BadRequest("this app cannot sign a software_statement (set ssooidc SelfIssuer + an asymjwt signer) and no admin_api_key was provided")
 		}
 
 		conn, err := Federate(ctx, host.Repo(), p.cfg.EncryptionKey, FederateInput{
 			DiscoveryURL:           req.DiscoveryURL,
-			SoftwareStatement:      stmt,
+			SignStatement:          signStatement,
 			AdminAPIKey:            req.AdminAPIKey,
 			OrganizationID:         orgID,
 			ConnectionName:         name,

@@ -84,7 +84,7 @@ func rpWithSignerAs(t *testing.T, selfIssuer string, keyCfg asymjwt.Config) (srv
 
 	var key [32]byte
 	copy(key[:], "0123456789abcdef0123456789abcdef")
-	ssoP, err := ssooidc.New(ssooidc.Config{EncryptionKey: key, SelfIssuer: selfIssuer})
+	ssoP, err := ssooidc.New(ssooidc.Config{EncryptionKey: key, SelfIssuer: selfIssuer, AllowPrivateNetworkIDP: true})
 	if err != nil {
 		t.Fatal(err)
 	}

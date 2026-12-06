@@ -34,12 +34,14 @@ The easiest path, end to end:
 // IdP: trust the peer's issuer (one allow-list entry).
 oauth2server.Config{ DCRTrustedIssuers: []string{"https://app/api/auth"}, DCRAllowConfidentialClients: true }
 
-// RP startup — sign a statement with our own key, then one call, zero secrets:
-stmt, _ := ssooidc.SignSoftwareStatement(signer, "https://app/api/auth", "https://idp/api/auth",
-    []string{"https://app/api/auth/sso/callback"}, "My App", "openid email profile groups", 5*time.Minute)
+// RP startup — sign a statement with our own key, addressed to the issuer the
+// IdP's discovery doc publishes, then one call, zero secrets:
 ssooidc.Federate(ctx, repo, encKey, ssooidc.FederateInput{
-    DiscoveryURL:      "https://idp/.well-known/openid-configuration",
-    SoftwareStatement: stmt,            // ← issuer trust; no admin key
+    DiscoveryURL: "https://idp/.well-known/openid-configuration",
+    SignStatement: func(idpIssuer string) (string, error) { // ← issuer trust; no admin key
+        return ssooidc.SignSoftwareStatement(signer, "https://app/api/auth", idpIssuer,
+            []string{"https://app/api/auth/sso/callback"}, "My App", "openid email profile groups", 5*time.Minute)
+    },
     OrganizationID: orgID, ConnectionName: "tiny-idp",
     RedirectURI: "https://app/api/auth/sso/callback",
     JitProvisioningEnabled: true, DefaultRoleOnJit: "viewer",

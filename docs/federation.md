@@ -65,7 +65,9 @@ oauth2server.Config{ DCRTrustedIssuers: []string{"https://app/api/auth"},
 // so the OP can fetch the RP's JWKS; the RP must be serving before it federates.
 ssooidc.Federate(ctx, repo, encKey, ssooidc.FederateInput{
     DiscoveryURL:      "https://idp/.well-known/openid-configuration",
-    SoftwareStatement: stmt,                 // ssooidc.SignSoftwareStatement(signer, issuer, idpIssuer, redirectURIs, appName, scope, ttl)
+    SignStatement: func(idpIssuer string) (string, error) { // called with the issuer the discovery doc publishes
+        return ssooidc.SignSoftwareStatement(signer, issuer, idpIssuer, redirectURIs, appName, scope, ttl)
+    },
     OrganizationID:    anchorOrgID,
     ConnectionName:    "tiny-idp",            // local name (the IdP)
     ClientName:        "My App",              // our name in the IdP's launcher
@@ -85,15 +87,21 @@ requires:
 - an `aud` naming the OP: its issuer, or issuer + `BasePath`;
 - an `exp` no more than 15 minutes ahead;
 - a `jti`. Each statement registers at most one client; a replay is refused.
-  On the handshake, `/federate/approve` spends the `jti` and `/federate/review`
-  does not, so a request can be reviewed any number of times and approved once.
+  The `jti` is spent only once the rest of the registration has passed
+  validation, so a refused request leaves the statement usable. On the
+  handshake, `/federate/approve` spends the `jti` and `/federate/review` does
+  not, so a request can be reviewed any number of times and approved once.
+  Each replica checks and records a `jti` in one step; replicas sharing a
+  database can, in a race of a few milliseconds, both accept one statement.
 
 `redirect_uris` must be signed. Where the statement signs `redirect_uris`,
 `client_name`, `scope` or `grant_types`, the signed values win over the
 request body (RFC 7591 §2.3). `device_code` and `client_credentials` are
 granted only when the statement signs them. `ssooidc.SignSoftwareStatement`
-produces all of this; pass the OP's issuer as its audience
-(`ssooidc.IssuerFromDiscoveryURL` derives it from the discovery URL).
+produces all of this; its audience is the OP's issuer. Give `Federate` a
+`SignStatement` callback and it signs with the `issuer` the discovery document
+publishes, which must share the discovery URL's origin; the admin button below
+does this.
 
 ### One-click runtime federation (admin button)
 

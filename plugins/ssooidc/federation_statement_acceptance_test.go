@@ -44,9 +44,9 @@ func rpKeyPublisher(t *testing.T, keyCfg asymjwt.Config) *httptest.Server {
 }
 
 // opTrusting is a yauth OP mounted at /api/auth whose issuer includes that
-// mount, as the example deployment does. It trusts rpIssuer for
-// software_statement registration and returns an admin API key for the guided
-// handshake.
+// mount, and which also serves its RFC 8414 metadata at the server root, as
+// the example deployment does. It trusts rpIssuer for software_statement
+// registration and returns an admin API key for the guided handshake.
 func opTrusting(t *testing.T, rpIssuer string) (srv *httptest.Server, adminKey string) {
 	t.Helper()
 	r := memrepo.New()
@@ -85,6 +85,7 @@ func opTrusting(t *testing.T, rpIssuer string) (srv *httptest.Server, adminKey s
 		t.Fatal(err)
 	}
 	mux.Handle("/api/auth/", http.StripPrefix("/api/auth", ya.Router()))
+	mux.Handle("/.well-known/oauth-authorization-server", ya.Router())
 	return srv, gen.Plaintext
 }
 
@@ -114,8 +115,7 @@ func TestSignSoftwareStatement_RegistersOneClientAtATrustingOP(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	audience := ssooidc.IssuerFromDiscoveryURL(op.URL + "/api/auth/.well-known/openid-configuration")
-	stmt, err := ssooidc.SignSoftwareStatement(signer, rp.URL, audience, []string{"https://app.test/api/auth/sso/callback"}, "My App", "openid email", 5*time.Minute)
+	stmt, err := ssooidc.SignSoftwareStatement(signer, rp.URL, op.URL+"/api/auth", []string{"https://app.test/api/auth/sso/callback"}, "My App", "openid email", 5*time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,5 +156,69 @@ func TestFederateStart_RequestIsAcceptedOnceByTheOP(t *testing.T) {
 	}
 	if code, out := postJSON(t, op.URL+"/api/auth/federate/approve", opAdminKey, body); code != http.StatusBadRequest {
 		t.Fatalf("second approve: status = %d, want 400; body=%v", code, out)
+	}
+}
+
+// The discovery URL an admin pastes need not reveal the IdP's issuer: here the
+// document sits at the server root while the issuer carries /api/auth. The
+// statement must still be addressed to the issuer the IdP publishes.
+func TestAdminFederate_AddressesTheStatementToTheIssuerTheIdPPublishes(t *testing.T) {
+	keyCfg := newRSAKeyConfig(t)
+	rpIssuer := rpKeyPublisher(t, keyCfg)
+	rp, rpRepo, rpAdminKey, _ := rpWithSignerAs(t, rpIssuer.URL, keyCfg)
+	op, _ := opTrusting(t, rpIssuer.URL)
+
+	admin, err := rpRepo.GetUserByEmail(t.Context(), "admin@rp.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	orgID := uuid.NewString()
+	if _, err := rpRepo.CreateOrganization(t.Context(), domain.NewOrganization{ID: orgID, Name: "Acme", Slug: "acme", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rpRepo.CreateMembership(t.Context(), domain.NewMembership{
+		ID: uuid.NewString(), OrganizationID: orgID, UserID: admin.ID, Role: "admin",
+		Status: domain.MembershipActive, CreatedAt: now, UpdatedAt: now, OwnerRoleAuthorized: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	body := `{"discovery_url":"` + op.URL + `/.well-known/oauth-authorization-server","name":"central"}`
+	if code, out := postJSON(t, rp.URL+"/api/auth/organizations/"+orgID+"/sso/federate", rpAdminKey, body); code != http.StatusCreated {
+		t.Fatalf("federate: status = %d, want 201; body=%v", code, out)
+	}
+}
+
+func TestFederate_SignsNothingForAnIssuerOnAnotherOrigin(t *testing.T) {
+	registered := false
+	mux := http.NewServeMux()
+	idp := httptest.NewServer(mux)
+	t.Cleanup(idp.Close)
+	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": "https://other-idp.test/api/auth", "registration_endpoint": idp.URL + "/register"})
+	})
+	mux.HandleFunc("/register", func(w http.ResponseWriter, _ *http.Request) {
+		registered = true
+		w.WriteHeader(http.StatusForbidden)
+	})
+
+	signed := false
+	_, err := ssooidc.Federate(t.Context(), memrepo.New(), [32]byte{}, ssooidc.FederateInput{
+		DiscoveryURL:   idp.URL + "/.well-known/oauth-authorization-server",
+		OrganizationID: uuid.NewString(),
+		ConnectionName: "central",
+		RedirectURI:    "https://app.test/api/auth/sso/callback",
+		HTTPClient:     http.DefaultClient,
+		SignStatement: func(string) (string, error) {
+			signed = true
+			return "stmt", nil
+		},
+	})
+	if err == nil {
+		t.Fatal("Federate succeeded with an issuer on another origin")
+	}
+	if signed || registered {
+		t.Fatalf("signed=%v registered=%v, want neither", signed, registered)
 	}
 }

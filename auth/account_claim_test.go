@@ -248,6 +248,58 @@ func TestClaimByConfirmationKeepsPasswordSessionsAndSecondFactor(t *testing.T) {
 	}
 }
 
+func seedConnection(t *testing.T, r *memrepo.Repo, id, orgID string, kind domain.ConnectionKind, config string) {
+	t.Helper()
+	now := time.Now().UTC()
+	if _, err := r.CreateSsoConnection(context.Background(), domain.NewSsoConnection{
+		ID: id, OrganizationID: orgID, Kind: kind, Name: id, Status: domain.ConnectionStatusActive,
+		Config: []byte(config), CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClaimByConfirmationKeepsSSOLinksUnderAnIdPOnlyInstallWideConnectionsUse(t *testing.T) {
+	ctx := context.Background()
+	for _, proof := range []InboxProof{InboxProofConfirmation, InboxProofTakeover} {
+		acct := seedSquattedAccount(t, false)
+		r := acct.repo
+		uid := acct.user.ID
+		seedOrg(t, r, "org-a", "A", "a")
+		seedConnection(t, r, "global-oidc", "", domain.ConnectionKindOIDCClient, `{"discovery_url":"https://login.operator.example/.well-known/openid-configuration"}`)
+		seedConnection(t, r, "global-saml", "", domain.ConnectionKindSamlSP, `{"idp_entity_id":"https://saml.operator.example/"}`)
+		seedConnection(t, r, "global-shared", "", domain.ConnectionKindOIDCClient, `{"discovery_url":"https://shared.example/"}`)
+		seedConnection(t, r, "org-shared", "org-a", domain.ConnectionKindOIDCClient, `{"discovery_url":"https://shared.example"}`)
+		now := time.Now().UTC()
+		for _, link := range []domain.NewExternalIdentity{
+			{ID: "ext-global-oidc", UserID: uid, Provider: "oidc:https://login.operator.example", ExternalID: "s1", LinkedAt: now, LastLoginAt: now},
+			{ID: "ext-global-saml", UserID: uid, Provider: "saml:https://saml.operator.example/", ExternalID: "s2", LinkedAt: now, LastLoginAt: now},
+			{ID: "ext-shared", UserID: uid, Provider: "oidc:https://shared.example", ExternalID: "s3", LinkedAt: now, LastLoginAt: now},
+		} {
+			if _, err := r.CreateExternalIdentity(ctx, link); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if _, err := ClaimUnverifiedAccount(ctx, r, acct.user, proof); err != nil {
+			t.Fatal(err)
+		}
+
+		kept := map[string]bool{}
+		links, _ := r.ListExternalIdentitiesByUser(ctx, uid)
+		for _, l := range links {
+			kept[l.ID] = true
+		}
+		want := map[string]bool{}
+		if proof == InboxProofConfirmation {
+			want = map[string]bool{"ext-global-oidc": true, "ext-global-saml": true}
+		}
+		if len(kept) != len(want) || kept["ext-global-oidc"] != want["ext-global-oidc"] || kept["ext-global-saml"] != want["ext-global-saml"] {
+			t.Errorf("proof %d kept SSO links %v; want %v (an IdP an org connection also uses, or the squatter's rogue IdP, never survives)", proof, kept, want)
+		}
+	}
+}
+
 func TestClaimLeavesAnAlreadyVerifiedAccountAlone(t *testing.T) {
 	acct := seedSquattedAccount(t, true)
 	before := whatRemains(t, acct.repo, acct.user.ID)

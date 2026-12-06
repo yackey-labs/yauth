@@ -357,9 +357,17 @@ pipe it into a DELETE.
    that no token issued to the owner afterwards shares a second with it.
    The verification link is weaker evidence that someone else registered the
    account, so it removes only passkeys, links and API keys: the password,
-   sessions, tokens, consents, second factors and memberships stay. Turn on
+   sessions, tokens, consents, second factors and memberships stay, and so do
+   SSO links under an IdP that only install-wide connections point at. Turn on
    `require_email_verification` if an unverified account should not be usable
    at all.
+
+   An install-wide OIDC connection whose IdP does not send `email_verified`
+   (Entra, for one) creates unverified accounts. Such an account cannot enrol
+   a second factor until it follows a verification link, which keeps its SSO
+   link. A password reset or magic link removes the link, and that IdP cannot
+   link the account again, because it never vouches for the address: the
+   user signs in with the password or magic link from then on.
 11. **Second factors wait for a verified address.** TOTP, backup codes and
    passkeys can only be enrolled once the account's address is verified, so
    whoever registered someone else's address cannot plant one. A claim keeps

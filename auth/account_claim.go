@@ -19,7 +19,12 @@ const (
 	// InboxProofConfirmation is a followed verification link. The person
 	// confirming may well be the one who registered, so the password, signed-in
 	// sessions, tokens, OAuth2 consents and org memberships stay; passkeys,
-	// social and SSO links and personal API keys go. plugins/organizations lets
+	// social and SSO links and personal API keys go, except SSO links under an
+	// IdP that only install-wide connections point at: the operator chose to
+	// trust that IdP to create accounts, and one that does not send
+	// email_verified (Entra, for one) leaves every account it creates
+	// unverified, so removing its link on the first verification click would
+	// lock the account out of SSO. plugins/organizations lets
 	// an unverified account found, join or take over an org only where the
 	// org's verified domain covers its address, so a membership kept here
 	// either vouches for the address or predates that rule.
@@ -54,6 +59,7 @@ type AccountClaimRepo interface {
 	repo.APIKeyRepository
 	repo.MembershipRepository
 	repo.OrganizationDomainRepository
+	repo.SsoConnectionRepository
 }
 
 // ClaimUnverifiedAccount hands an account whose address was never proved to
@@ -66,8 +72,9 @@ type AccountClaimRepo interface {
 // they attached survive the real owner's password reset, verification click or
 // first Google sign-in, and keep working afterwards. A link records only an
 // issuer and a subject, not which connection made it, so SSO links are removed
-// whoever made them; a connection that vouches for the address re-links on its
-// next sign-in.
+// whoever made them, unless a verification link leaves those under an IdP
+// that only install-wide connections point at; a connection that vouches for
+// the address re-links on its next sign-in.
 //
 // A takeover cuts off access before it removes anything, so a session or token
 // the registrant still holds cannot add a sign-in method while the claim runs.
@@ -102,7 +109,14 @@ func ClaimUnverifiedAccount(ctx context.Context, r AccountClaimRepo, u *domain.U
 			return false, err
 		}
 	}
-	if err := removePreProofSignInMethods(ctx, r, u.ID); err != nil {
+	keepSSO := map[string]bool{}
+	if proof == InboxProofConfirmation {
+		var err error
+		if keepSSO, err = installWideOnlyProviders(ctx, r); err != nil {
+			return false, err
+		}
+	}
+	if err := removePreProofSignInMethods(ctx, r, u.ID, keepSSO); err != nil {
 		return false, err
 	}
 	if proof == InboxProofTakeover {
@@ -170,7 +184,38 @@ func removePreProofPassword(ctx context.Context, r AccountClaimRepo, userID stri
 	return nil
 }
 
-func removePreProofSignInMethods(ctx context.Context, r AccountClaimRepo, userID string) error {
+// installWideOnlyProviders returns the ExternalIdentity.Provider values that
+// install-wide connections link under and no org connection does. A link
+// records only the IdP, so one under an IdP an org connection also points at
+// may have been made through the org's connection.
+func installWideOnlyProviders(ctx context.Context, r AccountClaimRepo) (map[string]bool, error) {
+	conns, err := r.ListAllSsoConnections(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("claim account: list sso connections: %w", err)
+	}
+	installWide := map[string]bool{}
+	orgOwned := map[string]bool{}
+	for _, c := range conns {
+		if c == nil {
+			continue
+		}
+		provider := c.ExternalIdentityProvider()
+		if provider == "" {
+			continue
+		}
+		if c.OrganizationID == "" {
+			installWide[provider] = true
+		} else {
+			orgOwned[provider] = true
+		}
+	}
+	for provider := range orgOwned {
+		delete(installWide, provider)
+	}
+	return installWide, nil
+}
+
+func removePreProofSignInMethods(ctx context.Context, r AccountClaimRepo, userID string, keepSSO map[string]bool) error {
 	passkeys, err := r.GetPasskeysByUserID(ctx, userID)
 	if err != nil {
 		return fmt.Errorf("claim account: list passkeys: %w", err)
@@ -194,6 +239,9 @@ func removePreProofSignInMethods(ctx context.Context, r AccountClaimRepo, userID
 		return fmt.Errorf("claim account: list sso links: %w", err)
 	}
 	for _, link := range ssoLinks {
+		if keepSSO[link.Provider] {
+			continue
+		}
 		if err := r.DeleteExternalIdentity(ctx, link.ID); err != nil {
 			return fmt.Errorf("claim account: delete sso link: %w", err)
 		}

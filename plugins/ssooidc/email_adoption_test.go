@@ -227,6 +227,54 @@ func TestSsoCallback_GlobalConnectionStoresAnAddressItsIdPDidNotVerifyAsUnverifi
 	}
 }
 
+// An install-wide IdP that does not send email_verified (Entra, for one)
+// leaves every account it creates unverified. Following a verification link
+// must not cut such an account off from the IdP that created it.
+func TestSsoCallback_GlobalConnectionStillSignsInItsAccountAfterAVerificationLink(t *testing.T) {
+	const email = "entra-user@elsewhere.example"
+	ctx := context.Background()
+	p, srv, r, orgConn, idp := setupForLogin(t)
+	if err := r.DeleteSsoConnection(ctx, orgConn.ID); err != nil {
+		t.Fatal(err)
+	}
+	globalConn, err := SeedConnection(ctx, r, p.cfg.EncryptionKey, SeedConnectionInput{
+		Name: "Global IdP", JitProvisioningEnabled: true,
+		OIDC: OidcConnectionConfig{DiscoveryURL: idp.issuer + "/.well-known/openid-configuration", ClientID: "rp-1", ClientSecret: "rp-secret"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	idp.emailUnverified = true
+	idp.overrideEmail = email
+	idp.overrideExtraSub = "entra-user-sub"
+	signIn := func(what string) {
+		t.Helper()
+		state, nonce := beginLoginConn(t, srv, globalConn.ID)
+		idp.overrideNonce = nonce
+		resp := callback(t, srv, state)
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(resp.Body)
+			t.Fatalf("%s: %d %s", what, resp.StatusCode, body)
+		}
+	}
+
+	signIn("first sign-in through the install-wide connection")
+	u, err := r.GetUserByEmail(ctx, email)
+	if err != nil || u == nil || u.EmailVerified {
+		t.Fatalf("expected an unverified JIT account, got %+v, %v", u, err)
+	}
+	if _, err := auth.ClaimUnverifiedAccount(ctx, r, u, auth.InboxProofConfirmation); err != nil {
+		t.Fatal(err)
+	}
+
+	signIn("sign-in through the same connection after the verification link")
+	again, _ := r.GetUserByEmail(ctx, email)
+	if again == nil || again.ID != u.ID {
+		t.Fatalf("the sign-in landed on %+v; want the original account %s", again, u.ID)
+	}
+}
+
 // An account a domain-owning org's connection created before it stored such
 // accounts as verified loses its SSO link when its mailbox is claimed. The
 // connection must be able to link it again even though its IdP does not send

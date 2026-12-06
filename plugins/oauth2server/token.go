@@ -231,7 +231,7 @@ func (p *oauth2Plugin) grantAuthCode(host plugin.PluginHost, w http.ResponseWrit
 		return
 	}
 	if err3 != nil {
-		writeOAuthError(w, "server_error", err3.Error())
+		writeOAuthError(w, "server_error", "unable to issue tokens")
 		return
 	}
 	if replayedMeanwhile, _ := repo.IsTokenRevoked(r.Context(), stored.ID); replayedMeanwhile {
@@ -413,7 +413,7 @@ func (p *oauth2Plugin) grantRefreshToken(host plugin.PluginHost, w http.Response
 		return
 	}
 	if err3 != nil {
-		writeOAuthError(w, "server_error", err3.Error())
+		writeOAuthError(w, "server_error", "unable to issue tokens")
 		return
 	}
 	// Mark the client used so the stale-client sweep keeps it alive.

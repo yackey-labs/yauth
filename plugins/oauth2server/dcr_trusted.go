@@ -17,16 +17,44 @@ import (
 	"github.com/lestrrat-go/jwx/v3/jwt"
 
 	"github.com/yackey-labs/yauth/auth/safehttp"
+	"github.com/yackey-labs/yauth/plugin"
 )
+
+// statementKind is the `token_use` a signed registration request must carry.
+// An issuer's id_tokens and access tokens are signed with the same key, so
+// without an explicit type any of them would pass as a registration request.
+type statementKind string
+
+const (
+	// softwareStatementKind marks an RFC 7591 software_statement presented to
+	// POST /oauth/register.
+	softwareStatementKind statementKind = "software_statement"
+	// federationRequestKind marks a guided-federation request presented to
+	// /federate/review and /federate/approve.
+	federationRequestKind statementKind = "federation_request"
+)
+
+// statementMaxLifetime caps how far ahead a statement's `exp` may sit. A
+// statement is a bearer credential for creating a client, and its replay
+// record is kept until it expires, so it has to be short-lived.
+const statementMaxLifetime = 15 * time.Minute
+
+// statementClockSkew is the tolerance applied to a statement's time claims,
+// and the margin its replay record outlives the statement by.
+const statementClockSkew = 60 * time.Second
 
 // trustedStatement is the verified result of a DCR software_statement.
 type trustedStatement struct {
+	Kind             statementKind
 	Issuer           string
+	JTI              string
+	ExpiresAt        time.Time
 	RedirectURIs     []string
 	ClientName       string
 	Scope            string
-	InitiateLoginURI string // optional: the RP's SP-initiated launch URL
-	ReturnURI        string // guided handshake: where the IdP redirects after approval
+	GrantTypes       []string // nil when the statement does not sign grant_types
+	InitiateLoginURI string   // optional: the RP's SP-initiated launch URL
+	ReturnURI        string   // guided handshake: where the IdP redirects after approval
 }
 
 // errIssuerFetch marks every failure that came from TALKING to the issuer
@@ -115,10 +143,12 @@ func statementErrMessage(ctx context.Context, log *slog.Logger, err error) strin
 }
 
 // verifySoftwareStatement validates a DCR software_statement (RFC 7591): it reads
-// the unverified `iss`, requires it to be allow-listed, fetches that issuer's
-// JWKS via its OIDC discovery, and verifies the JWT signature + standard claims.
-// On success the registrant has proven control of a trusted issuer — no admin
-// credential or shared secret required. Returns the attested client metadata.
+// the unverified `iss`, requires it to be allow-listed and verifies the
+// statement against that issuer's JWKS (see verifyStatementSignature). On
+// success the registrant has proven control of a trusted issuer — no admin
+// credential or shared secret required. The caller spends the statement with
+// spendStatement once the rest of the registration has been validated.
+// Returns the attested client metadata.
 func (p *oauth2Plugin) verifySoftwareStatement(ctx context.Context, jws string) (*trustedStatement, error) {
 	if len(p.cfg.DCRTrustedIssuers) == 0 {
 		return nil, errors.New("trusted-issuer DCR is disabled")
@@ -131,15 +161,22 @@ func (p *oauth2Plugin) verifySoftwareStatement(ctx context.Context, jws string) 
 	if iss := strings.TrimSpace(unverifiedIss); iss == "" || !issuerAllowed(iss, p.cfg.DCRTrustedIssuers) {
 		return nil, fmt.Errorf("software_statement issuer %q is not trusted", iss)
 	}
-	return p.verifyStatementSignature(ctx, jws)
+	return p.verifyStatementSignature(ctx, jws, softwareStatementKind)
 }
 
-// verifyStatementSignature verifies a software_statement's signature against its
+// verifyStatementSignature verifies a signed registration request against its
 // OWN issuer's published JWKS (read from the unverified iss → discovery → jwks),
 // WITHOUT requiring the issuer to be pre-allow-listed. Use it where a human
 // approval (not a static allow-list) is the trust gate — e.g. the guided
-// federation handshake. Returns the attested client metadata.
-func (p *oauth2Plugin) verifyStatementSignature(ctx context.Context, jws string) (*trustedStatement, error) {
+// federation handshake.
+//
+// Beyond the signature it requires the claims that make the JWT a request for
+// THIS server and no other token the issuer signs: `token_use` equal to kind,
+// an `aud` naming this server's issuer (or issuer + base path), an `exp` no
+// more than statementMaxLifetime ahead, and a `jti`. It does not spend the
+// `jti`; callers that act on the request call spendStatement. Returns the
+// attested client metadata.
+func (p *oauth2Plugin) verifyStatementSignature(ctx context.Context, jws string, kind statementKind) (*trustedStatement, error) {
 	unverified, err := jwt.Parse([]byte(jws), jwt.WithVerify(false), jwt.WithValidate(false))
 	if err != nil {
 		return nil, fmt.Errorf("software_statement parse: %w", err)
@@ -172,27 +209,86 @@ func (p *oauth2Plugin) verifyStatementSignature(ctx context.Context, jws string)
 		return nil, fmt.Errorf("%w: fetch trusted issuer JWKS: %w", errIssuerFetch, err)
 	}
 
-	// 3. Verify signature + standard claims (exp, iss) against that key set.
 	tok, err := jwt.Parse([]byte(jws),
 		jwt.WithKeySet(set),
 		jwt.WithValidate(true),
 		jwt.WithIssuer(iss),
-		jwt.WithAcceptableSkew(60*time.Second),
+		jwt.WithAcceptableSkew(statementClockSkew),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("software_statement verification failed: %w", err)
 	}
+	if err := p.checkStatementClaims(tok, kind); err != nil {
+		return nil, err
+	}
 
 	tokIss, _ := tok.Issuer()
-	out := &trustedStatement{Issuer: tokIss}
+	jti, _ := tok.JwtID()
+	exp, _ := tok.Expiration()
+	out := &trustedStatement{Kind: kind, Issuer: tokIss, JTI: jti, ExpiresAt: exp}
 	if v, ok := claim(tok, "redirect_uris"); ok {
 		out.RedirectURIs = toStringSlice(v)
+	}
+	if v, ok := claim(tok, "grant_types"); ok {
+		grants, ok := strictStringSlice(v)
+		if !ok {
+			return nil, errors.New("signed grant_types must be an array of strings")
+		}
+		out.GrantTypes = grants
 	}
 	out.ClientName = stringClaim(tok, "client_name")
 	out.Scope = stringClaim(tok, "scope")
 	out.InitiateLoginURI = stringClaim(tok, "initiate_login_uri")
 	out.ReturnURI = stringClaim(tok, "return_uri")
 	return out, nil
+}
+
+// checkStatementClaims applies the typing, audience, lifetime and jti rules
+// documented on verifyStatementSignature to a signature-verified token.
+func (p *oauth2Plugin) checkStatementClaims(tok jwt.Token, kind statementKind) error {
+	if use := stringClaim(tok, "token_use"); use != string(kind) {
+		return fmt.Errorf("signed request must carry token_use %q", kind)
+	}
+	aud, _ := tok.Audience()
+	base := strings.TrimRight(p.cfg.Issuer, "/") + strings.TrimRight(p.cfg.BasePath, "/")
+	if !audienceContainsAny(aud, p.cfg.Issuer, base) {
+		return errors.New("signed request aud does not name this server")
+	}
+	exp, ok := tok.Expiration()
+	if !ok {
+		return errors.New("signed request must carry an exp")
+	}
+	if time.Until(exp) > statementMaxLifetime+statementClockSkew {
+		return fmt.Errorf("signed request exp may be at most %s ahead", statementMaxLifetime)
+	}
+	if jti, _ := tok.JwtID(); strings.TrimSpace(jti) == "" {
+		return errors.New("signed request must carry a jti")
+	}
+	return nil
+}
+
+// spendStatement records a verified statement's jti so the same statement
+// cannot be acted on twice. It reuses the revocation store, as the
+// private_key_jwt assertion replay check does; the key is namespaced by kind
+// and issuer so it collides neither with access-token jtis nor with another
+// issuer's statements. The check and the record run under one lock, so a
+// replica acts on a statement once; replicas that share a database can still
+// race between the check and the record.
+func (p *oauth2Plugin) spendStatement(ctx context.Context, host plugin.PluginHost, ts *trustedStatement) error {
+	p.statementMu.Lock()
+	defer p.statementMu.Unlock()
+	key := "statement:" + string(ts.Kind) + ":" + ts.Issuer + ":" + ts.JTI
+	used, err := host.Repo().IsTokenRevoked(ctx, key)
+	if err != nil {
+		return errors.New("signed request replay check failed")
+	}
+	if used {
+		return errors.New("signed request has already been used")
+	}
+	if err := host.Repo().RevokeToken(ctx, key, time.Until(ts.ExpiresAt)+statementClockSkew); err != nil {
+		return errors.New("signed request replay record failed")
+	}
+	return nil
 }
 
 // claim reads an arbitrary claim from tok, reporting whether it was present.
@@ -257,6 +353,26 @@ func fetchIssuerJWKSURI(ctx context.Context, hc *http.Client, issuer string) (st
 		return "", errors.New("trusted issuer advertises no jwks_uri")
 	}
 	return doc.JWKSURI, nil
+}
+
+// strictStringSlice converts a JSON array of strings, refusing any other shape
+// rather than dropping what it cannot read.
+func strictStringSlice(v any) ([]string, bool) {
+	switch t := v.(type) {
+	case []string:
+		return t, true
+	case []any:
+		out := make([]string, 0, len(t))
+		for _, e := range t {
+			s, ok := e.(string)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, s)
+		}
+		return out, true
+	}
+	return nil, false
 }
 
 func toStringSlice(v any) []string {

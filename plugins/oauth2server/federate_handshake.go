@@ -101,7 +101,7 @@ func (p *oauth2Plugin) handleFederateReview(host plugin.PluginHost) http.Handler
 			federateErr(w, http.StatusBadRequest, "federation_request is required")
 			return
 		}
-		ts, err := p.verifyStatementSignature(r.Context(), body.FederationRequest)
+		ts, err := p.verifyStatementSignature(r.Context(), body.FederationRequest, federationRequestKind)
 		if err != nil {
 			federateErr(w, http.StatusBadRequest, "invalid federation_request: "+statementErrMessage(r.Context(), host.Logger(), err))
 			return
@@ -125,7 +125,7 @@ func (p *oauth2Plugin) handleFederateApprove(host plugin.PluginHost) http.Handle
 			federateErr(w, http.StatusBadRequest, "federation_request is required")
 			return
 		}
-		ts, err := p.verifyStatementSignature(r.Context(), body.FederationRequest)
+		ts, err := p.verifyStatementSignature(r.Context(), body.FederationRequest, federationRequestKind)
 		if err != nil {
 			federateErr(w, http.StatusBadRequest, "invalid federation_request: "+statementErrMessage(r.Context(), host.Logger(), err))
 			return
@@ -154,6 +154,10 @@ func (p *oauth2Plugin) handleFederateApprove(host plugin.PluginHost) http.Handle
 		returnURI := strings.TrimSpace(ts.ReturnURI)
 		if returnURI == "" || !strings.HasPrefix(returnURI, "https://") {
 			federateErr(w, http.StatusBadRequest, "federation_request return_uri must be an https URL")
+			return
+		}
+		if err := p.spendStatement(r.Context(), host, ts); err != nil {
+			federateErr(w, http.StatusBadRequest, "invalid federation_request: "+err.Error())
 			return
 		}
 

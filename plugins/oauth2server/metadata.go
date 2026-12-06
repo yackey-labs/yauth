@@ -51,19 +51,14 @@ func (p *oauth2Plugin) handleAuthServerMetadata(host plugin.PluginHost) http.Han
 		}
 
 		doc := authServerMetadata{
-			Issuer:                      p.cfg.Issuer,
-			AuthorizationEndpoint:       base + "/oauth/authorize",
-			TokenEndpoint:               base + "/oauth/token",
-			RevocationEndpoint:          base + "/oauth/revoke",
-			IntrospectionEndpoint:       base + "/oauth/introspect",
-			DeviceAuthorizationEndpoint: base + "/oauth/device/code",
-			ResponseTypesSupported:      []string{"code"},
-			GrantTypesSupported: []string{
-				"authorization_code",
-				"refresh_token",
-				"client_credentials",
-				"urn:ietf:params:oauth:grant-type:device_code",
-			},
+			Issuer:                                     p.cfg.Issuer,
+			AuthorizationEndpoint:                      base + "/oauth/authorize",
+			TokenEndpoint:                              base + "/oauth/token",
+			RevocationEndpoint:                         base + "/oauth/revoke",
+			IntrospectionEndpoint:                      base + "/oauth/introspect",
+			DeviceAuthorizationEndpoint:                base + "/oauth/device/code",
+			ResponseTypesSupported:                     supportedResponseTypes,
+			GrantTypesSupported:                        supportedGrantTypes,
 			TokenEndpointAuthMethodsSupported:          authMethods,
 			TokenEndpointAuthSigningAlgValuesSupported: signingAlgs,
 			IDTokenSigningAlgValuesSupported:           idTokenAlgs,

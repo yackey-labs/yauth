@@ -7,8 +7,11 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/yackey-labs/yauth/domain"
 )
@@ -23,7 +26,15 @@ type Signer interface {
 // signed by the RP's own key, asserting its issuer + the client metadata it
 // wants registered. A trusted-issuer IdP verifies it against the RP's JWKS and
 // registers the client with no admin credential or shared secret.
-func SignSoftwareStatement(signer Signer, issuer string, redirectURIs []string, clientName, scope string, ttl time.Duration) (string, error) {
+//
+// audience is the issuer the IdP's discovery document publishes; the IdP
+// refuses a statement addressed to anyone else. Federate fills it in for you
+// when given SignStatement. The statement is typed with
+// token_use "software_statement" and carries a fresh jti, so the IdP can tell
+// it from the RP's other tokens and registers at most one client with it.
+// ttl defaults to 5 minutes; a yauth IdP refuses statements that expire more
+// than 15 minutes ahead.
+func SignSoftwareStatement(signer Signer, issuer, audience string, redirectURIs []string, clientName, scope string, ttl time.Duration) (string, error) {
 	if ttl <= 0 {
 		ttl = 5 * time.Minute
 	}
@@ -31,8 +42,11 @@ func SignSoftwareStatement(signer Signer, issuer string, redirectURIs []string, 
 	return signer.Sign(map[string]any{
 		"iss":           issuer,
 		"sub":           issuer,
+		"aud":           audience,
 		"iat":           now.Unix(),
 		"exp":           now.Add(ttl).Unix(),
+		"jti":           uuid.NewString(),
+		"token_use":     "software_statement",
 		"redirect_uris": redirectURIs,
 		"client_name":   clientName,
 		"scope":         scope,
@@ -52,6 +66,12 @@ type FederateInput struct {
 	// authorizes confidential registration with no admin credential — the
 	// easiest, zero-secret federation. Takes precedence over AdminAPIKey.
 	SoftwareStatement string
+	// SignStatement, when set, is called once the IdP's discovery document has
+	// been read, with the issuer it publishes, and returns the
+	// software_statement to send. Use it instead of SoftwareStatement when the
+	// discovery URL does not reveal the issuer. The issuer must share the
+	// discovery URL's origin. Takes precedence over SoftwareStatement.
+	SignStatement func(idpIssuer string) (string, error)
 
 	OrganizationID string
 	ConnectionName string // local connection name (the IdP's name, shown in this app's admin)
@@ -104,19 +124,28 @@ func Federate(ctx context.Context, repo connectionRepo, key [32]byte, in Federat
 		}
 	}
 
-	regEndpoint, err := discoverRegistrationEndpoint(ctx, hc, in.DiscoveryURL)
+	doc, err := discoverRegistration(ctx, hc, in.DiscoveryURL)
 	if err != nil {
 		return domain.SsoConnection{}, err
 	}
+	stmt := in.SoftwareStatement
+	if in.SignStatement != nil {
+		if !sameOrigin(doc.Issuer, in.DiscoveryURL) {
+			return domain.SsoConnection{}, fmt.Errorf("ssooidc: discovery issuer %q is not on the discovery URL's origin", doc.Issuer)
+		}
+		if stmt, err = in.SignStatement(doc.Issuer); err != nil {
+			return domain.SsoConnection{}, fmt.Errorf("ssooidc: sign software_statement: %w", err)
+		}
+	}
 
-	clientID, clientSecret, err := dynamicRegister(ctx, hc, regEndpoint, in.AdminAPIKey, dcrRequest{
+	clientID, clientSecret, err := dynamicRegister(ctx, hc, doc.RegistrationEndpoint, in.AdminAPIKey, dcrRequest{
 		ClientName:              clientName,
 		RedirectURIs:            []string{in.RedirectURI},
 		GrantTypes:              []string{"authorization_code", "refresh_token"},
 		TokenEndpointAuthMethod: "client_secret_basic",
 		Scope:                   strings.Join(scopes, " "),
 		InitiateLoginURI:        in.InitiateLoginURI,
-		SoftwareStatement:       in.SoftwareStatement,
+		SoftwareStatement:       stmt,
 	})
 	if err != nil {
 		return domain.SsoConnection{}, err
@@ -143,29 +172,47 @@ func Federate(ctx context.Context, repo connectionRepo, key [32]byte, in Federat
 	})
 }
 
-func discoverRegistrationEndpoint(ctx context.Context, hc *http.Client, discoveryURL string) (string, error) {
+type registrationDiscovery struct {
+	Issuer               string `json:"issuer"`
+	RegistrationEndpoint string `json:"registration_endpoint"`
+}
+
+func discoverRegistration(ctx context.Context, hc *http.Client, discoveryURL string) (registrationDiscovery, error) {
+	var doc registrationDiscovery
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, discoveryURL, nil)
 	if err != nil {
-		return "", err
+		return doc, err
 	}
 	res, err := hc.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("ssooidc: fetch discovery: %w", err)
+		return doc, fmt.Errorf("ssooidc: fetch discovery: %w", err)
 	}
 	defer res.Body.Close() //nolint:errcheck
 	if res.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("ssooidc: discovery returned %d", res.StatusCode)
-	}
-	var doc struct {
-		RegistrationEndpoint string `json:"registration_endpoint"`
+		return doc, fmt.Errorf("ssooidc: discovery returned %d", res.StatusCode)
 	}
 	if err := json.NewDecoder(res.Body).Decode(&doc); err != nil {
-		return "", fmt.Errorf("ssooidc: decode discovery: %w", err)
+		return doc, fmt.Errorf("ssooidc: decode discovery: %w", err)
 	}
 	if doc.RegistrationEndpoint == "" {
-		return "", fmt.Errorf("ssooidc: IdP advertises no registration_endpoint (enable DCR)")
+		return doc, fmt.Errorf("ssooidc: IdP advertises no registration_endpoint (enable DCR)")
 	}
-	return doc.RegistrationEndpoint, nil
+	return doc, nil
+}
+
+// sameOrigin reports whether a and b are absolute URLs with the same scheme
+// and host, so a discovery document cannot name another server's issuer as
+// the audience this app signs for.
+func sameOrigin(a, b string) bool {
+	ua, err := url.Parse(a)
+	if err != nil || ua.Scheme == "" || ua.Host == "" {
+		return false
+	}
+	ub, err := url.Parse(b)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
 }
 
 type dcrRequest struct {

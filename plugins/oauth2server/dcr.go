@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -102,8 +104,8 @@ func (p *oauth2Plugin) handleDCRRegister(host plugin.PluginHost, prefix string) 
 
 		// Trusted-issuer federation (RFC 7591 software_statement): if the request
 		// carries a statement signed by an allow-listed issuer, it authorizes a
-		// confidential registration with no admin credential. Verify it first and
-		// let its signed metadata fill in the request.
+		// confidential registration with no admin credential. Verify it first;
+		// its signed metadata then takes precedence over the request body.
 		var trusted *trustedStatement
 		if req.SoftwareStatement != nil && strings.TrimSpace(*req.SoftwareStatement) != "" {
 			ts, err := p.verifySoftwareStatement(r.Context(), *req.SoftwareStatement)
@@ -111,18 +113,12 @@ func (p *oauth2Plugin) handleDCRRegister(host plugin.PluginHost, prefix string) 
 				writeDCRError(w, http.StatusForbidden, "access_denied", "software_statement: "+statementErrMessage(r.Context(), host.Logger(), err))
 				return
 			}
+			if len(ts.RedirectURIs) == 0 {
+				writeDCRError(w, http.StatusBadRequest, "invalid_software_statement", "software_statement must sign redirect_uris")
+				return
+			}
 			trusted = ts
-			if len(req.RedirectURIs) == 0 {
-				req.RedirectURIs = ts.RedirectURIs
-			}
-			if req.ClientName == nil && ts.ClientName != "" {
-				name := ts.ClientName
-				req.ClientName = &name
-			}
-			if req.Scope == nil && ts.Scope != "" {
-				scope := ts.Scope
-				req.Scope = &scope
-			}
+			applySignedMetadata(&req, ts)
 			if req.TokenEndpointAuthMethod == nil {
 				m := "client_secret_basic" // trusted peers are confidential by default
 				req.TokenEndpointAuthMethod = &m
@@ -151,6 +147,14 @@ func (p *oauth2Plugin) handleDCRRegister(host plugin.PluginHost, prefix string) 
 		responseTypes := req.ResponseTypes
 		if len(responseTypes) == 0 {
 			responseTypes = []string{"code"}
+		}
+		if reason := grantTypesReason(grantTypes); reason != "" {
+			writeDCRError(w, http.StatusBadRequest, "invalid_client_metadata", reason)
+			return
+		}
+		if reason := responseTypesReason(responseTypes); reason != "" {
+			writeDCRError(w, http.StatusBadRequest, "invalid_client_metadata", reason)
+			return
 		}
 		// Secure default: self-registered clients are public unless the
 		// operator explicitly allows confidential DCR.
@@ -192,19 +196,25 @@ func (p *oauth2Plugin) handleDCRRegister(host plugin.PluginHost, prefix string) 
 		// Registration policy (see Config.DCREnabled): a public client whose
 		// redirect_uris are all loopback may self-register anonymously — the
 		// authorization code can only ever be delivered to the caller's own
-		// host, which closes the redirect-phishing vector. Every other shape
-		// (a non-loopback redirect, or a confidential client) is gated behind
-		// an authenticated administrator, as is the loopback case itself when
-		// the operator sets DCRRequireAdminForLoopback.
-		anonymousAllowed := isPublic && allLoopback && !p.cfg.DCRRequireAdminForLoopback
-		if !anonymousAllowed && trusted == nil {
+		// host, which closes the redirect-phishing vector. That holds only for
+		// grants that run through that redirect: a device_code client hands its
+		// tokens to whoever polls, and client_credentials mints them with no
+		// user at all, so those need an administrator. A trusted issuer's
+		// statement stands in for the administrator, for the elevated grants
+		// only when it signed them. Every other shape is gated behind an
+		// authenticated administrator, as is the loopback case itself when the
+		// operator sets DCRRequireAdminForLoopback.
+		userDelegated := onlyUserDelegatedGrants(grantTypes)
+		anonymousAllowed := isPublic && allLoopback && userDelegated && !p.cfg.DCRRequireAdminForLoopback
+		trustedAllowed := trusted != nil && (userDelegated || trusted.GrantTypes != nil)
+		if !anonymousAllowed && !trustedAllowed {
 			au, err := host.Middleware().ResolveAdmin(r)
 			if err != nil {
 				if errors.Is(err, yautherr.ErrForbidden) {
-					writeDCRError(w, http.StatusForbidden, "access_denied", "administrator privileges are required to register this client; a public client restricted to loopback redirect_uris may register without authentication")
+					writeDCRError(w, http.StatusForbidden, "access_denied", "administrator privileges are required to register this client; "+anonymousShapeHint)
 					return
 				}
-				writeDCRError(w, http.StatusUnauthorized, "invalid_token", "authentication is required to register this client; a public client restricted to loopback redirect_uris may register without authentication")
+				writeDCRError(w, http.StatusUnauthorized, "invalid_token", "authentication is required to register this client; "+anonymousShapeHint)
 				return
 			}
 			// This handler runs unwrapped (see the doc comment above), so it does
@@ -236,6 +246,13 @@ func (p *oauth2Plugin) handleDCRRegister(host plugin.PluginHost, prefix string) 
 			// escape hatches from the response.
 			if host.Middleware().RefuseCrossSiteWrite(r, au) {
 				writeDCRError(w, http.StatusForbidden, "access_denied", middleware.CrossSiteWriteDetail)
+				return
+			}
+		}
+
+		if trusted != nil {
+			if err := p.spendStatement(r.Context(), host, trusted); err != nil {
+				writeDCRError(w, http.StatusForbidden, "access_denied", "software_statement: "+err.Error())
 				return
 			}
 		}
@@ -348,6 +365,75 @@ func dcrAuthMethodSupported(m string) bool {
 		return true
 	}
 	return false
+}
+
+// anonymousShapeHint tells a refused registrant which shape may register
+// without a credential.
+const anonymousShapeHint = "a public client restricted to loopback redirect_uris and the authorization_code and refresh_token grants may register without authentication"
+
+// supportedGrantTypes is the grant_types_supported list the RFC 8414 metadata
+// document advertises, and the only grant types a client may be registered for.
+var supportedGrantTypes = []string{
+	grantTypeAuthorizationCode,
+	grantTypeRefreshToken,
+	grantTypeClientCredentials,
+	grantTypeDeviceCode,
+}
+
+// supportedResponseTypes is the response_types_supported list the metadata
+// document advertises.
+var supportedResponseTypes = []string{"code"}
+
+// grantTypesReason returns "" when every entry is an advertised grant type, or
+// a rejection reason naming the first that is not.
+func grantTypesReason(grants []string) string {
+	for _, g := range grants {
+		if !slices.Contains(supportedGrantTypes, g) {
+			return "unsupported grant_type: " + strconv.Quote(g)
+		}
+	}
+	return ""
+}
+
+// responseTypesReason returns "" when every entry is an advertised response
+// type, or a rejection reason naming the first that is not.
+func responseTypesReason(types []string) string {
+	for _, t := range types {
+		if !slices.Contains(supportedResponseTypes, t) {
+			return "unsupported response_type: " + strconv.Quote(t)
+		}
+	}
+	return ""
+}
+
+// onlyUserDelegatedGrants reports whether every grant runs through a user's
+// authorization at a registered redirect_uri: authorization_code and the
+// refresh_token it yields.
+func onlyUserDelegatedGrants(grants []string) bool {
+	for _, g := range grants {
+		if g != grantTypeAuthorizationCode && g != grantTypeRefreshToken {
+			return false
+		}
+	}
+	return true
+}
+
+// applySignedMetadata gives a verified software_statement's values precedence
+// over the same fields in the request body (RFC 7591 §2.3). Fields the
+// statement does not sign keep the body's value.
+func applySignedMetadata(req *dcrRegisterRequest, ts *trustedStatement) {
+	req.RedirectURIs = ts.RedirectURIs
+	if ts.ClientName != "" {
+		name := ts.ClientName
+		req.ClientName = &name
+	}
+	if ts.Scope != "" {
+		scope := ts.Scope
+		req.Scope = &scope
+	}
+	if ts.GrantTypes != nil {
+		req.GrantTypes = ts.GrantTypes
+	}
 }
 
 // dangerousRedirectSchemes are URI schemes that must never be registered as a
@@ -512,15 +598,20 @@ func normalizeLaunchMetadata(initiateLoginURI, clientURI, logoURI *string) (outI
 	return outInitiate, outClient, outLogo, ""
 }
 
-// redirectURIIsLoopback reports whether raw parses to a redirect_uri whose
+// redirectURIIsLoopback reports whether raw is an http(s) redirect_uri whose
 // host is loopback (localhost / 127.0.0.1 / ::1). It is deliberately
-// conservative: anything that fails to parse, or whose host is not an exact
-// loopback literal, is treated as non-loopback so it falls to the
-// admin-gated registration path. Scheme validity is handled separately by
-// redirectURISchemeReason.
+// conservative: anything that fails to parse, uses another scheme, or whose
+// host is not an exact loopback literal is treated as non-loopback so it falls
+// to the admin-gated registration path. A custom scheme such as
+// com.example.app://localhost/cb is delivered by the OS to whichever app
+// claims the scheme, not to the caller's own interface, so its host says
+// nothing about where the code lands.
 func redirectURIIsLoopback(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil {
+		return false
+	}
+	if scheme := strings.ToLower(u.Scheme); scheme != "http" && scheme != "https" {
 		return false
 	}
 	return isLoopbackHost(u.Hostname())

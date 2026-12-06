@@ -31,6 +31,29 @@ import (
 // gate tests need cookie sessions, which only exist in the repo.
 func rpWithSigner(t *testing.T) (srv *httptest.Server, repo *memrepo.Repo, adminKey, userKey string) {
 	t.Helper()
+	return rpWithSignerAs(t, "https://rp.test.example/api/auth", newRSAKeyConfig(t))
+}
+
+// newRSAKeyConfig returns an asymjwt config holding a fresh RS256 key pair.
+func newRSAKeyConfig(t *testing.T) asymjwt.Config {
+	t.Helper()
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(priv)})
+	pubDER, err := x509.MarshalPKIXPublicKey(&priv.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})
+	return asymjwt.Config{KeyType: "RS256", KID: "t1", PrivateKeyPEM: privPEM, PublicKeyPEM: pubPEM}
+}
+
+// rpWithSignerAs is rpWithSigner with the RP's SelfIssuer and signing key
+// chosen by the caller.
+func rpWithSignerAs(t *testing.T, selfIssuer string, keyCfg asymjwt.Config) (srv *httptest.Server, repo *memrepo.Repo, adminKey, userKey string) {
+	t.Helper()
 	r := memrepo.New()
 	cfg := yauth.NewDefaultConfig()
 	cfg.AllowAdminMachineCallers = true
@@ -54,24 +77,14 @@ func rpWithSigner(t *testing.T) (srv *httptest.Server, repo *memrepo.Repo, admin
 	adminKey = mkUser("admin@rp.test", "admin")
 	userKey = mkUser("user@rp.test", "user")
 
-	priv, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	privPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(priv)})
-	pubDER, err := x509.MarshalPKIXPublicKey(&priv.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pubPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})
-	asym, err := asymjwt.New(asymjwt.Config{KeyType: "RS256", KID: "t1", PrivateKeyPEM: privPEM, PublicKeyPEM: pubPEM})
+	asym, err := asymjwt.New(keyCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	var key [32]byte
 	copy(key[:], "0123456789abcdef0123456789abcdef")
-	ssoP, err := ssooidc.New(ssooidc.Config{EncryptionKey: key, SelfIssuer: "https://rp.test.example/api/auth"})
+	ssoP, err := ssooidc.New(ssooidc.Config{EncryptionKey: key, SelfIssuer: selfIssuer, AllowPrivateNetworkIDP: true})
 	if err != nil {
 		t.Fatal(err)
 	}

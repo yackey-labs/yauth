@@ -176,9 +176,19 @@ metadata. Behind a proxy, set it to the external origin, not the internal one.
 Off by default. Enable with `DCREnabled: true` on `oauth2server.Config`:
 
 - With `DCREnabled: true`, **public loopback-only clients** (all `redirect_uris`
-  are `localhost`/`127.0.0.1`/`::1`) may register **anonymously** — exactly what
-  local MCP / native-app clients (e.g. Claude Code) need. Non-loopback or
-  confidential registrations require an authenticated admin.
+  are `http`/`https` on `localhost`/`127.0.0.1`/`::1`) that ask only for the
+  `authorization_code` and `refresh_token` grants may register **anonymously**
+  — exactly what local MCP / native-app clients (e.g. Claude Code) need.
+  Non-loopback, custom-scheme (`com.example.app://localhost/cb`), confidential,
+  `device_code` or `client_credentials` registrations require an authenticated
+  admin.
+- Every registration path (DCR and `POST /oauth2/clients`) refuses grant and
+  response types outside the advertised `grant_types_supported` /
+  `response_types_supported`. `POST /oauth2/clients` also refuses
+  `is_public: false` with `token_endpoint_auth_method: "none"`, and the token
+  endpoint honours `none` only for public clients. An existing confidential
+  client stored with `none` authenticates with its secret
+  (`client_secret_basic` or `client_secret_post`).
 - `DCRRequireAdminForLoopback: true` — restore strict mode: every registration
   needs an admin.
 - `DCRAllowConfidentialClients: true` — allow DCR to mint confidential clients

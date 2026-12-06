@@ -136,10 +136,16 @@ func (p *ssoOIDCPlugin) registerFederateStart(host plugin.PluginHost, api huma.A
 			}
 		}
 		now := time.Now()
+		// The OP refuses a request not addressed to it. Only its base URL is
+		// known here, so aud names both that and the /api/auth mount that
+		// redeemGrant also assumes; the OP's issuer is one of the two.
 		req, err := signer.Sign(map[string]any{
 			"iss":                p.cfg.SelfIssuer,
+			"aud":                []string{idpBase, idpBase + "/api/auth"},
 			"iat":                now.Unix(),
 			"exp":                now.Add(federationRequestTTL).Unix(),
+			"jti":                uuid.NewString(),
+			"token_use":          "federation_request",
 			"client_name":        appName,
 			"redirect_uris":      []string{base + "/api/auth/sso/callback"},
 			"scope":              scopes,

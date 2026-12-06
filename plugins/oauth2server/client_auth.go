@@ -91,6 +91,13 @@ func (p *oauth2Plugin) authenticateClient(
 	}
 	if client.IsPublic {
 		method = "none"
+	} else if method == "none" {
+		// A confidential row stored with "none" holds a secret, so it
+		// authenticates with that secret like any other confidential client.
+		method = "client_secret_post"
+		if f.BasicSet {
+			method = "client_secret_basic"
+		}
 	}
 
 	switch method {
@@ -112,7 +119,6 @@ func (p *oauth2Plugin) authenticateClient(
 		if allowConfidentialOnly {
 			return nil, &authErr{"unauthorized_client", "public clients cannot use this grant"}
 		}
-		// Public client — no credential required.
 	case "private_key_jwt":
 		// Already handled above. If we got here, the client expects
 		// private_key_jwt but the caller didn't supply an assertion.

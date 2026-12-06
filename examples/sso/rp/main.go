@@ -101,17 +101,16 @@ func main() {
 	waitReady(shared.RPBase + "/api/auth/.well-known/openid-configuration")
 	log.Printf("RP listening on %s", shared.RPBase)
 
-	stmt, err := ssooidc.SignSoftwareStatement(
-		signer, shared.RPIssuer,
-		[]string{shared.RPBase + "/api/auth/sso/callback"},
-		"Demo Relying Party", "openid email profile groups", 5*time.Minute,
-	)
-	if err != nil {
-		log.Fatalf("rp: sign software_statement: %v", err)
-	}
 	conn, err := ssooidc.Federate(ctx, r, shared.EncryptionKey(), ssooidc.FederateInput{
-		DiscoveryURL:           shared.IDPDiscovery,
-		SoftwareStatement:      stmt, // no admin key — issuer trust only
+		DiscoveryURL: shared.IDPDiscovery,
+		// No admin key — issuer trust only.
+		SignStatement: func(idpIssuer string) (string, error) {
+			return ssooidc.SignSoftwareStatement(
+				signer, shared.RPIssuer, idpIssuer,
+				[]string{shared.RPBase + "/api/auth/sso/callback"},
+				"Demo Relying Party", "openid email profile groups", 5*time.Minute,
+			)
+		},
 		OrganizationID:         orgID,
 		ConnectionName:         "Demo IdP",
 		RedirectURI:            shared.RPBase + "/api/auth/sso/callback",

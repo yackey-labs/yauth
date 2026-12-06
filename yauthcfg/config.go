@@ -863,7 +863,9 @@ type OAuth2ServerPluginConfig struct {
 	// DCRTrustedIssuers is the allow-list of peer issuer URLs whose signed
 	// software_statement authorizes keyless confidential DCR (no admin
 	// credential). The registrant proves control of a trusted issuer; its
-	// statement is verified against that issuer's published JWKS.
+	// statement is verified against that issuer's published JWKS and must be
+	// typed (token_use "software_statement"), addressed to this server, expire
+	// within 15 minutes and carry an unused jti.
 	DCRTrustedIssuers []string `yaml:"dcr_trusted_issuers" toml:"dcr_trusted_issuers"`
 	// AllowPrivateNetworkJWKSURI permits private_key_jwt clients to use loopback
 	// / RFC 1918 jwks_uri (SSRF protection off). Dev/test only.

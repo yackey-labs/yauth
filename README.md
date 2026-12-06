@@ -894,9 +894,11 @@ link, a passkey, an external IdP. The anonymous `POST /login` and
 `POST /token` answer a locked account with the same `401` `invalid email or
 password` an unknown address gets, even for the right password, because
 locking an address takes only a few wrong guesses and a distinct answer would
-tell anyone which addresses have accounts. The account can still be unlocked
+tell anyone which addresses have accounts. The owner gets back in either
 with `POST /account/request-unlock`, which answers the same way whether or
-not the address exists.
+not the address exists, or by completing `/forgot-password` +
+`/reset-password`: redeeming a reset link proves control of the inbox just as
+an unlock link does, so it clears the lock and the failure count.
 
 **This body was `text/plain` "Too Many Requests" through v0.44.0.** A client
 that parsed it as text, or that called `JSON.parse` only after checking

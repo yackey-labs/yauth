@@ -18,7 +18,8 @@ import (
 // loginEventHandler is the events.Handler the lockout plugin registers
 // with the host. It intercepts login.attempt to short-circuit a login
 // request when an account is currently locked, increments the failure
-// counter on login.failed, and resets it on login.succeeded.
+// counter on login.failed, and resets it on login.succeeded and
+// password.reset.
 type loginEventHandler struct {
 	cfg  Config
 	host plugin.PluginHost
@@ -33,6 +34,8 @@ func (h *loginEventHandler) Handle(ctx context.Context, e events.AuthEvent) (eve
 		return h.onFailed(ctx, e)
 	case events.EventLoginSucceeded:
 		return h.onSucceeded(ctx, e)
+	case events.EventPasswordReset:
+		return h.onPasswordReset(ctx, e)
 	}
 	return events.Continue(), nil
 }
@@ -190,17 +193,35 @@ func (h *loginEventHandler) onSucceeded(ctx context.Context, e events.AuthEvent)
 	if !ok {
 		return events.Continue(), nil
 	}
+	h.clearLock(ctx, uid)
+	return events.Continue(), nil
+}
+
+// onPasswordReset clears the lock once a reset link has been redeemed. The
+// link proves control of the inbox, which is all an unlock link proves, and
+// the reset retires any outstanding unlock link. Anonymous /login no longer
+// announces a lock, so a locked owner's natural move is to reset the
+// password; leaving the lock in place would refuse the new password with the
+// same "invalid email or password" and give them no way to see why.
+func (h *loginEventHandler) onPasswordReset(ctx context.Context, e events.AuthEvent) (events.Decision, error) {
+	if e.UserID == nil || *e.UserID == "" {
+		return events.Continue(), nil
+	}
+	h.clearLock(ctx, *e.UserID)
+	return events.Continue(), nil
+}
+
+func (h *loginEventHandler) clearLock(ctx context.Context, uid string) {
 	repo := h.host.Repo()
 	lock, err := repo.GetAccountLockByUserID(ctx, uid)
 	if err != nil || lock == nil {
-		return events.Continue(), nil
+		return
 	}
 	now := time.Now().UTC()
 	_ = repo.ResetAccountLockFailedCount(ctx, lock.ID, now)
 	if lock.LockedUntil != nil {
 		_ = repo.AutoUnlockAccount(ctx, lock.ID, now)
 	}
-	return events.Continue(), nil
 }
 
 // applyLock writes the locked_until / lock_count update for the supplied

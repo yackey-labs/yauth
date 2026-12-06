@@ -18,15 +18,21 @@ type InboxProof int
 const (
 	// InboxProofConfirmation is a followed verification link. The person
 	// confirming may well be the one who registered, so the password, signed-in
-	// sessions, tokens, second factors and org memberships stay; passkeys,
+	// sessions, tokens, OAuth2 consents and org memberships stay; passkeys,
 	// social and SSO links and personal API keys go.
 	InboxProofConfirmation InboxProof = iota + 1
 	// InboxProofTakeover is a password reset, a magic link, or a sign-in
-	// through a provider that vouches for the address. Everything the account
-	// held before the proof goes: the password, sessions, refresh tokens and
-	// bearer access tokens, TOTP and backup codes, and memberships in orgs that
-	// have not verified the address's domain. The account is stamped
-	// domain.User.ClaimedAt.
+	// through a provider that vouches for the address. Everything that let the
+	// earlier holder in goes: the password and its history, sessions, refresh
+	// tokens, OAuth2 consents, and memberships in orgs that have not verified
+	// the address's domain. The account is stamped domain.User.ClaimedAt, and
+	// access tokens, authorization codes and device approvals issued before it
+	// stop working.
+	//
+	// TOTP and backup codes stay. An account cannot enrol a second factor
+	// until its address is verified, so one found here was enrolled by
+	// someone who could sign in to the account before that rule existed, and
+	// the person proving the mailbox must still present it.
 	InboxProofTakeover
 )
 
@@ -36,9 +42,9 @@ type AccountClaimRepo interface {
 	repo.UserRepository
 	repo.SessionRepository
 	repo.PasswordRepository
+	repo.PasswordHistoryRepository
 	repo.RefreshTokenRepository
-	repo.TOTPRepository
-	repo.BackupCodeRepository
+	repo.ConsentRepository
 	repo.PasskeyRepository
 	repo.OAuthAccountRepository
 	repo.ExternalIdentityRepository
@@ -53,7 +59,7 @@ type AccountClaimRepo interface {
 // verified.
 //
 // Anyone can register someone else's address and wait. Without this, the
-// passkeys, social and SSO links, API keys, second factors and org memberships
+// passkeys, social and SSO links, API keys, OAuth2 grants and org memberships
 // they attached survive the real owner's password reset, verification click or
 // first Google sign-in, and keep working afterwards. A link records only an
 // issuer and a subject, not which connection made it, so SSO links are removed
@@ -63,8 +69,13 @@ type AccountClaimRepo interface {
 // A takeover cuts off access before it removes anything, so a session or token
 // the registrant still holds cannot add a sign-in method while the claim runs.
 // A membership the repository refuses to remove because the account is the
-// org's last owner stays, but ClaimedAt keeps it from letting that org's SSO
-// connection sign in (ConnectionMayBindExistingUser).
+// org's last owner stays, but MembershipVoidedByClaim keeps it from giving
+// that org any say over the account.
+//
+// A takeover returns only once the wall clock has left the second ClaimedAt
+// falls in. Token iat has one-second resolution, so a token issued in that
+// second is refused as possibly the registrant's; waiting means every token
+// issued to the owner after the claim returns is accepted.
 //
 // Any repository failure is returned before the address is marked verified,
 // so callers must refuse the sign-in or verification rather than carry on
@@ -73,11 +84,13 @@ func ClaimUnverifiedAccount(ctx context.Context, r AccountClaimRepo, u *domain.U
 	if u == nil || u.EmailVerified {
 		return false, nil
 	}
+	var claimedAt time.Time
 	if proof == InboxProofTakeover {
-		if err := cutOffPreProofAccess(ctx, r, u.ID); err != nil {
+		claimedAt = time.Now().UTC().Truncate(time.Microsecond)
+		if err := cutOffPreProofAccess(ctx, r, u.ID, claimedAt); err != nil {
 			return false, err
 		}
-		if err := removePreProofFactors(ctx, r, u.ID); err != nil {
+		if err := removePreProofPassword(ctx, r, u.ID); err != nil {
 			return false, err
 		}
 	}
@@ -96,12 +109,31 @@ func ClaimUnverifiedAccount(ctx context.Context, r AccountClaimRepo, u *domain.U
 		return false, fmt.Errorf("claim account: mark email verified: %w", err)
 	}
 	*u = updated
+	if proof == InboxProofTakeover {
+		if err := waitOutSecond(ctx, claimedAt); err != nil {
+			return false, err
+		}
+	}
 	return true, nil
 }
 
-func cutOffPreProofAccess(ctx context.Context, r AccountClaimRepo, userID string) error {
-	now := time.Now().UTC()
-	if _, err := r.UpdateUser(ctx, userID, domain.UpdateUser{ClaimedAt: &now, UpdatedAt: &now}); err != nil {
+func waitOutSecond(ctx context.Context, t time.Time) error {
+	d := time.Until(t.Truncate(time.Second).Add(time.Second))
+	if d <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("claim account: %w", ctx.Err())
+	}
+}
+
+func cutOffPreProofAccess(ctx context.Context, r AccountClaimRepo, userID string, claimedAt time.Time) error {
+	if _, err := r.UpdateUser(ctx, userID, domain.UpdateUser{ClaimedAt: &claimedAt, UpdatedAt: &claimedAt}); err != nil {
 		return fmt.Errorf("claim account: stamp claimed_at: %w", err)
 	}
 	if _, err := r.DeleteUserSessions(ctx, userID); err != nil {
@@ -110,18 +142,18 @@ func cutOffPreProofAccess(ctx context.Context, r AccountClaimRepo, userID string
 	if _, err := r.RevokeAllUserRefreshTokens(ctx, userID); err != nil {
 		return fmt.Errorf("claim account: revoke refresh tokens: %w", err)
 	}
+	if _, err := r.DeleteConsentsByUserID(ctx, userID); err != nil {
+		return fmt.Errorf("claim account: delete oauth2 consents: %w", err)
+	}
 	return nil
 }
 
-func removePreProofFactors(ctx context.Context, r AccountClaimRepo, userID string) error {
+func removePreProofPassword(ctx context.Context, r AccountClaimRepo, userID string) error {
 	if err := r.DeletePassword(ctx, userID); err != nil {
 		return fmt.Errorf("claim account: delete password: %w", err)
 	}
-	if _, err := r.DeleteTOTPForUser(ctx, userID, nil); err != nil {
-		return fmt.Errorf("claim account: delete totp: %w", err)
-	}
-	if _, err := r.DeleteAllBackupCodesForUser(ctx, userID); err != nil {
-		return fmt.Errorf("claim account: delete backup codes: %w", err)
+	if _, err := r.TrimPasswordHistory(ctx, userID, 0); err != nil {
+		return fmt.Errorf("claim account: clear password history: %w", err)
 	}
 	return nil
 }
@@ -184,6 +216,25 @@ func removePreProofMemberships(ctx context.Context, r AccountClaimRepo, userID, 
 		}
 	}
 	return nil
+}
+
+// MembershipVoidedByClaim reports whether m, one of u's memberships, gives
+// its org no say over the account: it was formed before the account was
+// claimed by its mailbox owner (domain.User.PredatesClaim), in an org that has
+// not verified the domain of the account's address. Whoever registered the
+// address could have founded or joined such an org, so neither its SSO
+// connection nor its SCIM client may act on the account through it. A
+// membership in an org whose verified domain covers the address is one the
+// claim keeps on purpose, and keeps its authority.
+func MembershipVoidedByClaim(ctx context.Context, lookup repo.OrganizationDomainRepository, u *domain.User, m *domain.Membership) (bool, error) {
+	if u == nil || m == nil || !u.PredatesClaim(m.CreatedAt) {
+		return false, nil
+	}
+	covers, err := VerifiedDomainCoversEmail(ctx, lookup, m.OrganizationID, u.Email)
+	if err != nil {
+		return false, err
+	}
+	return !covers, nil
 }
 
 // ConnectionVouchesForAddress reports whether an SSO connection's word on an

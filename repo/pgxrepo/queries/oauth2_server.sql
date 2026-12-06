@@ -65,6 +65,9 @@ SELECT * FROM yauth_consents WHERE user_id = $1 AND client_id = $2 LIMIT 1;
 -- name: ListConsentsByUserID :many
 SELECT * FROM yauth_consents WHERE user_id = $1;
 
+-- name: DeleteConsentsByUserID :execrows
+DELETE FROM yauth_consents WHERE user_id = $1;
+
 -- name: UpdateConsentScopes :execrows
 UPDATE yauth_consents SET scopes = $2 WHERE id = $1;
 

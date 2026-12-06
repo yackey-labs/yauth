@@ -17,8 +17,9 @@ type squattedAccount struct {
 }
 
 // seedSquattedAccount builds the state a squatter leaves behind on someone
-// else's address: a password, a session, a refresh token, a passkey, a social
-// link, an SSO link, a personal API key, TOTP and backup codes.
+// else's address: a password and its history, a session, a refresh token, an
+// OAuth2 consent, a passkey, a social link, an SSO link, a personal API key,
+// TOTP and backup codes.
 func seedSquattedAccount(t *testing.T, verified bool) squattedAccount {
 	t.Helper()
 	ctx := context.Background()
@@ -31,6 +32,8 @@ func seedSquattedAccount(t *testing.T, verified bool) squattedAccount {
 	uid := u.ID
 	steps := []error{
 		r.UpsertPassword(ctx, domain.NewPassword{UserID: uid, PasswordHash: "squatter-hash"}),
+		r.AppendPasswordHistory(ctx, domain.NewPasswordHistory{ID: "ph1", UserID: uid, PasswordHash: "squatter-old-hash", CreatedAt: now}),
+		r.CreateConsent(ctx, domain.NewConsent{ID: "co1", UserID: uid, ClientID: "squatter-client", Scopes: []byte(`["openid"]`), CreatedAt: now}),
 		r.CreateSession(ctx, domain.NewSession{ID: "s1", UserID: uid, TokenHash: "sess-hash", ExpiresAt: now.Add(time.Hour), CreatedAt: now}),
 		r.CreateRefreshToken(ctx, domain.NewRefreshToken{ID: "rt1", UserID: uid, TokenHash: "rt-hash", FamilyID: "fam1", ExpiresAt: now.Add(time.Hour), CreatedAt: now}),
 		r.CreatePasskey(ctx, domain.NewWebauthnCredential{ID: "pk1", UserID: uid, Name: "squatter key", Credential: []byte(`{}`), CreatedAt: now}),
@@ -51,7 +54,7 @@ func seedSquattedAccount(t *testing.T, verified bool) squattedAccount {
 }
 
 type remaining struct {
-	password, session, refreshToken, passkeys, oauthLinks, ssoLinks, apiKeys, totp, backupCodes bool
+	password, passwordHistory, session, refreshToken, consents, passkeys, oauthLinks, ssoLinks, apiKeys, totp, backupCodes bool
 }
 
 func whatRemains(t *testing.T, r *memrepo.Repo, uid string) remaining {
@@ -63,8 +66,14 @@ func whatRemains(t *testing.T, r *memrepo.Repo, uid string) remaining {
 	} else if !errors.Is(err, yautherr.ErrNotFound) {
 		t.Fatal(err)
 	}
+	if h, _ := r.GetPasswordHistory(ctx, uid, 10); len(h) > 0 {
+		out.passwordHistory = true
+	}
 	if s, _ := r.GetSessionByTokenHash(ctx, "sess-hash"); s != nil {
 		out.session = true
+	}
+	if cs, _ := r.ListConsentsByUserID(ctx, uid); len(cs) > 0 {
+		out.consents = true
 	}
 	if rt, _ := r.GetRefreshTokenByHash(ctx, "rt-hash"); rt != nil && !rt.Revoked {
 		out.refreshToken = true
@@ -85,15 +94,16 @@ func whatRemains(t *testing.T, r *memrepo.Repo, uid string) remaining {
 	return out
 }
 
-func TestClaimByTakeoverRemovesEverythingSetUpBeforeTheProof(t *testing.T) {
+func TestClaimByTakeoverRemovesEveryWayInSetUpBeforeTheProof(t *testing.T) {
 	acct := seedSquattedAccount(t, false)
 
 	claimed, err := ClaimUnverifiedAccount(context.Background(), acct.repo, acct.user, InboxProofTakeover)
 	if err != nil || !claimed {
 		t.Fatalf("claim = (%v, %v); want (true, nil)", claimed, err)
 	}
-	if got := whatRemains(t, acct.repo, acct.user.ID); got != (remaining{}) {
-		t.Fatalf("a takeover removes every way in, second factors included;\n got %+v", got)
+	want := remaining{totp: true, backupCodes: true}
+	if got := whatRemains(t, acct.repo, acct.user.ID); got != want {
+		t.Fatalf("a takeover removes every way in and keeps the second factor, so mailbox access alone does not get past it;\n got %+v\nwant %+v", got, want)
 	}
 	stored, _ := acct.repo.GetUserByID(context.Background(), acct.user.ID)
 	if !stored.EmailVerified || !acct.user.EmailVerified {
@@ -172,7 +182,7 @@ func TestClaimByConfirmationKeepsPasswordSessionsAndSecondFactor(t *testing.T) {
 	if err != nil || !claimed {
 		t.Fatalf("claim = (%v, %v); want (true, nil)", claimed, err)
 	}
-	want := remaining{password: true, session: true, refreshToken: true, totp: true, backupCodes: true}
+	want := remaining{password: true, passwordHistory: true, session: true, refreshToken: true, consents: true, totp: true, backupCodes: true}
 	if got := whatRemains(t, acct.repo, acct.user.ID); got != want {
 		t.Fatalf("a verification link removes passkeys, links and API keys only;\n got %+v\nwant %+v", got, want)
 	}
@@ -225,5 +235,49 @@ func TestConnectionVouchesForAddress(t *testing.T) {
 				t.Fatalf("got (%v, %v); want (%v, nil)", got, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestClaimByTakeoverReturnsOnlyOnceTheSecondItWasStampedInHasPassed(t *testing.T) {
+	acct := seedSquattedAccount(t, false)
+
+	if _, err := ClaimUnverifiedAccount(context.Background(), acct.repo, acct.user, InboxProofTakeover); err != nil {
+		t.Fatal(err)
+	}
+	issuedAt := time.Now().UTC().Truncate(time.Second)
+	if acct.user.PredatesClaim(issuedAt) {
+		t.Fatalf("a token issued as the claim returns (iat %v) reads as issued before claimed_at %v", issuedAt, acct.user.ClaimedAt)
+	}
+}
+
+func TestMembershipFromBeforeTheClaimAnchorsSSOOnlyInAnOrgThatVouchesForTheAddress(t *testing.T) {
+	ctx := context.Background()
+	acct := seedSquattedAccount(t, false)
+	r := acct.repo
+	uid := acct.user.ID
+	seedOrg(t, r, "org-verified", "Corp", "corp")
+	seedDomain(t, r, "org-verified", "corp.example", domain.DomainVerified, false, true, "member")
+	seedOrg(t, r, "org-founded", "Founded", "founded")
+	now := time.Now().UTC()
+	for _, m := range []domain.NewMembership{
+		{ID: "m-verified", OrganizationID: "org-verified", UserID: uid, Role: RoleMember, Status: domain.MembershipActive, CreatedAt: now, UpdatedAt: now},
+		{ID: "m-founded", OrganizationID: "org-founded", UserID: uid, Role: RoleOwner, Status: domain.MembershipActive, CreatedAt: now, UpdatedAt: now, OwnerRoleAuthorized: true},
+	} {
+		if _, err := r.CreateMembership(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := ClaimUnverifiedAccount(ctx, r, acct.user, InboxProofTakeover); err != nil {
+		t.Fatal(err)
+	}
+
+	jitOff := func(org string) *domain.SsoConnection {
+		return &domain.SsoConnection{ID: "c-" + org, OrganizationID: org, JitProvisioningEnabled: false}
+	}
+	if !ConnectionMayBindExistingUser(ctx, r, jitOff("org-verified"), acct.user) {
+		t.Fatal("a membership the claim kept because its org vouches for the address must still anchor that org's connection")
+	}
+	if ConnectionMayBindExistingUser(ctx, r, jitOff("org-founded"), acct.user) {
+		t.Fatal("a membership the claim could not remove must not anchor the connection of an org that cannot vouch")
 	}
 }

@@ -198,9 +198,7 @@ func (s *stack) register(t *testing.T) {
 	}
 	res.Body.Close()
 
-	// The account holder has proved the address. A magic link to an account
-	// whose address was never proved claims it, and removes any second factor
-	// enrolled before the proof.
+	// A second factor can only be enrolled once the address is proved.
 	u, err := s.repo.GetUserByEmail(context.Background(), testEmail)
 	if err != nil {
 		t.Fatalf("lookup: %v", err)
@@ -487,11 +485,12 @@ func lockOut(t *testing.T, s *stack, n int) {
 	}
 }
 
-// TestVerify_SecondFactorEnrolledBeforeTheAddressWasProvedDoesNotLockOutTheOwner
-// covers a registrant who never proved the address and enrolled TOTP. The
-// person redeeming a link to that address owns it; a factor only the
-// registrant holds must not stand between them and the account.
-func TestVerify_SecondFactorEnrolledBeforeTheAddressWasProvedDoesNotLockOutTheOwner(t *testing.T) {
+// TestVerify_MailboxAccessAloneDoesNotGetPastTheAccountsSecondFactor covers an
+// account whose address is unverified but holds TOTP, as one could before
+// enrolment required a verified address. The link claims the account, and the
+// factor still has to be presented: getting into someone's inbox is not
+// enough to skip it.
+func TestVerify_MailboxAccessAloneDoesNotGetPastTheAccountsSecondFactor(t *testing.T) {
 	s, stop := newStack(t, stackOpts{mfa: true})
 	defer stop()
 
@@ -509,10 +508,10 @@ func TestVerify_SecondFactorEnrolledBeforeTheAddressWasProvedDoesNotLockOutTheOw
 	res := s.verify(t, s.link(t))
 	cookie := sessionCookie(res)
 	body := decode(t, res)
-	if body.RequireMfa || cookie == "" {
-		t.Fatalf("the mailbox owner must be signed in without the registrant's TOTP; got require_mfa=%v cookie=%q", body.RequireMfa, cookie)
+	if !body.RequireMfa || cookie != "" {
+		t.Fatalf("a magic link must still ask for the account's TOTP; got require_mfa=%v cookie=%q", body.RequireMfa, cookie)
 	}
-	if secret, _ := s.repo.GetTOTPByUserID(context.Background(), u.ID, nil); secret != nil {
-		t.Fatal("the registrant's TOTP survived the claim")
+	if secret, _ := s.repo.GetTOTPByUserID(context.Background(), u.ID, nil); secret == nil {
+		t.Fatal("the claim removed the account's TOTP")
 	}
 }

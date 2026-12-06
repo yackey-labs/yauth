@@ -143,8 +143,9 @@ func (b *bearerResolver) Resolve(r *http.Request) (*domain.AuthUser, bool, error
 	}
 	// A token issued before the account was claimed may be the registrant's,
 	// and an access token cannot be deleted the way sessions and refresh
-	// tokens are. iat has one-second resolution, so a token issued in the same
-	// second as the claim is refused too; its holder refreshes.
+	// tokens are. iat has one-second resolution, so a token issued in the
+	// claim's own second is refused too; the claim does not return until that
+	// second is over, so none of the owner's tokens falls in it.
 	if user.PredatesClaim(parsed.IssuedAt) {
 		return nil, true, yautherr.ErrInvalidToken
 	}

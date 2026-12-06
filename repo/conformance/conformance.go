@@ -1908,6 +1908,33 @@ var consentCases = []testCase{
 			t.Fatalf("scopes not updated: %+v", got)
 		}
 	}},
+	{"delete_consents_by_user_removes_only_that_users_grants", func(t *testing.T, r repo.Repository) {
+		mustCreateUser(t, r, "u1", "alice@example.com")
+		mustCreateUser(t, r, "u2", "bob@example.com")
+		now := nowUTC()
+		for _, c := range []domain.NewConsent{
+			{ID: "co1", UserID: "u1", ClientID: "cli-a", Scopes: json.RawMessage(`["read"]`), CreatedAt: now},
+			{ID: "co2", UserID: "u1", ClientID: "cli-b", Scopes: json.RawMessage(`["read"]`), CreatedAt: now},
+			{ID: "co3", UserID: "u2", ClientID: "cli-a", Scopes: json.RawMessage(`["read"]`), CreatedAt: now},
+		} {
+			if err := r.CreateConsent(ctx(), c); err != nil {
+				t.Fatalf("CreateConsent(%s): %v", c.ID, err)
+			}
+		}
+		n, err := r.DeleteConsentsByUserID(ctx(), "u1")
+		if err != nil || n != 2 {
+			t.Fatalf("DeleteConsentsByUserID = (%d, %v); want (2, nil)", n, err)
+		}
+		if cs, err := r.ListConsentsByUserID(ctx(), "u1"); err != nil || len(cs) != 0 {
+			t.Fatalf("u1 consents after delete = %v (err %v); want none", cs, err)
+		}
+		if cs, err := r.ListConsentsByUserID(ctx(), "u2"); err != nil || len(cs) != 1 {
+			t.Fatalf("another user's consent must survive; got %v (err %v)", cs, err)
+		}
+		if n, err := r.DeleteConsentsByUserID(ctx(), "u1"); err != nil || n != 0 {
+			t.Fatalf("second DeleteConsentsByUserID = (%d, %v); want (0, nil)", n, err)
+		}
+	}},
 }
 
 // ----- device codes -----

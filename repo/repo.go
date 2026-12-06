@@ -341,6 +341,9 @@ type ConsentRepository interface {
 	// ListConsentsByUserID returns all client grants for a user, used to target
 	// back-channel logout to the RPs the user actually authorized.
 	ListConsentsByUserID(ctx context.Context, userID string) ([]*domain.Consent, error)
+	// DeleteConsentsByUserID removes every client grant the user holds and
+	// returns how many it removed, so each client asks for consent again.
+	DeleteConsentsByUserID(ctx context.Context, userID string) (int64, error)
 }
 
 // DeviceCodeRepository covers OAuth2 device-authorization-grant codes.

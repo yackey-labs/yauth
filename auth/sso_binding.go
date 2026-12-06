@@ -37,10 +37,9 @@ type SSOBindLookup interface {
 //     JIT so an org that switched self-service provisioning off does not keep
 //     self-serving through its verified domain.
 //
-// A membership formed before the account was claimed by its mailbox owner
-// (domain.User.PredatesClaim) is no anchor: whoever registered the address
-// could have founded or joined the org, and wired its connection to an IdP of
-// their own.
+// A membership MembershipVoidedByClaim rules out is no anchor: whoever
+// registered the address could have founded or joined the org, and wired its
+// connection to an IdP of their own.
 //
 // user MUST be the resolved local row, never built from the asserted claims.
 // On the existing-link branch the claim is arbitrary attacker-supplied text and
@@ -66,8 +65,11 @@ func ConnectionMayBindExistingUser(ctx context.Context, lookup SSOBindLookup, co
 	}
 	// Anchor 1 — fail closed on anything that is not exactly Active.
 	if m, err := lookup.GetMembershipByOrgUser(ctx, conn.OrganizationID, user.ID); err == nil && m != nil {
-		if m.Status == domain.MembershipActive && !user.PredatesClaim(m.CreatedAt) {
-			return true
+		if m.Status == domain.MembershipActive {
+			voided, err := MembershipVoidedByClaim(ctx, lookup, user, m)
+			if err == nil && !voided {
+				return true
+			}
 		}
 	}
 	// Anchor 2.

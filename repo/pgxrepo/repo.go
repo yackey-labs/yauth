@@ -1540,6 +1540,10 @@ func (r *Repo) ListConsentsByUserID(ctx context.Context, userID string) ([]*doma
 	return out, nil
 }
 
+func (r *Repo) DeleteConsentsByUserID(ctx context.Context, userID string) (int64, error) {
+	return r.q.DeleteConsentsByUserID(ctx, userID)
+}
+
 func (r *Repo) UpdateConsentScopes(ctx context.Context, id string, scopes []byte) error {
 	var s *string
 	if len(scopes) > 0 {

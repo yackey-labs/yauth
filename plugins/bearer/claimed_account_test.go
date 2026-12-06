@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/yackey-labs/yauth/auth"
 	"github.com/yackey-labs/yauth/domain"
@@ -68,10 +67,8 @@ func TestAccessTokenIssuedBeforeATakeoverClaimStopsAuthenticating(t *testing.T) 
 	if err := r.UpsertPassword(context.Background(), domain.NewPassword{UserID: uid, PasswordHash: hash}); err != nil {
 		t.Fatal(err)
 	}
-	stored, _ := r.GetUserByID(context.Background(), uid)
-	time.Sleep(time.Until(stored.ClaimedAt.Truncate(time.Second).Add(time.Second)))
 	if got := sessionStatus(t, s, issueAccessToken(t, s, ownerPassword)); got != http.StatusOK {
-		t.Fatalf("owner's access token issued after the claim = %d, want 200", got)
+		t.Fatalf("owner's first access token, issued as soon as the claim returns = %d, want 200", got)
 	}
 }
 

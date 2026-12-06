@@ -28,15 +28,17 @@
 -- Backwards compatibility for NULL rows. Refusing them outright would sign out
 -- every live OAuth2 integration on upgrade; honouring the request would simply
 -- reopen the hole. So a NULL row's granted set is RECONSTRUCTED, never taken
--- from the request, in this order:
+-- from the request:
 --
---   1. the consent record for (user_id, client_id) — the resource owner's
---      actual recorded grant, and the closest thing to the truth we still
---      have; every authorization-code flow writes one;
---   2. failing that, the client's REGISTERED scopes — an admin-controlled
---      ceiling, and exactly the fallback the pre-fix code already used when no
---      scope was requested. It covers grants that write no consent row (the
---      device flow) and client_credentials-derived rows with no user.
+--   1. for a row with a user behind it, the consent record for (user_id,
+--      client_id) — the resource owner's actual recorded grant, and the
+--      closest thing to the truth we still have; every authorization-code
+--      flow writes one. A row whose user has no consent record (the device
+--      flow writes none, and consent can be revoked) is refused, and the
+--      client re-runs the authorization flow: the client's registered scopes
+--      are not the user's grant, and an admin can widen them after the fact;
+--   2. for a client_credentials-derived row with no user, the client's
+--      REGISTERED scopes, which are all such a client may be issued anyway.
 --
 -- The resolved set is then written onto the rotated row, so a token family
 -- takes this path at most once and is exactly recorded from then on.

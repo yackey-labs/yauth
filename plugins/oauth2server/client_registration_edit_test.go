@@ -8,10 +8,12 @@ package oauth2server_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -236,6 +238,15 @@ func TestDeviceGrant_RefusesCodeApprovedBeforeScopeRemoval(t *testing.T) {
 	}
 	if st, body := h.devicePoll(t, deviceClient, withoutRead); st != http.StatusOK {
 		t.Fatalf("a device code within the new registration must still be redeemed: %d %v", st, body)
+	}
+
+	// The refusal comes before the code is marked consumed, so restoring the
+	// scope lets the same code redeem.
+	if st, out := h.adminPatch(t, "/api/auth/oauth2/clients/"+deviceClient, adminCookie, `{"scopes":["openid","read"]}`); st != http.StatusOK {
+		t.Fatalf("restore scopes: %d %v", st, out)
+	}
+	if st, body := h.devicePoll(t, deviceClient, withRead); st != http.StatusOK {
+		t.Fatalf("a device code refused for a removed scope was spent by the refusal: %d %v", st, body)
 	}
 }
 
@@ -565,6 +576,70 @@ func TestRefreshGrant_RefusedOnceEditRemovesEveryGrantedScope(t *testing.T) {
 	}
 }
 
+// seedConsent records a consent row for (user, client) with the raw scopes
+// JSON given.
+func (h *harness) seedConsent(t *testing.T, userID, clientID, scopes string) {
+	t.Helper()
+	if err := h.repo.CreateConsent(context.Background(), domain.NewConsent{
+		ID: "consent-" + userID, UserID: userID, ClientID: clientID,
+		Scopes: json.RawMessage(scopes), CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("seed consent: %v", err)
+	}
+}
+
+func TestRefreshGrant_UnrecordedGrantWithEmptyConsentIsAGrantOfNothing(t *testing.T) {
+	h := newHarness(t)
+	_, adminCookie := h.seedUser(t, "admin@idp.test", "admin")
+	userID, _ := h.seedUser(t, "alice@idp.test", "user")
+	clientID, secret, _ := h.createClient(t, adminCookie, interactiveClientBody)
+	h.seedConsent(t, userID, clientID, `[]`)
+	refresh := h.seedUnrecordedRefreshToken(t, userID, clientID)
+
+	if st, body := h.refreshWithScope(t, clientID, secret, refresh, "read"); st != http.StatusBadRequest || body["error"] != "invalid_scope" {
+		t.Fatalf("a scope beyond a grant of nothing must be refused as invalid_scope: %d %v", st, body)
+	}
+	st, body := h.refreshWithScope(t, clientID, secret, refresh, "")
+	if st != http.StatusOK {
+		t.Fatalf("a consent recorded as an empty list is a grant, so the refresh rotates: %d %v", st, body)
+	}
+	if scope, _ := body["scope"].(string); scope != "" {
+		t.Fatalf("a grant of nothing issued scope %q", scope)
+	}
+}
+
+// failingConsentReads fails consent lookups while fail is set.
+type failingConsentReads struct {
+	repo.Repository
+	fail atomic.Bool
+}
+
+func (r *failingConsentReads) GetConsentByUserAndClient(ctx context.Context, userID, clientID string) (*domain.Consent, error) {
+	if r.fail.Load() {
+		return nil, errors.New("consent store unavailable")
+	}
+	return r.Repository.GetConsentByUserAndClient(ctx, userID, clientID)
+}
+
+func TestRefreshGrant_ConsentReadFailureIsAServerErrorAndSpendsNothing(t *testing.T) {
+	reads := &failingConsentReads{}
+	h := newHarnessWrapped(t, func(r repo.Repository) repo.Repository { reads.Repository = r; return reads })
+	_, adminCookie := h.seedUser(t, "admin@idp.test", "admin")
+	userID, _ := h.seedUser(t, "alice@idp.test", "user")
+	clientID, secret, _ := h.createClient(t, adminCookie, interactiveClientBody)
+	h.seedConsent(t, userID, clientID, `["openid"]`)
+	refresh := h.seedUnrecordedRefreshToken(t, userID, clientID)
+
+	reads.fail.Store(true)
+	if st, body := h.refreshWithScope(t, clientID, secret, refresh, ""); st != http.StatusInternalServerError || body["error"] != "server_error" {
+		t.Fatalf("a failed consent read must be a server_error, not a refused grant: %d %v", st, body)
+	}
+	reads.fail.Store(false)
+	if st, body := h.refreshWithScope(t, clientID, secret, refresh, ""); st != http.StatusOK || body["scope"] != "openid" {
+		t.Fatalf("the refresh token must survive a failed consent read: %d %v", st, body)
+	}
+}
+
 func (h *harness) refreshWithScope(t *testing.T, clientID, secret, refresh, scope string) (int, map[string]any) {
 	t.Helper()
 	form := url.Values{
@@ -606,5 +681,46 @@ func TestPatchClient_RegistrationEditMatchingNoClientIsNotFoundAndUnaudited(t *t
 	}
 	if len(logs) != 0 {
 		t.Fatalf("an edit that wrote nothing was audited: %d rows", len(logs))
+	}
+}
+
+func TestPatchClient_MetadataDocumentClientRedirectsAndScopesAreNotEditable(t *testing.T) {
+	h := newCIMDHarness(t, nil)
+	h.docs.serveDocument(appClientID, appDocument(), "")
+	_, admin := h.seedUser(t, "admin@idp.test", "admin")
+	_, cookie := h.seedUser(t, "alice@idp.test", "user")
+	h.authorize(t, cookie, appClientID, appRedirect)
+	wantRedirects, wantScopes, _ := h.storedRegistration(t, appClientID)
+	path := "/oauth2/clients/" + url.PathEscape(appClientID)
+
+	for _, body := range []string{
+		`{"redirect_uris":["https://evil.example.net/cb"]}`,
+		`{"scopes":["openid","admin"]}`,
+		`{"redirect_uris":["https://evil.example.net/cb"],"scopes":["openid","admin"],"banned":true}`,
+	} {
+		status, got := h.adminJSON(t, http.MethodPatch, path, admin, body)
+		if status != http.StatusConflict {
+			t.Fatalf("PATCH %s on a metadata document client: %d %v", body, status, got)
+		}
+		if detail, _ := got["detail"].(string); !strings.Contains(detail, "redirect_uris and scopes") {
+			t.Fatalf("409 detail %q should name redirect_uris and scopes", detail)
+		}
+	}
+	redirects, scopes, c := h.storedRegistration(t, appClientID)
+	if !slices.Equal(redirects, wantRedirects) || !slices.Equal(scopes, wantScopes) || c.BannedAt != nil {
+		t.Fatalf("a refused edit wrote to the client: redirect_uris=%v scopes=%v banned_at=%v", redirects, scopes, c.BannedAt)
+	}
+	if n := len(h.auditEvents(t, "oauth2.client.updated")); n != 0 {
+		t.Fatalf("a refused edit was audited: %d rows", n)
+	}
+
+	registeredID, _, _ := h.createClient(t, admin, interactiveClientBody)
+	status, got := h.adminJSON(t, http.MethodPatch, "/oauth2/clients/"+registeredID, admin,
+		`{"redirect_uris":["https://app.example/new"],"scopes":["openid"]}`)
+	if status != http.StatusOK {
+		t.Fatalf("PATCH on a registered client beside a metadata document client: %d %v", status, got)
+	}
+	if redirects, scopes, _ := h.storedRegistration(t, registeredID); !slices.Equal(redirects, []string{"https://app.example/new"}) || !slices.Equal(scopes, []string{"openid"}) {
+		t.Fatalf("registered client edit not stored: redirect_uris=%v scopes=%v", redirects, scopes)
 	}
 }

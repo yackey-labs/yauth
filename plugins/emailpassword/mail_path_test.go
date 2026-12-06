@@ -56,12 +56,20 @@ type recordingMailer struct {
 	gate    chan struct{}
 	entered chan struct{} // closed by the first blocked send
 	once    sync.Once
+
+	// panicOnFirstReset makes the first SendPasswordReset panic after it is
+	// recorded, standing in for a buggy custom Mailer.
+	panicOnFirstReset bool
 }
 
 func (m *recordingMailer) SendPasswordReset(_ context.Context, email, link string) error {
 	m.mu.Lock()
 	m.resets = append(m.resets, link)
+	first := len(m.resets) == 1
 	m.mu.Unlock()
+	if m.panicOnFirstReset && first {
+		panic("custom mailer bug")
+	}
 	if m.gate != nil {
 		m.once.Do(func() { close(m.entered) })
 		select {
@@ -335,6 +343,25 @@ func TestForgotPassword_DoesNotBlockOnTheMailer(t *testing.T) {
 	case <-m.entered:
 	case <-time.After(2 * time.Second):
 		t.Fatalf("no send was ever attempted — the handler returned 200 without mailing anything")
+	}
+}
+
+// The send runs on a detached goroutine, where a panic is not recovered by
+// the HTTP server: a buggy custom Mailer would take the whole process down,
+// where on the request goroutine it failed one request.
+func TestForgotPassword_PanickingMailerDoesNotCrashTheServer(t *testing.T) {
+	m := &recordingMailer{panicOnFirstReset: true}
+	srv, _ := newProxiedMailServer(t, m)
+	const email = "buggy-mailer@example.com"
+	registerUser(t, srv, email, "old-password-123")
+
+	cl := &http.Client{Timeout: 5 * time.Second}
+	for i, ip := range []string{"198.51.100.80", "198.51.100.81"} {
+		res := postFrom(t, cl, srv, "/api/auth/forgot-password", ip, `{"email":"`+email+`"}`)
+		if body := drain(res); res.StatusCode != http.StatusOK {
+			t.Fatalf("forgot-password %d: %d (%s)", i+1, res.StatusCode, body)
+		}
+		waitFor(t, func() bool { return m.resetCount() == i+1 }, "the reset send to be attempted")
 	}
 }
 

@@ -156,12 +156,19 @@ const accountExistsOp = plugin.RateLimitOp("account_exists")
 // live. Without the cap this helper would convert "one request parked on a
 // wedged relay" into "one goroutine per send, retained forever" — which is
 // also why plugins/mailer/smtp had to grow a real dial timeout and honour
-// cancellation before this could ship.
+// cancellation before this could ship. A panic in fn (a custom Mailer) is
+// logged rather than taking the process down: on the request goroutine it
+// would have failed one request.
 func (p *emailPasswordPlugin) sendAsync(ctx context.Context, fn func(context.Context)) {
 	detached := context.WithoutCancel(ctx)
 	go func() {
 		sendCtx, cancel := context.WithTimeout(detached, 30*time.Second)
 		defer cancel()
+		defer func() {
+			if v := recover(); v != nil {
+				p.logger.ErrorContext(sendCtx, "email-password: mail dispatch panicked", "panic", v)
+			}
+		}()
 		fn(sendCtx)
 	}()
 }

@@ -31,12 +31,18 @@ type gatedUnlockMailer struct {
 	gate    chan struct{}
 	entered chan struct{}
 	once    sync.Once
+
+	panicOnFirst bool
 }
 
 func (m *gatedUnlockMailer) SendUnlockToken(_ context.Context, _, link string) error {
 	m.mu.Lock()
 	m.links = append(m.links, link)
+	first := len(m.links) == 1
 	m.mu.Unlock()
+	if m.panicOnFirst && first {
+		panic("custom mailer bug")
+	}
 	if m.gate != nil {
 		m.once.Do(func() { close(m.entered) })
 		select {
@@ -248,6 +254,24 @@ func TestRequestUnlock_AnswersKnownAddressWithoutWaitingForTokenWrites(t *testin
 
 	r.release()
 	waitForSends(t, m, 1)
+}
+
+// The send runs on a detached goroutine, where a panic is not recovered by
+// the HTTP server: a buggy custom Mailer would take the whole process down,
+// where on the request goroutine it failed one request.
+func TestRequestUnlock_PanickingMailerDoesNotCrashTheServer(t *testing.T) {
+	m := &gatedUnlockMailer{panicOnFirst: true}
+	srv := newProxiedUnlockServer(t, m)
+	const email = "buggy-mailer@example.com"
+	register(t, srv, &http.Client{}, email, "correct horse battery staple")
+
+	cl := &http.Client{Timeout: 5 * time.Second}
+	for i, ip := range []string{"198.51.100.80", "198.51.100.81"} {
+		if status, body, err := requestUnlockFrom(t, cl, srv, email, ip); err != nil || status != http.StatusOK {
+			t.Fatalf("request-unlock %d: %d (%s) err=%v", i+1, status, body, err)
+		}
+		waitForSends(t, m, i+1)
+	}
 }
 
 func TestRequestUnlock_NewLinkRetiresEarlierOnes(t *testing.T) {

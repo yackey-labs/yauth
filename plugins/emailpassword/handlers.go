@@ -668,7 +668,7 @@ func (p *emailPasswordPlugin) registerLogin(host plugin.PluginHost, api huma.API
 			return nil, huma.Error403Forbidden("account is not active yet")
 		}
 
-		if plugin.RequireEmailVerification(host) && !user.EmailVerified {
+		if (p.cfg.RequireEmailVerification || plugin.RequireEmailVerification(host)) && !user.EmailVerified {
 			p.emitLoginFailed(ctx, host, &user.ID, &user.Email, ip, "email-unverified")
 			return nil, huma.Error403Forbidden("verify your email before logging in")
 		}

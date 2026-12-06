@@ -913,7 +913,14 @@ type changePasswordOutput struct {
 // checks, password rotation, full session revocation + re-issue for the caller,
 // and the password-changed event; the new session cookie is written on the
 // stashed writer.
-func (p *emailPasswordPlugin) registerChangePassword(host plugin.PluginHost, api huma.API, mw *middleware.Middleware, prefix string) {
+//
+// Verifying the current password makes this route a password oracle for
+// anyone holding a session, so a guess here costs what a guess at /login
+// costs: loginRL is /login's own limiter (one per-IP bucket for every route
+// that checks the password), and the check runs through the same
+// login.attempt / login.failed events, so lockout counts each miss and
+// refuses a locked account before the compare.
+func (p *emailPasswordPlugin) registerChangePassword(host plugin.PluginHost, api huma.API, mw *middleware.Middleware, prefix string, loginRL func(http.Handler) http.Handler) {
 	huma.Register(api, huma.Operation{
 		OperationID: "emailPasswordChangePassword",
 		Method:      http.MethodPost,
@@ -921,7 +928,7 @@ func (p *emailPasswordPlugin) registerChangePassword(host plugin.PluginHost, api
 		Summary:     "Rotate the current user's password",
 		Tags:        []string{"email-password"},
 		Security:    []map[string][]string{{"sessionCookie": {}}},
-		Middlewares: stashGuardsAllowMustChange(api, mw),
+		Middlewares: append(huma.Middlewares{middleware.RateLimitHuma(loginRL)}, stashGuardsAllowMustChange(api, mw)...),
 	}, func(ctx context.Context, in *changePasswordInput) (*changePasswordOutput, error) {
 		r, err := reqFromCtx(ctx)
 		if err != nil {
@@ -953,6 +960,19 @@ func (p *emailPasswordPlugin) registerChangePassword(host plugin.PluginHost, api
 		}
 
 		repoRef := host.Repo()
+		ip := middleware.RequestIP(r)
+		method := "email-password"
+		userID := au.User.ID
+
+		if dec, _ := host.Emit(ctx, events.AuthEvent{
+			Type:      events.EventLoginAttempt,
+			UserID:    &userID,
+			Email:     &au.User.Email,
+			IPAddress: ip,
+			Method:    &method,
+		}); dec.Kind == events.DecisionKindBlock {
+			return nil, huma.NewError(decBlockStatus(dec), decBlockMessage(dec))
+		}
 
 		pw, err := repoRef.GetPasswordByUserID(ctx, au.User.ID)
 		if err != nil {
@@ -965,6 +985,16 @@ func (p *emailPasswordPlugin) registerChangePassword(host plugin.PluginHost, api
 			return verr
 		})
 		if err != nil || !ok2 {
+			if dec, _ := host.Emit(ctx, events.AuthEvent{
+				Type:      events.EventLoginFailed,
+				UserID:    &userID,
+				Email:     &au.User.Email,
+				IPAddress: ip,
+				Method:    &method,
+				Reason:    strPtr("bad-current-password"),
+			}); dec.Kind == events.DecisionKindBlock {
+				return nil, huma.NewError(decBlockStatus(dec), decBlockMessage(dec))
+			}
 			return nil, huma.Error401Unauthorized("current password is incorrect")
 		}
 

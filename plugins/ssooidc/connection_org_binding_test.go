@@ -477,6 +477,7 @@ func TestSsoCallback_GlobalConnectionStillBindsAPreExistingAccount(t *testing.T)
 func TestSsoCallback_FirstTimeJitOfANewUserStillWorks(t *testing.T) {
 	const email = "newhire@corp.example"
 	_, srv, r, conn, idp := setupForLogin(t)
+	verifyDomainFor(t, r, conn.OrganizationID, "corp.example")
 
 	idp.overrideEmail = email
 	idp.overrideExtraSub = "newhire-sub-1"

@@ -145,6 +145,15 @@ func (q *Queries) DeleteEmailVerificationsForUser(ctx context.Context, userID st
 	return result.RowsAffected(), nil
 }
 
+const deletePassword = `-- name: DeletePassword :exec
+DELETE FROM yauth_passwords WHERE user_id = $1
+`
+
+func (q *Queries) DeletePassword(ctx context.Context, userID string) error {
+	_, err := q.db.Exec(ctx, deletePassword, userID)
+	return err
+}
+
 const deleteUnusedPasswordResetsForUser = `-- name: DeleteUnusedPasswordResetsForUser :execrows
 DELETE FROM yauth_password_resets WHERE user_id = $1 AND used_at IS NULL
 `
@@ -251,6 +260,25 @@ type MarkPasswordResetUsedParams struct {
 
 func (q *Queries) MarkPasswordResetUsed(ctx context.Context, arg MarkPasswordResetUsedParams) (int64, error) {
 	result, err := q.db.Exec(ctx, markPasswordResetUsed, arg.ID, arg.UsedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const replacePassword = `-- name: ReplacePassword :execrows
+UPDATE yauth_passwords SET password_hash = $1
+WHERE user_id = $2 AND password_hash = $3
+`
+
+type ReplacePasswordParams struct {
+	NewHash     string
+	UserID      string
+	CurrentHash string
+}
+
+func (q *Queries) ReplacePassword(ctx context.Context, arg ReplacePasswordParams) (int64, error) {
+	result, err := q.db.Exec(ctx, replacePassword, arg.NewHash, arg.UserID, arg.CurrentHash)
 	if err != nil {
 		return 0, err
 	}

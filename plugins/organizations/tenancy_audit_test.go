@@ -72,7 +72,8 @@ func TestOrgLifecycle_IsAudited(t *testing.T) {
 
 	// --- add a second member ---------------------------------------------
 	other, err := r.CreateUser(ctx, domain.NewUser{
-		ID: "22222222-2222-4222-8222-222222222222", Email: "second@acme.test", Role: "user",
+		EmailVerified: true,
+		ID:            "22222222-2222-4222-8222-222222222222", Email: "second@acme.test", Role: "user",
 	})
 	if err != nil {
 		t.Fatalf("seed second user: %v", err)

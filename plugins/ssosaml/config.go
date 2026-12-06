@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/yackey-labs/yauth/auth"
+	"github.com/yackey-labs/yauth/domain"
 )
 
 // SAML attribute names matching the common Microsoft / WS-* claim type
@@ -326,7 +327,7 @@ func (c *SamlConnectionConfig) validate() error {
 // namespace so a deleted-and-recreated connection does not orphan
 // users.
 func IssuerKeyFromEntityID(entityID string) string {
-	return strings.TrimSpace(entityID)
+	return domain.SAMLIssuerKey(entityID)
 }
 
 // --- codec -------------------------------------------------------------

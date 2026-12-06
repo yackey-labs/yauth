@@ -452,6 +452,14 @@ func (p *magicLinkPlugin) registerVerify(host plugin.PluginHost, api huma.API, p
 			return nil, huma.NewError(decBlockStatus(dec), decBlockMessage(dec))
 		}
 
+		// The redeemer holds the mailbox. If the account's address was never
+		// proved, whoever registered it may not be them, so what they set up
+		// goes before anyone is signed in, and before login.succeeded asks
+		// whether a second factor is enrolled.
+		if _, err := auth.ClaimUnverifiedAccount(ctx, repo, user, auth.InboxProofTakeover); err != nil {
+			return nil, huma.Error500InternalServerError("unable to claim account")
+		}
+
 		// The link checked out. Give handlers a chance to interpose:
 		// Block (account locked, etc.) or RequireMfa (TOTP step-up). The
 		// session is issued only AFTER this returns Continue — the

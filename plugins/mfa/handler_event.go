@@ -3,10 +3,12 @@ package mfa
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/yackey-labs/yauth/domain"
 	"github.com/yackey-labs/yauth/events"
 	"github.com/yackey-labs/yauth/repo"
 	"github.com/yackey-labs/yauth/yautherr"
@@ -67,14 +69,53 @@ func (h *loginEventHandler) Handle(ctx context.Context, ev events.AuthEvent) (ev
 		return events.Continue(), nil
 	}
 
+	u, err := h.repo.GetUserByID(ctx, *ev.UserID)
+	if err != nil {
+		return events.Continue(), err
+	}
+
 	pendingID := uuid.NewString()
 	ttl := h.pendingSessionTTL
 	if ttl == 0 {
 		ttl = pendingSessionTTL
 	}
-	if err := h.repo.SetChallenge(ctx, pendingSessionKeyPrefix+pendingID, *ev.UserID, ttl); err != nil {
+	if err := h.repo.SetChallenge(ctx, pendingSessionKeyPrefix+pendingID, pendingChallengeValue(u), ttl); err != nil {
 		return events.Continue(), err
 	}
 
 	return events.RequireMfa(*ev.UserID, pendingID), nil
+}
+
+// pendingChallengeValue is what an mfa_pending challenge stores: the account's
+// id and, once the account has been claimed by its mailbox owner, the
+// ClaimedAt it had when the challenge was opened. Completing the challenge
+// compares that with the account as it is then, so a challenge opened before
+// a takeover claim cannot be completed after it.
+func pendingChallengeValue(u *domain.User) string {
+	if u.ClaimedAt == nil {
+		return u.ID
+	}
+	return u.ID + "|" + u.ClaimedAt.UTC().Format(time.RFC3339Nano)
+}
+
+// parsePendingChallengeValue reverses pendingChallengeValue. A value with no
+// stamp, including one stored before stamps were recorded, was opened for an
+// account that had not been claimed.
+func parsePendingChallengeValue(v string) (userID string, claimedAt *time.Time) {
+	i := strings.LastIndexByte(v, '|')
+	if i < 0 {
+		return v, nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, v[i+1:])
+	if err != nil {
+		return v, nil
+	}
+	return v[:i], &t
+}
+
+func sameClaim(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Equal(*b)
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/yackey-labs/yauth/auth"
 	"github.com/yackey-labs/yauth/auth/safehttp"
+	"github.com/yackey-labs/yauth/domain"
 )
 
 // ClaimMappings selects which claim names yauth pulls from the IdP's
@@ -146,12 +147,7 @@ func (c *OidcConnectionConfig) EffectiveScopes() []string {
 // ExternalIdentity.Provider ("oidc:<issuer-url>") so two connections
 // pointing at the same IdP share an identity namespace.
 func IssuerKeyFromDiscoveryURL(discoveryURL string) string {
-	s := strings.TrimSpace(discoveryURL)
-	const wk = "/.well-known/openid-configuration"
-	if idx := strings.Index(s, wk); idx >= 0 {
-		s = s[:idx]
-	}
-	return strings.TrimRight(s, "/")
+	return domain.OIDCIssuerKey(discoveryURL)
 }
 
 // validate runs structural checks on the config. It does NOT round-

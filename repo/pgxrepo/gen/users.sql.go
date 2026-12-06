@@ -37,7 +37,7 @@ func (q *Queries) CountUsersSearch(ctx context.Context, dollar_1 string) (int64,
 const createUser = `-- name: CreateUser :one
 INSERT INTO yauth_users (id, email, display_name, email_verified, role, banned, banned_reason, banned_until, suspended_at, suspended_reason, activates_at, must_change_password, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-RETURNING id, email, display_name, email_verified, role, banned, banned_reason, banned_until, created_at, updated_at, suspended_at, suspended_reason, activates_at, must_change_password
+RETURNING id, email, display_name, email_verified, role, banned, banned_reason, banned_until, created_at, updated_at, suspended_at, suspended_reason, activates_at, must_change_password, claimed_at
 `
 
 type CreateUserParams struct {
@@ -90,6 +90,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (YauthUs
 		&i.SuspendedReason,
 		&i.ActivatesAt,
 		&i.MustChangePassword,
+		&i.ClaimedAt,
 	)
 	return i, err
 }
@@ -107,7 +108,7 @@ func (q *Queries) DeleteUser(ctx context.Context, id string) (int64, error) {
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, email, display_name, email_verified, role, banned, banned_reason, banned_until, created_at, updated_at, suspended_at, suspended_reason, activates_at, must_change_password FROM yauth_users WHERE email = $1 LIMIT 1
+SELECT id, email, display_name, email_verified, role, banned, banned_reason, banned_until, created_at, updated_at, suspended_at, suspended_reason, activates_at, must_change_password, claimed_at FROM yauth_users WHERE email = $1 LIMIT 1
 `
 
 func (q *Queries) GetUserByEmail(ctx context.Context, email string) (YauthUser, error) {
@@ -128,12 +129,13 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (YauthUser, 
 		&i.SuspendedReason,
 		&i.ActivatesAt,
 		&i.MustChangePassword,
+		&i.ClaimedAt,
 	)
 	return i, err
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, email, display_name, email_verified, role, banned, banned_reason, banned_until, created_at, updated_at, suspended_at, suspended_reason, activates_at, must_change_password FROM yauth_users WHERE id = $1 LIMIT 1
+SELECT id, email, display_name, email_verified, role, banned, banned_reason, banned_until, created_at, updated_at, suspended_at, suspended_reason, activates_at, must_change_password, claimed_at FROM yauth_users WHERE id = $1 LIMIT 1
 `
 
 func (q *Queries) GetUserByID(ctx context.Context, id string) (YauthUser, error) {
@@ -154,12 +156,13 @@ func (q *Queries) GetUserByID(ctx context.Context, id string) (YauthUser, error)
 		&i.SuspendedReason,
 		&i.ActivatesAt,
 		&i.MustChangePassword,
+		&i.ClaimedAt,
 	)
 	return i, err
 }
 
 const listUsersSearch = `-- name: ListUsersSearch :many
-SELECT id, email, display_name, email_verified, role, banned, banned_reason, banned_until, created_at, updated_at, suspended_at, suspended_reason, activates_at, must_change_password FROM yauth_users
+SELECT id, email, display_name, email_verified, role, banned, banned_reason, banned_until, created_at, updated_at, suspended_at, suspended_reason, activates_at, must_change_password, claimed_at FROM yauth_users
 WHERE ($1::text = '' OR LOWER(email) LIKE '%' || REPLACE(REPLACE(REPLACE(LOWER($1::text), '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\' OR LOWER(COALESCE(display_name, '')) LIKE '%' || REPLACE(REPLACE(REPLACE(LOWER($1::text), '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\')
 ORDER BY created_at ASC, id ASC
 LIMIT CASE WHEN $2::int > 0 THEN $2::int ELSE NULL END
@@ -196,6 +199,7 @@ func (q *Queries) ListUsersSearch(ctx context.Context, arg ListUsersSearchParams
 			&i.SuspendedReason,
 			&i.ActivatesAt,
 			&i.MustChangePassword,
+			&i.ClaimedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -250,9 +254,10 @@ SET
     suspended_at      = CASE WHEN $13::boolean THEN $14 ELSE suspended_at END,
     suspended_reason  = CASE WHEN $15::boolean THEN $16 ELSE suspended_reason END,
     activates_at      = CASE WHEN $17::boolean THEN $18 ELSE activates_at END,
+    claimed_at        = COALESCE($19, claimed_at),
     updated_at     = $1
 WHERE id = $2
-RETURNING id, email, display_name, email_verified, role, banned, banned_reason, banned_until, created_at, updated_at, suspended_at, suspended_reason, activates_at, must_change_password
+RETURNING id, email, display_name, email_verified, role, banned, banned_reason, banned_until, created_at, updated_at, suspended_at, suspended_reason, activates_at, must_change_password, claimed_at
 `
 
 type UpdateUserFullParams struct {
@@ -274,6 +279,7 @@ type UpdateUserFullParams struct {
 	SuspendedReason    *string
 	SetActivatesAt     bool
 	ActivatesAt        pgtype.Timestamptz
+	ClaimedAt          pgtype.Timestamptz
 }
 
 func (q *Queries) UpdateUserFull(ctx context.Context, arg UpdateUserFullParams) (YauthUser, error) {
@@ -296,6 +302,7 @@ func (q *Queries) UpdateUserFull(ctx context.Context, arg UpdateUserFullParams) 
 		arg.SuspendedReason,
 		arg.SetActivatesAt,
 		arg.ActivatesAt,
+		arg.ClaimedAt,
 	)
 	var i YauthUser
 	err := row.Scan(
@@ -313,6 +320,7 @@ func (q *Queries) UpdateUserFull(ctx context.Context, arg UpdateUserFullParams) 
 		&i.SuspendedReason,
 		&i.ActivatesAt,
 		&i.MustChangePassword,
+		&i.ClaimedAt,
 	)
 	return i, err
 }

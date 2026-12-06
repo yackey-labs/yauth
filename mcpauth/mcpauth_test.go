@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -203,9 +204,8 @@ func TestProtectedResourceMetadata(t *testing.T) {
 	if doc["resource_name"] != "test-mcp" {
 		t.Errorf("resource_name = %v", doc["resource_name"])
 	}
-	scopes, _ := doc["scopes_supported"].([]any)
-	if len(scopes) != 2 || scopes[0] != "query:read" || scopes[1] != "alerts:write" {
-		t.Errorf("scopes_supported = %v, want app catalog", doc["scopes_supported"])
+	if got, want := scopesSupported(doc), []string{"query:read", "alerts:write"}; !slices.Equal(got, want) {
+		t.Errorf("scopes_supported = %v, want only the app catalog %v", got, want)
 	}
 }
 
@@ -230,10 +230,59 @@ func TestAuthServerMetadataPatched(t *testing.T) {
 	if got, _ := doc["token_endpoint"].(string); got == "" {
 		t.Errorf("token_endpoint missing; metadata was not proxied from yauth")
 	}
-	// scopes_supported is overridden with the app catalog.
-	scopes, _ := doc["scopes_supported"].([]any)
-	if len(scopes) != 1 || scopes[0] != "query:read" {
-		t.Errorf("scopes_supported = %v, want [query:read]", doc["scopes_supported"])
+}
+
+func scopesSupported(doc map[string]any) []string {
+	raw, _ := doc["scopes_supported"].([]any)
+	out := make([]string, 0, len(raw))
+	for _, v := range raw {
+		s, _ := v.(string)
+		out = append(out, s)
+	}
+	return out
+}
+
+var proxiedDiscoveryPaths = []string{
+	"/.well-known/openid-configuration",
+	"/.well-known/oauth-authorization-server",
+	"/.well-known/oauth-authorization-server/api/auth",
+}
+
+// The proxied discovery documents describe yauth's authorization server, whose
+// issuer is the bare origin, so an OIDC relying party configured from it must
+// still find openid, email, profile and groups alongside the app's scopes.
+func TestDiscoveryDocumentsAdvertiseYAuthScopesThenCatalogEachOnce(t *testing.T) {
+	srv, _ := testServer(t, mcpauth.Config{
+		AuthBasePath: "/api/auth",
+		ConsentPath:  "/authorize",
+		Scopes: []mcpauth.Scope{
+			{Name: "query:read", Description: "Run read-only queries"},
+			{Name: "email", Description: "See your email address"},
+			{Name: "alerts:write", Description: "Manage alerts"},
+		},
+	})
+	want := []string{"openid", "email", "profile", "groups", "query:read", "alerts:write"}
+
+	for _, path := range proxiedDiscoveryPaths {
+		status, doc := getJSON(t, srv.URL+path)
+		if status != http.StatusOK {
+			t.Fatalf("%s: status = %d, want 200", path, status)
+		}
+		if got := scopesSupported(doc); !slices.Equal(got, want) {
+			t.Errorf("%s: scopes_supported = %v, want %v", path, got, want)
+		}
+	}
+}
+
+func TestDiscoveryDocumentsWithoutCatalogKeepYAuthScopes(t *testing.T) {
+	srv, _ := testServer(t, mcpauth.Config{AuthBasePath: "/api/auth", ConsentPath: "/authorize"})
+	want := []string{"openid", "email", "profile", "groups"}
+
+	for _, path := range proxiedDiscoveryPaths {
+		_, doc := getJSON(t, srv.URL+path)
+		if got := scopesSupported(doc); !slices.Equal(got, want) {
+			t.Errorf("%s: scopes_supported = %v, want %v", path, got, want)
+		}
 	}
 }
 

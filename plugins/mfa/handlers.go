@@ -130,6 +130,18 @@ func renderQRDataURL(otpauthURL string, logger *slog.Logger) string {
 	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
 }
 
+// requireVerifiedAddress refuses to enrol a second factor on an account whose
+// address was never proved. Whoever registered someone else's address could
+// otherwise plant a factor the real owner must present after claiming the
+// account (auth.ClaimUnverifiedAccount keeps second factors, so that someone
+// who only gets into a legitimate user's mailbox still meets them).
+func requireVerifiedAddress(au *domain.AuthUser) error {
+	if !au.User.EmailVerified {
+		return huma.Error403Forbidden("verify your email address before adding a second factor")
+	}
+	return nil
+}
+
 // handleSetup issues a CANDIDATE second factor. It changes nothing about the
 // account's current one.
 //
@@ -153,6 +165,9 @@ func (p *mfaPlugin) handleSetup(host plugin.PluginHost) func(context.Context, *s
 		au, ok := middleware.AuthUserFromContext(ctx)
 		if !ok || au == nil {
 			return nil, huma.Error401Unauthorized("not authenticated")
+		}
+		if err := requireVerifiedAddress(au); err != nil {
+			return nil, err
 		}
 		if err := p.requireStepUp(ctx, host, au.User.ID, strings.TrimSpace(in.Code)); err != nil {
 			return nil, err
@@ -230,6 +245,9 @@ func (p *mfaPlugin) handleConfirm(host plugin.PluginHost) func(context.Context, 
 		au, ok := middleware.AuthUserFromContext(ctx)
 		if !ok || au == nil {
 			return nil, huma.Error401Unauthorized("not authenticated")
+		}
+		if err := requireVerifiedAddress(au); err != nil {
+			return nil, err
 		}
 		code := strings.TrimSpace(in.Body.Code)
 
@@ -377,6 +395,9 @@ func (p *mfaPlugin) handleRegenerateBackupCodes(host plugin.PluginHost) func(con
 		if !ok || au == nil {
 			return nil, huma.Error401Unauthorized("not authenticated")
 		}
+		if err := requireVerifiedAddress(au); err != nil {
+			return nil, err
+		}
 		if err := p.requireStepUp(ctx, host, au.User.ID, strings.TrimSpace(in.Code)); err != nil {
 			return nil, err
 		}
@@ -456,13 +477,14 @@ func (p *mfaPlugin) handleVerify(host plugin.PluginHost) func(context.Context, *
 
 		repoRef := host.Repo()
 
-		userID, found, err := p.consumePendingSession(ctx, repoRef, pendingSessionID)
+		u, found, err := p.consumePendingSession(ctx, repoRef, pendingSessionID)
 		if err != nil {
 			return nil, huma.Error500InternalServerError("unable to consume pending session")
 		}
 		if !found {
 			return nil, huma.Error401Unauthorized("pending session not found or expired")
 		}
+		userID := u.ID
 
 		ip := middleware.RequestIP(r)
 
@@ -504,22 +526,10 @@ func (p *mfaPlugin) handleVerify(host plugin.PluginHost) func(context.Context, *
 			return nil, huma.Error401Unauthorized("invalid mfa code")
 		}
 
-		// Re-run the account gates before completing the login. The challenge
-		// is valid for minutes, and the state that passed when the password
-		// was checked may not hold any more — an offboarding can land in
-		// between. bearer's /token/mfa leg has done this since it was written;
-		// this leg loaded the user only to populate the response body and
-		// SWALLOWED the error, then issued a session unconditionally.
-		u, err := repoRef.GetUserByID(ctx, userID)
-		if err != nil {
-			if errors.Is(err, yautherr.ErrNotFound) {
-				return nil, huma.Error401Unauthorized("invalid mfa code or pending session")
-			}
-			return nil, huma.Error500InternalServerError("unable to look up user")
-		}
-		if u == nil {
-			return nil, huma.Error401Unauthorized("invalid mfa code or pending session")
-		}
+		// Re-run the account gates on the account as consumePendingSession
+		// read it before completing the login. The challenge is valid for
+		// minutes, and the state that passed when the password was checked
+		// may not hold any more — an offboarding can land in between.
 		now := time.Now().UTC()
 		if u.Banned {
 			return nil, huma.Error403Forbidden("account suspended")
@@ -559,7 +569,10 @@ func (p *mfaPlugin) handleVerify(host plugin.PluginHost) func(context.Context, *
 			return nil, huma.Error403Forbidden("request blocked")
 		}
 
-		raw, _, err := auth.IssueSession(ctx, repoRef, userID, ip, requestUA(r), host.SessionTTL())
+		raw, _, err := auth.IssueSessionUnlessClaimed(ctx, repoRef, u, ip, requestUA(r), host.SessionTTL())
+		if errors.Is(err, auth.ErrClaimedDuringSignIn) {
+			return nil, huma.Error401Unauthorized("invalid mfa code or pending session")
+		}
 		if err != nil {
 			return nil, huma.Error500InternalServerError("unable to issue session")
 		}
@@ -573,22 +586,36 @@ func (p *mfaPlugin) handleVerify(host plugin.PluginHost) func(context.Context, *
 }
 
 // consumePendingSession consumes the mfa_pending:<id> challenge row and
-// returns the user id it was created for. found=false means the id is
-// unknown, expired or already spent; err is a backend failure. The row is
-// consumed before the code is checked (here and in the bearer exchange),
-// so one challenge buys exactly one guess.
-func (p *mfaPlugin) consumePendingSession(ctx context.Context, repoRef repo.Repository, pendingSessionID string) (userID string, found bool, err error) {
+// returns the account it was opened for, read now. found=false means the id
+// is unknown, expired or already spent, the account is gone, or the account
+// was claimed by its mailbox owner after the challenge was opened; err is a
+// backend failure. The row is consumed before the code is checked (here and
+// in the bearer exchange), so one challenge buys exactly one guess. The
+// account is read before the code is checked, as auth.IssueSessionUnlessClaimed
+// requires of the account it is given.
+func (p *mfaPlugin) consumePendingSession(ctx context.Context, repoRef repo.Repository, pendingSessionID string) (*domain.User, bool, error) {
 	ch, err := repoRef.ConsumeChallenge(ctx, pendingSessionKeyPrefix+pendingSessionID)
 	if err != nil {
 		if errors.Is(err, yautherr.ErrNotFound) {
-			return "", false, nil
+			return nil, false, nil
 		}
-		return "", false, err
+		return nil, false, err
 	}
 	if ch == nil || ch.Value == "" {
-		return "", false, nil
+		return nil, false, nil
 	}
-	return ch.Value, true, nil
+	userID, claimedAt := parsePendingChallengeValue(ch.Value)
+	u, err := repoRef.GetUserByID(ctx, userID)
+	if errors.Is(err, yautherr.ErrNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if u == nil || !sameClaim(u.ClaimedAt, claimedAt) {
+		return nil, false, nil
+	}
+	return u, true, nil
 }
 
 // verifyCode tries TOTP first, then backup-code consumption. Returns

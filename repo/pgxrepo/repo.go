@@ -147,6 +147,9 @@ func (r *Repo) UpdateUser(ctx context.Context, id string, changes domain.UpdateU
 		params.SetActivatesAt = true
 		params.ActivatesAt = tsPtr(*changes.ActivatesAt)
 	}
+	if changes.ClaimedAt != nil {
+		params.ClaimedAt = tsPtr(changes.ClaimedAt)
+	}
 
 	row, err := r.q.UpdateUserFull(ctx, params)
 	if err != nil {
@@ -426,6 +429,19 @@ func (r *Repo) GetPasswordByUserID(ctx context.Context, userID string) (*domain.
 	}
 	p := domain.Password{UserID: row.UserID, PasswordHash: row.PasswordHash}
 	return &p, nil
+}
+
+func (r *Repo) DeletePassword(ctx context.Context, userID string) error {
+	return r.q.DeletePassword(ctx, userID)
+}
+
+func (r *Repo) ReplacePassword(ctx context.Context, input domain.NewPassword, currentHash string) (bool, error) {
+	n, err := r.q.ReplacePassword(ctx, pgxgen.ReplacePasswordParams{
+		NewHash:     input.PasswordHash,
+		UserID:      input.UserID,
+		CurrentHash: currentHash,
+	})
+	return n == 1, err
 }
 
 func (r *Repo) AppendPasswordHistory(ctx context.Context, input domain.NewPasswordHistory) error {
@@ -1575,6 +1591,10 @@ func (r *Repo) ListConsentsByUserID(ctx context.Context, userID string) ([]*doma
 		}
 	}
 	return out, nil
+}
+
+func (r *Repo) DeleteConsentsByUserID(ctx context.Context, userID string) (int64, error) {
+	return r.q.DeleteConsentsByUserID(ctx, userID)
 }
 
 func (r *Repo) UpdateConsentScopes(ctx context.Context, id string, scopes []byte) error {
@@ -2960,6 +2980,7 @@ func userToDomain(m pgxgen.YauthUser) domain.User {
 		SuspendedReason:    m.SuspendedReason,
 		ActivatesAt:        fromTSPtr(m.ActivatesAt),
 		MustChangePassword: m.MustChangePassword,
+		ClaimedAt:          fromTSPtr(m.ClaimedAt),
 		CreatedAt:          fromTS(m.CreatedAt),
 		UpdatedAt:          fromTS(m.UpdatedAt),
 	}

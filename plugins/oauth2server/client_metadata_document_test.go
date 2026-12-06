@@ -1482,3 +1482,42 @@ func TestMetadataDocumentClient_AdminEditIsRefusedWhenTheClientCannotBeRead(t *t
 		t.Fatalf("a document field was edited while the guard could not read the client: %+v", stored)
 	}
 }
+
+func TestMetadataDocumentClient_EveryLoopbackSpellingIsFlagged(t *testing.T) {
+	redirects := []string{
+		"https://127.0.0.2/callback",
+		"https://LocalHost/callback",
+		"https://dev.localhost/callback",
+		"https://[::ffff:127.0.0.1]/callback",
+	}
+	h := newCIMDHarness(t, nil)
+	doc := appDocument()
+	doc["redirect_uris"] = append([]string{appRedirect}, redirects...)
+	h.docs.serveDocument(appClientID, doc, "")
+	_, cookie := h.seedUser(t, "alice@idp.test", "user")
+
+	for _, redirect := range redirects {
+		status, body, _ := h.authorize(t, cookie, appClientID, redirect)
+		if status != http.StatusOK {
+			t.Fatalf("authorize to %s: %d %v", redirect, status, body)
+		}
+		if client, _ := body["client"].(map[string]any); client["loopback_redirect"] != true {
+			t.Errorf("a request sending the code to %s was not flagged: %v", redirect, client)
+		}
+	}
+}
+
+func TestMetadataDocumentClient_ConsentAnswerIsAServerErrorWhenTheClientCannotBeRead(t *testing.T) {
+	for _, approved := range []bool{true, false} {
+		reads := &staleClientReads{}
+		h := newCIMDHarnessWrapped(t, nil, func(r repo.Repository) repo.Repository { reads.Repository = r; return reads })
+		h.docs.serveDocument(appClientID, appDocument(), "")
+		_, cookie := h.seedUser(t, "alice@idp.test", "user")
+		requestID, csrf := h.pendingConsent(t, cookie, appClientID, appRedirect, "openid")
+
+		reads.failNext.Store(true)
+		if status, redirect := h.answerConsent(t, cookie, requestID, csrf, approved); status != http.StatusInternalServerError || redirect != "" {
+			t.Errorf("consent (approved=%v) with the client unreadable: %d %q", approved, status, redirect)
+		}
+	}
+}

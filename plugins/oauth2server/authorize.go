@@ -3,10 +3,12 @@ package oauth2server
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"reflect"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -82,9 +84,21 @@ func newConsentClient(client *domain.OAuth2Client, redirectURI string) consentCl
 	}
 	if u, err := url.Parse(redirectURI); err == nil {
 		cc.RedirectHost = u.Host
-		cc.LoopbackRedirect = isLoopbackHost(u.Hostname())
+		cc.LoopbackRedirect = namesThisMachine(u.Hostname())
 	}
 	return cc
+}
+
+// namesThisMachine reports whether host is the user's own machine: any
+// loopback address (all of 127.0.0.0/8, ::1 and their IPv4-mapped forms) or
+// localhost and its subdomains, in any case. It only decides the consent
+// warning; isLoopbackHost decides what redirects are allowed.
+func namesThisMachine(host string) bool {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	h := strings.TrimSuffix(strings.ToLower(host), ".")
+	return h == "localhost" || strings.HasSuffix(h, ".localhost")
 }
 
 // authorizeRedirect is returned alongside the consent payload when the
@@ -301,8 +315,12 @@ func (p *oauth2Plugin) handleConsent(host plugin.PluginHost) func(context.Contex
 		}
 
 		client, err := p.lookupClient(ctx, host, pending.ClientID, lookupStored, au.User.ID)
-		if err != nil {
+		var mde *metadataDocumentError
+		switch {
+		case errors.Is(err, yautherr.ErrNotFound), errors.As(err, &mde):
 			return nil, huma.Error400BadRequest("client not found")
+		case err != nil:
+			return nil, huma.Error500InternalServerError("client lookup failed")
 		}
 		// The prompt may have sat open while an admin banned the client or
 		// removed the user from its assigned group; /authorize's answer is

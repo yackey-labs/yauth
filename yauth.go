@@ -382,14 +382,17 @@ func (y *YAuth) Config() YAuthConfig { return y.cfg }
 // first non-Continue decision short-circuits the chain and is returned to
 // the caller. If every handler returns Continue (or none are registered),
 // Emit returns events.Continue() and a nil error. Handler errors are
-// surfaced immediately along with the decision returned by that handler.
+// surfaced immediately along with the decision returned by that handler;
+// yauth's sign-in routes read one on login.attempt or login.succeeded as a
+// refusal (see plugin.EmitFailClosed).
 //
 // The two stages exist so a gate's veto (mfa's RequireMfa) always lands
 // before observers act on the event; see PluginHost.RegisterEventGate.
 //
 // Emit also writes the event's audit-log row — see audit_events.go. That
 // happens AFTER the pipeline and whatever the decision, so a login a gate
-// refused is recorded as refused rather than not at all, and so every
+// refused, or one refused because a handler errored, is recorded as refused
+// rather than not at all or as a success, and so every
 // credential plugin is covered by the single choke point they all already
 // pass through.
 func (y *YAuth) Emit(ctx context.Context, event events.AuthEvent) (events.Decision, error) {
@@ -397,7 +400,7 @@ func (y *YAuth) Emit(ctx context.Context, event events.AuthEvent) (events.Decisi
 		event.Timestamp = time.Now().UTC()
 	}
 	dec, err := y.dispatchEvent(ctx, event)
-	y.recordAuthAudit(ctx, event, dec, err)
+	y.recordAuthAudit(ctx, event, signInOutcome(event, dec, err), err)
 	return dec, err
 }
 
@@ -438,6 +441,22 @@ func (y *YAuth) BaseURL() string { return y.cfg.BaseURL }
 
 // AllowSignups implements plugin.PluginHost.
 func (y *YAuth) AllowSignups() bool { return y.cfg.AllowSignups }
+
+// RequireEmailVerification implements plugin.EmailVerificationPolicy. It is
+// true when YAuthConfig.RequireEmailVerification is set or when any
+// registered plugin that implements the policy (email-password, through its
+// own RequireEmailVerification flag) asks for it.
+func (y *YAuth) RequireEmailVerification() bool {
+	if y.cfg.RequireEmailVerification {
+		return true
+	}
+	for _, p := range y.plugins {
+		if pol, ok := p.(plugin.EmailVerificationPolicy); ok && pol.RequireEmailVerification() {
+			return true
+		}
+	}
+	return false
+}
 
 // AutoAdminFirstUser implements plugin.PluginHost.
 func (y *YAuth) AutoAdminFirstUser() bool { return y.cfg.AutoAdminFirstUser }

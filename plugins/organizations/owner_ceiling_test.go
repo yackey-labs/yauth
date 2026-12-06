@@ -274,6 +274,7 @@ func TestTransferOwnership_StillWorks(t *testing.T) {
 
 	successor := uuid.NewString()
 	now := time.Now().UTC()
+	seedVerifiedUser(t, r, successor)
 	if _, err := r.CreateMembership(ctx, domain.NewMembership{
 		ID: uuid.NewString(), OrganizationID: org.ID, UserID: successor,
 		Role: auth.RoleAdmin, Status: domain.MembershipActive, CreatedAt: now, UpdatedAt: now,

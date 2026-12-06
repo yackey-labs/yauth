@@ -2,9 +2,10 @@
 
 The `passkey` plugin adds WebAuthn credentials as a login method: platform
 authenticators (TouchID/FaceID/Windows Hello) and roaming security keys.
-Enrollment is auth-gated (an existing session registers a passkey); login
-supports both the email-hinted flow and the discoverable (empty-body) flow
-where the platform picks the credential.
+Enrollment is auth-gated (an existing session registers a passkey) and
+answers 403 until the account's email address is verified; login supports both
+the email-hinted flow and the discoverable (empty-body) flow where the platform
+picks the credential.
 
 ## Endpoints (under your mount prefix)
 

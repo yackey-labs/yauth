@@ -578,7 +578,8 @@ func (p *ssoSAMLPlugin) registerSamlACS(host plugin.PluginHost, api huma.API, pr
 		if mapped := mapGroupToRole(groups, mapping.GroupToRole); mapped != "" {
 			role = mapped
 		}
-		if err := p.upsertMembership(ctx, host, conn.OrganizationID, userID, role); err != nil {
+		joinedID, err := p.upsertMembership(ctx, host, conn.OrganizationID, userID, role)
+		if err != nil {
 			return writeError(http.StatusInternalServerError, "INTERNAL", "membership upsert failed"), nil
 		}
 
@@ -603,6 +604,16 @@ func (p *ssoSAMLPlugin) registerSamlACS(host plugin.PluginHost, api huma.API, pr
 		raw, sess, err := auth.IssueSession(ctx, host.Repo(), userID, middleware.RequestIP(r), requestUA(r), host.SessionTTL())
 		if err != nil {
 			return writeError(http.StatusInternalServerError, "INTERNAL", "issue session failed"), nil
+		}
+		if linked, err := auth.ExternalIdentityStillLinks(ctx, host.Repo(), provider, extID, userID); !linked {
+			_ = host.Repo().DeleteSessionByID(ctx, sess.ID)
+			if joinedID != "" {
+				_ = host.Repo().DeleteMembership(ctx, joinedID)
+			}
+			if err != nil {
+				return writeError(http.StatusInternalServerError, "INTERNAL", "issue session failed"), nil
+			}
+			return writeError(http.StatusUnauthorized, "SIGN_IN_INTERRUPTED", "sign-in was interrupted; sign in again"), nil
 		}
 		oid := conn.OrganizationID
 		_ = host.Repo().SetSessionActiveOrg(ctx, sess.ID, &oid)
@@ -701,7 +712,9 @@ var (
 	errEmailRequired      = errors.New("ssosaml: email attribute required")
 	// errNotInConnectionOrg is returned when a connection tries to bind an
 	// EXISTING local account that has no relationship to the connection's
-	// organization. See connectionMayBindExistingUser.
+	// organization, or to create or adopt an account for an address its
+	// organization has not proved it owns. See auth.ConnectionMayBindExistingUser
+	// and auth.ConnectionVouchesForAddress.
 	errNotInConnectionOrg = errors.New("ssosaml: account is not provisioned in this connection's organization")
 )
 
@@ -734,7 +747,7 @@ func (p *ssoSAMLPlugin) resolveOrJITUser(ctx context.Context, host plugin.Plugin
 		// It runs before UpdateExternalIdentityLastLogin: refreshing
 		// last_login_at first would let a refused login still write to another
 		// tenant's identity row.
-		if !auth.ConnectionMayBindExistingUser(ctx, host.Repo(), conn, u.ID, u.Email) {
+		if !auth.ConnectionMayBindExistingUser(ctx, host.Repo(), conn, u) {
 			return "", false, errNotInConnectionOrg
 		}
 		_ = host.Repo().UpdateExternalIdentityLastLogin(ctx, ident.ID, time.Now().UTC())
@@ -781,8 +794,8 @@ func (p *ssoSAMLPlugin) resolveOrJITUser(ctx context.Context, host plugin.Plugin
 		// SamlConnectionConfig.AllowAccountAdoption for why that, and not
 		// "trust the issuer".
 		//
-		// Creating a NEW user is deliberately untouched: it takes over
-		// nothing, so first-time SSO provisioning is unaffected.
+		// Creating a NEW user takes over nothing and does not need this
+		// opt-in; it needs the connection to vouch for the address, below.
 		if !allowAdoption {
 			return "", false, errAdoptionDisallowed
 		}
@@ -796,16 +809,29 @@ func (p *ssoSAMLPlugin) resolveOrJITUser(ctx context.Context, host plugin.Plugin
 		// the account has any relationship to the org doing the adopting. That
 		// is what this asks. Additive: the allowAdoption gate above still
 		// applies.
-		if !auth.ConnectionMayBindExistingUser(ctx, host.Repo(), conn, existing.ID, existing.Email) {
+		if !auth.ConnectionMayBindExistingUser(ctx, host.Repo(), conn, existing) {
 			return "", false, errNotInConnectionOrg
+		}
+		if err := auth.ClaimUnverifiedAccountForConnection(ctx, host.Repo(), conn, existing); err != nil {
+			if errors.Is(err, auth.ErrConnectionCannotVouch) {
+				return "", false, errNotInConnectionOrg
+			}
+			return "", false, err
 		}
 		userID = existing.ID
 	} else {
+		vouches, err := auth.ConnectionVouchesForAddress(ctx, host.Repo(), conn, email)
+		if err != nil {
+			return "", false, err
+		}
+		if !vouches {
+			return "", false, errNotInConnectionOrg
+		}
 		created, err := host.Repo().CreateUser(ctx, domain.NewUser{
 			ID:            uuid.NewString(),
 			Email:         email,
 			DisplayName:   displayName,
-			EmailVerified: true, // assertion is itself the proof
+			EmailVerified: true, // the connection vouches for the address
 			Role:          "user",
 			CreatedAt:     now,
 			UpdatedAt:     now,
@@ -837,15 +863,16 @@ func (p *ssoSAMLPlugin) resolveOrJITUser(ctx context.Context, host plugin.Plugin
 }
 
 // upsertMembership mirrors the ssooidc helper of the same name.
-func (p *ssoSAMLPlugin) upsertMembership(ctx context.Context, host plugin.PluginHost, orgID, userID, role string) error {
+func (p *ssoSAMLPlugin) upsertMembership(ctx context.Context, host plugin.PluginHost, orgID, userID, role string) (createdID string, err error) {
 	cur, err := host.Repo().GetMembershipByOrgUser(ctx, orgID, userID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	now := time.Now().UTC()
 	if cur == nil {
+		id := uuid.NewString()
 		_, err := host.Repo().CreateMembership(ctx, domain.NewMembership{
-			ID:             uuid.NewString(),
+			ID:             id,
 			OrganizationID: orgID,
 			UserID:         userID,
 			Role:           role,
@@ -853,22 +880,25 @@ func (p *ssoSAMLPlugin) upsertMembership(ctx context.Context, host plugin.Plugin
 			CreatedAt:      now,
 			UpdatedAt:      now,
 		})
-		return err
+		if err != nil {
+			return "", err
+		}
+		return id, nil
 	}
 	if cur.Role == role {
-		return nil
+		return "", nil
 	}
 	// Never let JIT downgrade an owner. Owners are managed explicitly, and the
 	// repo refuses to demote the last owner (ErrOwnerProtected) — which would
 	// otherwise fail the entire SSO login with a 500. Keep the elevated role.
 	if cur.Role == auth.RoleOwner {
-		return nil
+		return "", nil
 	}
 	_, err = host.Repo().UpdateMembership(ctx, cur.ID, domain.UpdateMembership{
 		Role:      &role,
 		UpdatedAt: &now,
 	})
-	return err
+	return "", err
 }
 
 // flattenAttributes converts an Assertion's AttributeStatements into a

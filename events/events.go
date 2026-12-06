@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"net/http"
 	"time"
 )
 
@@ -145,12 +146,26 @@ func Block(status int, message string) Decision {
 	return Decision{Kind: DecisionKindBlock, BlockStatus: status, BlockMessage: message}
 }
 
+// Undecided is the refusal for a sign-in whose pipeline could not reach a
+// decision because a handler failed. It is a generic server error: the
+// handler's error goes to the log and the audit row, never to the caller.
+func Undecided() Decision {
+	return Block(http.StatusInternalServerError, "unable to complete sign-in")
+}
+
 // RequireMfa pauses login pending MFA verification.
 func RequireMfa(userID, pendingSessionID string) Decision {
 	return Decision{Kind: DecisionKindRequireMfa, UserID: userID, PendingSessionID: pendingSessionID}
 }
 
 // Handler reacts to AuthEvents and returns a Decision.
+//
+// An error from Handle on login.attempt or login.succeeded fails the sign-in
+// closed: yauth's sign-in routes refuse with a 500 and issue no session or
+// token. A handler that only observes those events, and must not stop a
+// sign-in when its own work fails, returns Continue() with a nil error.
+// Handlers that ran before the failing one have already acted on the event,
+// as they have before a later handler's Block.
 type Handler interface {
 	Handle(ctx context.Context, event AuthEvent) (Decision, error)
 }

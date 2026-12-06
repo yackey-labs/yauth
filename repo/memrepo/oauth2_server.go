@@ -494,6 +494,20 @@ func (r *Repo) ListConsentsByUserID(ctx context.Context, userID string) ([]*doma
 	return out, nil
 }
 
+func (r *Repo) DeleteConsentsByUserID(ctx context.Context, userID string) (int64, error) {
+	_ = ensureCtx(ctx)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var n int64
+	for id, c := range r.consents {
+		if c.UserID == userID {
+			delete(r.consents, id)
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (r *Repo) UpdateConsentScopes(ctx context.Context, id string, scopes []byte) error {
 	_ = ensureCtx(ctx)
 	r.mu.Lock()

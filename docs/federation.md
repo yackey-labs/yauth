@@ -329,6 +329,88 @@ pipe it into a DELETE.
    `false` does not produce a step-up — it refuses the login with 403. A
    `Block` from `lockout` is honoured regardless: a locked account gets no
    session through SSO either.
+9. **An org-scoped connection only vouches for addresses its org owns.** It
+   JIT-creates an account, or adopts an existing account whose address was
+   never verified, only for an address inside a domain the org has verified by
+   DNS (`/organizations/{id}/domains`). Anything else is refused with the same
+   403 as "not provisioned in this organization", so the response does not say
+   whether an account exists. Global connections are unaffected. An org admin
+   chooses the IdP, and any signed-up user can be an org admin, so without the
+   domain proof the IdP's `email_verified` is the admin's word. With the
+   proof, the org is the authority on its own addresses: an OIDC connection
+   stores the accounts it creates as verified, and may adopt an existing
+   account, even when its IdP does not send `email_verified` (Entra, for
+   one). An install-wide OIDC connection has no such proof, so its IdP's
+   `email_verified` still decides both.
+10. **Proving a mailbox claims an account someone else may have registered.**
+   When an account's address was never verified and its owner then proves it,
+   what was set up before the proof is removed. A password reset, a magic link
+   or an OAuth/SSO adoption removes the password and its history, sessions,
+   refresh tokens, OAuth2 consents, passkeys, OAuth and SSO links, personal API
+   keys, and memberships in orgs that have not verified the address's domain.
+   Bearer and OAuth2 access tokens, authorization codes and device approvals
+   issued before that moment stop working (a device flow started before it has
+   to be started again). The last owner's membership stays, because the org
+   cannot be left ownerless, but it gives the org no say over the account: its
+   SSO connection cannot sign the account in and its SCIM key can neither see
+   nor change it. The claim takes up to a second longer than its writes, so
+   that no token issued to the owner afterwards shares a second with it.
+   A sign-in that checked the old password, passkey or refresh token before
+   the claim removed it, or an OAuth/SSO sign-in whose link the
+   claim removed, is refused if it finishes while the claim runs: the session
+   or tokens it stored are withdrawn, along with any membership it created.
+   An MFA challenge (`pending_session_id`) opened before the claim cannot be
+   completed after it, even with a valid code, at `/mfa/verify` or
+   `/token/mfa`. A password change that checked the old password before the
+   claim leaves no password behind: the new one is written only over the one
+   it checked, so it is refused once the claim has removed that, and a claim
+   that starts after the write removes it.
+   The verification link is weaker evidence that someone else registered the
+   account, so it removes only passkeys, links and API keys: the password,
+   sessions, tokens, consents, second factors and memberships stay, and so do
+   SSO links under an IdP that only install-wide connections point at,
+   including a link the person who registered the address made themselves,
+   which goes on signing them in until a reset, magic link or adoption claims
+   the account. Turn on
+   `require_email_verification` if an unverified account should not be usable
+   at all.
+
+   An install-wide OIDC connection whose IdP does not send `email_verified`
+   (Entra, for one) creates unverified accounts. Such an account cannot enrol
+   a second factor until it follows a verification link, which keeps its SSO
+   link. A password reset or magic link removes the link, and that IdP cannot
+   link the account again, because it never vouches for the address: the
+   user signs in with the password or magic link from then on.
+11. **Second factors wait for a verified address.** TOTP, backup codes and
+   passkeys can only be enrolled once the account's address is verified, so
+   whoever registered someone else's address cannot plant one. A claim keeps
+   TOTP and backup codes: someone who only gets into a legitimate user's
+   mailbox still has to present them. An unverified account that already holds
+   TOTP from before this rule existed keeps it through a claim; if the person
+   who proves the mailbox cannot present it, an admin deletes the account
+   (`DELETE /admin/users/{id}`) and they register again.
+12. **Memberships wait for a verified address too.** An account cannot found an
+   org, accept an invitation, be enrolled directly or be handed ownership
+   until its address is verified, unless the org has verified a domain that
+   covers the address. A verification link keeps the account's memberships,
+   so without this whoever registered someone else's address could found or
+   join an org first and keep that org's SSO connection and SCIM key pointed
+   at the owner's account once they verify. Install-wide admins can still
+   enrol an unverified account directly. Memberships an unverified account
+   formed before this rule existed survive a verification link. To review
+   them before upgrading, list the memberships of accounts whose address is
+   still unverified, outside any verified domain of their org:
+
+   ```sql
+   SELECT m.organization_id, m.user_id, m.role, m.created_at
+     FROM yauth_memberships m
+     JOIN yauth_users u ON u.id = m.user_id AND NOT u.email_verified
+     LEFT JOIN yauth_organization_domains d
+       ON d.organization_id = m.organization_id
+      AND d.status = 'verified'
+      AND d.domain_canonical = lower(split_part(u.email, '@', 2))
+    WHERE d.id IS NULL;
+   ```
 
 ## Login-state browser binding (`login_state_binding`)
 

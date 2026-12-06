@@ -22,6 +22,7 @@ SET
     suspended_at      = CASE WHEN sqlc.arg('set_suspended_at')::boolean THEN sqlc.narg('suspended_at') ELSE suspended_at END,
     suspended_reason  = CASE WHEN sqlc.arg('set_suspended_reason')::boolean THEN sqlc.narg('suspended_reason') ELSE suspended_reason END,
     activates_at      = CASE WHEN sqlc.arg('set_activates_at')::boolean THEN sqlc.narg('activates_at') ELSE activates_at END,
+    claimed_at        = COALESCE(sqlc.narg('claimed_at'), claimed_at),
     updated_at     = $1
 WHERE id = $2
 RETURNING *;

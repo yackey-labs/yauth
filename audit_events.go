@@ -17,7 +17,8 @@
 //     per attempt would double the volume of the table to say nothing new,
 //     so a plain attempt is dropped. An attempt that a gate BLOCKS is
 //     recorded — that is a lockout or an IP block firing, it is the only
-//     durable trace of it, and it is not followed by any other event.
+//     durable trace of it, and it is not followed by any other event. So is
+//     an attempt whose handler errored: the sign-in is refused for it too.
 //   - Everything else that reaches Emit is recorded, including event types
 //     this package has never heard of. A denylist rather than an allowlist
 //     is deliberate: a plugin added next year lands in the audit log without
@@ -99,6 +100,21 @@ var sensitiveMetaKeyFragments = []string{
 	"secret",
 	"signature",
 	"token",
+}
+
+// signInOutcome is the decision yauth's sign-in routes act on, which is
+// what the audit row records: on login.attempt and login.succeeded a handler
+// error refuses the sign-in (see plugin.EmitFailClosed), so unless the
+// handler already refused, the row says events.Undecided(). Every other
+// event went ahead whatever its handlers returned.
+func signInOutcome(ev events.AuthEvent, dec events.Decision, handlerErr error) events.Decision {
+	if handlerErr == nil || dec.Kind == events.DecisionKindBlock {
+		return dec
+	}
+	if ev.Type == events.EventLoginAttempt || ev.Type == events.EventLoginSucceeded {
+		return events.Undecided()
+	}
+	return dec
 }
 
 // auditableEvent reports whether ev should produce an audit row given the

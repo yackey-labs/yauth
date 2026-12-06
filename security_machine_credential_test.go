@@ -141,8 +141,9 @@ func newMachineCredFixture(t *testing.T, allowMachineCallers bool) *machineCredF
 	// Promote alice to GLOBAL admin. This is the role the org key must not
 	// inherit — and the role her own user-scoped key legitimately carries.
 	adminRole := "admin"
+	verified := true
 	if _, err := h.repo.UpdateUser(ctx, alice, domain.UpdateUser{
-		Role: &adminRole, UpdatedAt: &now,
+		Role: &adminRole, EmailVerified: &verified, UpdatedAt: &now,
 	}); err != nil {
 		t.Fatalf("promote alice to admin: %v", err)
 	}

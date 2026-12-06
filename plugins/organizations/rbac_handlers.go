@@ -173,6 +173,7 @@ func (p *orgsPlugin) registerTransferOwnership(host plugin.PluginHost, api huma.
 		Method:      http.MethodPost,
 		Path:        prefix + "/organizations/{id}/transfer-ownership",
 		Summary:     "Transfer organization ownership",
+		Description: "The new owner must already be a member and must have verified their email address, unless the organization has verified a domain covering it, or 403.",
 		Tags:        []string{"organizations"},
 		Security:    []map[string][]string{{"sessionCookie": {}}},
 		Middlewares: authGuards(api, mw),
@@ -211,6 +212,15 @@ func (p *orgsPlugin) registerTransferOwnership(host plugin.PluginHost, api huma.
 		}
 		if target == nil {
 			return nil, huma.Error404NotFound("target user is not a member of this organization")
+		}
+		newOwner, err := host.Repo().GetUserByID(ctx, req.NewOwnerUserID)
+		if err != nil || newOwner == nil {
+			return nil, huma.Error404NotFound("target user is not a member of this organization")
+		}
+		if ok, err := addressProvedFor(ctx, host, orgID, newOwner); err != nil {
+			return nil, huma.Error500InternalServerError("domain lookup failed")
+		} else if !ok {
+			return nil, huma.Error403Forbidden("the new owner has not verified their email address")
 		}
 
 		// Promote the new owner first. After this both rows hold

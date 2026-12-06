@@ -174,11 +174,13 @@ spacewombat pattern), wrap your handler in your own middleware *inside* `Guard`.
 ## Scopes per app
 
 `mcpauth.Config.Scopes` is the single source of truth for which scopes your
-resource understands and what each means. `Mount` advertises the names in both
-the protected-resource metadata (`scopes_supported`) and the proxied
-authorization-server metadata (overriding yauth's generic
-`openid/email/profile`). The descriptions feed the consent UI. A different app
-just passes a different catalog:
+resource understands and what each means. `Mount` advertises the names alone in
+the protected-resource metadata (`scopes_supported`), which is where MCP clients
+pick the scopes they request. The proxied RFC 8414 and OIDC discovery documents
+list yauth's own `openid`, `email`, `profile` and `groups` followed by the
+catalog, each scope once, so an OIDC relying party configured from the root
+issuer still finds the OIDC scopes. The descriptions feed the consent UI. A
+different app just passes a different catalog:
 
 ```go
 // spacewombat

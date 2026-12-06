@@ -313,6 +313,22 @@ func authUser(ctx context.Context) (*domain.AuthUser, error) {
 	return au, nil
 }
 
+// addressProvedFor reports whether u may hold a membership in orgID: its
+// address is verified, or orgID has verified a domain that covers it. Whoever
+// registered someone else's address could otherwise found an org or join one
+// before the owner proves the mailbox; a verify-link click keeps the
+// registrant's memberships, so that org's SSO connection and SCIM key would
+// keep their say over the owner's account.
+func addressProvedFor(ctx context.Context, host plugin.PluginHost, orgID string, u *domain.User) (bool, error) {
+	if u.EmailVerified {
+		return true, nil
+	}
+	if orgID == "" {
+		return false, nil
+	}
+	return auth.VerifiedDomainCoversEmail(ctx, host.Repo(), orgID, u.Email)
+}
+
 // orgIDInput is the typed path-parameter input for routes scoped to a single
 // org. The path param is named "id" to match the legacy r.PathValue("id").
 type orgIDInput struct {
@@ -384,6 +400,7 @@ func (p *orgsPlugin) registerCreate(host plugin.PluginHost, api huma.API, mw *mi
 		Method:        http.MethodPost,
 		Path:          prefix + "/organizations",
 		Summary:       "Create an organization (caller becomes owner)",
+		Description:   "The caller must have verified their email address, or 403.",
 		Tags:          []string{"organizations"},
 		Security:      []map[string][]string{{"sessionCookie": {}}},
 		DefaultStatus: http.StatusCreated,
@@ -398,6 +415,9 @@ func (p *orgsPlugin) registerCreate(host plugin.PluginHost, api huma.API, mw *mi
 		// granting them an org they never asked for.
 		if err := requireUserPrincipal(au); err != nil {
 			return nil, err
+		}
+		if !au.User.EmailVerified {
+			return nil, huma.Error403Forbidden("verify your email address before creating an organization")
 		}
 		req := in.Body
 		if strings.TrimSpace(req.Name) == "" {
@@ -670,6 +690,8 @@ func (p *orgsPlugin) registerListMembers(host plugin.PluginHost, api huma.API, m
 // caller supplied only a user id, and telling them "example.com is not yours"
 // would turn the route into a user-id → email-domain oracle for any org
 // admin.
+const unverifiedTargetRefused = "that user has not verified their email address, and this organization has no verified email domain covering it"
+
 const directEnrolmentRefused = "this organization has no verified email domain covering that user, " +
 	"so it cannot enrol them without their consent: send POST /organizations/{id}/invitations instead. " +
 	"Operators may restore direct enrolment with plugins.organizations.allow_direct_member_enrollment: true."
@@ -704,7 +726,7 @@ func (p *orgsPlugin) registerAddMember(host plugin.PluginHost, api huma.API, mw 
 		Method:        http.MethodPost,
 		Path:          prefix + "/organizations/{id}/members",
 		Summary:       "Add a user to an organization (idempotent)",
-		Description:   "Directly enrolls an existing user as a member — no invitation round-trip. Caller must hold members:invite in the organization or be an install-wide admin. Unless the caller is an install-wide admin, the organization must hold a VERIFIED domain covering the target's email address (or the deployment must set plugins.organizations.allow_direct_member_enrollment); otherwise 403 — use POST /organizations/{id}/invitations, which the target consents to. Idempotent: enrolling an existing member returns 200 with the current membership untouched (role is NOT changed; use the role endpoint).",
+		Description:   "Directly enrolls an existing user as a member — no invitation round-trip. Caller must hold members:invite in the organization or be an install-wide admin. Unless the caller is an install-wide admin, the organization must hold a VERIFIED domain covering the target's email address (or the deployment must set plugins.organizations.allow_direct_member_enrollment); otherwise 403 — use POST /organizations/{id}/invitations, which the target consents to. Outside such a domain the target must also have verified their email address, or 403. Idempotent: enrolling an existing member returns 200 with the current membership untouched (role is NOT changed; use the role endpoint).",
 		Tags:          []string{"organizations"},
 		Security:      []map[string][]string{{"sessionCookie": {}}},
 		DefaultStatus: http.StatusCreated,
@@ -806,14 +828,17 @@ func (p *orgsPlugin) registerAddMember(host plugin.PluginHost, api huma.API, mw 
 		// written for. Note the carve-out above keeps that exemption away
 		// from service accounts — an org-scoped key is refused by this same
 		// domain rule, not for being a machine.
-		if !isInstallAdmin && !p.cfg.AllowDirectMemberEnrollment {
-			ok, derr := auth.VerifiedDomainCoversEmail(ctx, host.Repo(), orgID, target.Email)
+		if !isInstallAdmin {
+			covers, derr := auth.VerifiedDomainCoversEmail(ctx, host.Repo(), orgID, target.Email)
 			if derr != nil {
 				// Fail closed: a broken lookup must not become consent.
 				return nil, huma.Error500InternalServerError("domain lookup failed")
 			}
-			if !ok {
+			if !covers && !p.cfg.AllowDirectMemberEnrollment {
 				return nil, huma.Error403Forbidden(directEnrolmentRefused)
+			}
+			if !covers && !target.EmailVerified {
+				return nil, huma.Error403Forbidden(unverifiedTargetRefused)
 			}
 		}
 
@@ -1062,6 +1087,7 @@ func (p *orgsPlugin) registerAcceptInvitation(host plugin.PluginHost, api huma.A
 		Method:        http.MethodPost,
 		Path:          prefix + "/invitations/accept",
 		Summary:       "Accept an invitation by token",
+		Description:   "The caller must have verified their email address, unless the organization has verified a domain covering it, or 403.",
 		Tags:          []string{"organizations"},
 		Security:      []map[string][]string{{"sessionCookie": {}}},
 		DefaultStatus: http.StatusCreated,
@@ -1093,6 +1119,11 @@ func (p *orgsPlugin) registerAcceptInvitation(host plugin.PluginHost, api huma.A
 		// quirks should not block accept.
 		if !strings.EqualFold(inv.Email, au.User.Email) {
 			return nil, huma.Error403Forbidden("invitation email does not match authenticated user")
+		}
+		if ok, err := addressProvedFor(ctx, host, inv.OrganizationID, &au.User); err != nil {
+			return nil, huma.Error500InternalServerError("domain lookup failed")
+		} else if !ok {
+			return nil, huma.Error403Forbidden("verify your email address before joining an organization")
 		}
 
 		now := time.Now().UTC()

@@ -1212,10 +1212,7 @@ func keyFetches(d *documentHost, urls []string) int {
 	return n
 }
 
-// keyFetchSlots is how many jwks_uri fetches the server runs at once.
-const keyFetchSlots = 4
-
-// occupyKeyFetchSlots sends anonymous revocations for keyFetchSlots metadata
+// occupyKeyFetchSlots sends anonymous revocations for MaxConcurrentKeyFetches metadata
 // document clients whose jwks_uri answers only once release is called, and
 // returns when every key fetch slot is held by one of them.
 func occupyKeyFetchSlots(t *testing.T, h *cimdHarness) (release func()) {
@@ -1230,8 +1227,8 @@ func occupyKeyFetchSlots(t *testing.T, h *cimdHarness) (release func()) {
 	}
 	t.Cleanup(release)
 	clientKey, _ := makeClientRSA(t)
-	keyURLs := make([]string, keyFetchSlots)
-	for i := range keyFetchSlots {
+	keyURLs := make([]string, oauth2server.MaxConcurrentKeyFetches)
+	for i := range oauth2server.MaxConcurrentKeyFetches {
 		origin := fmt.Sprintf("https://busy%d.example.com", i)
 		clientID := origin + "/oauth/client.json"
 		keyURLs[i] = origin + "/jwks.json"
@@ -1253,9 +1250,9 @@ func occupyKeyFetchSlots(t *testing.T, h *cimdHarness) (release func()) {
 		})
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for keyFetches(h.docs, keyURLs) < keyFetchSlots {
+	for keyFetches(h.docs, keyURLs) < oauth2server.MaxConcurrentKeyFetches {
 		if time.Now().After(deadline) {
-			t.Fatalf("only %d of %d key fetches started", keyFetches(h.docs, keyURLs), keyFetchSlots)
+			t.Fatalf("only %d of %d key fetches started", keyFetches(h.docs, keyURLs), oauth2server.MaxConcurrentKeyFetches)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -1489,6 +1486,8 @@ func TestMetadataDocumentClient_EveryLoopbackSpellingIsFlagged(t *testing.T) {
 		"https://LocalHost/callback",
 		"https://dev.localhost/callback",
 		"https://[::ffff:127.0.0.1]/callback",
+		"https://0.0.0.0/callback",
+		"https://[::]/callback",
 	}
 	h := newCIMDHarness(t, nil)
 	doc := appDocument()

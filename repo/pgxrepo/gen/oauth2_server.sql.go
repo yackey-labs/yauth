@@ -218,6 +218,18 @@ func (q *Queries) CreateOIDCNonce(ctx context.Context, arg CreateOIDCNonceParams
 	return err
 }
 
+const deleteConsentsByUserID = `-- name: DeleteConsentsByUserID :execrows
+DELETE FROM yauth_consents WHERE user_id = $1
+`
+
+func (q *Queries) DeleteConsentsByUserID(ctx context.Context, userID string) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteConsentsByUserID, userID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteOIDCNonce = `-- name: DeleteOIDCNonce :execrows
 DELETE FROM yauth_oidc_nonces WHERE id = $1
 `

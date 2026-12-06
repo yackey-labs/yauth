@@ -435,6 +435,15 @@ func (r *Repo) DeletePassword(ctx context.Context, userID string) error {
 	return r.q.DeletePassword(ctx, userID)
 }
 
+func (r *Repo) ReplacePassword(ctx context.Context, input domain.NewPassword, currentHash string) (bool, error) {
+	n, err := r.q.ReplacePassword(ctx, pgxgen.ReplacePasswordParams{
+		NewHash:     input.PasswordHash,
+		UserID:      input.UserID,
+		CurrentHash: currentHash,
+	})
+	return n == 1, err
+}
+
 func (r *Repo) AppendPasswordHistory(ctx context.Context, input domain.NewPasswordHistory) error {
 	return r.q.AppendPasswordHistory(ctx, pgxgen.AppendPasswordHistoryParams{
 		ID:           input.ID,

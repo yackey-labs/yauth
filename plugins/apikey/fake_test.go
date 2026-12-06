@@ -262,6 +262,9 @@ func (f *fakeRepo) GetPasswordByUserID(_ context.Context, _ string) (*domain.Pas
 func (f *fakeRepo) DeletePassword(_ context.Context, _ string) error {
 	return nil
 }
+func (f *fakeRepo) ReplacePassword(_ context.Context, _ domain.NewPassword, _ string) (bool, error) {
+	panic("fakeRepo: ReplacePassword not implemented")
+}
 func (f *fakeRepo) AppendPasswordHistory(_ context.Context, _ domain.NewPasswordHistory) error {
 	return nil
 }

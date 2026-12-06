@@ -60,6 +60,11 @@ type PasswordRepository interface {
 	// DeletePassword removes the user's password so it can no longer sign in.
 	// Idempotent: a user with no password returns nil.
 	DeletePassword(ctx context.Context, userID string) error
+	// ReplacePassword stores input's hash only if the user's stored hash is
+	// still currentHash, and reports whether it did. It returns false, with
+	// nothing stored, when the password was removed or changed since
+	// currentHash was read.
+	ReplacePassword(ctx context.Context, input domain.NewPassword, currentHash string) (bool, error)
 }
 
 // PasswordHistoryRepository covers per-user password-reuse history. The

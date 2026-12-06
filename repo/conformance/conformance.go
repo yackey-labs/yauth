@@ -714,6 +714,42 @@ var passwordCases = []testCase{
 			t.Fatalf("second DeletePassword must be a no-op; got %v", err)
 		}
 	}},
+	{"replace_password_stores_only_over_the_hash_it_was_given", func(t *testing.T, r repo.Repository) {
+		mustCreateUser(t, r, "u1", "alice@example.com")
+		mustCreateUser(t, r, "u2", "bob@example.com")
+		for _, id := range []string{"u1", "u2"} {
+			if err := r.UpsertPassword(ctx(), domain.NewPassword{UserID: id, PasswordHash: "h-" + id}); err != nil {
+				t.Fatalf("UpsertPassword(%s): %v", id, err)
+			}
+		}
+		stored, err := r.ReplacePassword(ctx(), domain.NewPassword{UserID: "u1", PasswordHash: "stale-write"}, "not-the-stored-hash")
+		if err != nil || stored {
+			t.Fatalf("replace over a different hash: stored=%v err=%v, want false, nil", stored, err)
+		}
+		if got, _ := r.GetPasswordByUserID(ctx(), "u1"); got == nil || got.PasswordHash != "h-u1" {
+			t.Fatalf("a refused replace changed the password: %+v", got)
+		}
+		stored, err = r.ReplacePassword(ctx(), domain.NewPassword{UserID: "u1", PasswordHash: "h-u1-new"}, "h-u1")
+		if err != nil || !stored {
+			t.Fatalf("replace over the stored hash: stored=%v err=%v, want true, nil", stored, err)
+		}
+		if got, _ := r.GetPasswordByUserID(ctx(), "u1"); got == nil || got.PasswordHash != "h-u1-new" {
+			t.Fatalf("replace did not store the new hash: %+v", got)
+		}
+		if got, _ := r.GetPasswordByUserID(ctx(), "u2"); got == nil || got.PasswordHash != "h-u2" {
+			t.Fatalf("another user's password must survive; got %+v", got)
+		}
+		if err := r.DeletePassword(ctx(), "u1"); err != nil {
+			t.Fatalf("DeletePassword: %v", err)
+		}
+		stored, err = r.ReplacePassword(ctx(), domain.NewPassword{UserID: "u1", PasswordHash: "after-delete"}, "h-u1-new")
+		if err != nil || stored {
+			t.Fatalf("replace after delete: stored=%v err=%v, want false, nil", stored, err)
+		}
+		if got, err := r.GetPasswordByUserID(ctx(), "u1"); got != nil || !errors.Is(err, yautherr.ErrNotFound) {
+			t.Fatalf("replace after delete put a password back: (%+v, %v)", got, err)
+		}
+	}},
 	{"get_password_not_found", func(t *testing.T, r repo.Repository) {
 		got, err := r.GetPasswordByUserID(ctx(), "no-user")
 		if got != nil || !errors.Is(err, yautherr.ErrNotFound) {

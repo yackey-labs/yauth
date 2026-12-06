@@ -266,6 +266,25 @@ func (q *Queries) MarkPasswordResetUsed(ctx context.Context, arg MarkPasswordRes
 	return result.RowsAffected(), nil
 }
 
+const replacePassword = `-- name: ReplacePassword :execrows
+UPDATE yauth_passwords SET password_hash = $1
+WHERE user_id = $2 AND password_hash = $3
+`
+
+type ReplacePasswordParams struct {
+	NewHash     string
+	UserID      string
+	CurrentHash string
+}
+
+func (q *Queries) ReplacePassword(ctx context.Context, arg ReplacePasswordParams) (int64, error) {
+	result, err := q.db.Exec(ctx, replacePassword, arg.NewHash, arg.UserID, arg.CurrentHash)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const trimPasswordHistory = `-- name: TrimPasswordHistory :execrows
 DELETE FROM yauth_password_history
 WHERE id IN (

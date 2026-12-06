@@ -177,6 +177,14 @@ func (f *fakeRepo) DeletePassword(_ context.Context, uid string) error {
 	delete(f.passwords, uid)
 	return nil
 }
+func (f *fakeRepo) ReplacePassword(_ context.Context, in domain.NewPassword, currentHash string) (bool, error) {
+	pw, ok := f.passwords[in.UserID]
+	if !ok || pw.PasswordHash != currentHash {
+		return false, nil
+	}
+	f.passwords[in.UserID] = domain.Password{UserID: in.UserID, PasswordHash: in.PasswordHash}
+	return true, nil
+}
 func (f *fakeRepo) AppendPasswordHistory(_ context.Context, _ domain.NewPasswordHistory) error {
 	return nil
 }

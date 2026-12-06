@@ -41,6 +41,21 @@ func (r *Repo) DeletePassword(ctx context.Context, userID string) error {
 	return nil
 }
 
+func (r *Repo) ReplacePassword(ctx context.Context, input domain.NewPassword, currentHash string) (bool, error) {
+	_ = ensureCtx(ctx)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.passwords[input.UserID]
+	if !ok || p.PasswordHash != currentHash {
+		return false, nil
+	}
+	r.passwords[input.UserID] = &domain.Password{
+		UserID:       input.UserID,
+		PasswordHash: input.PasswordHash,
+	}
+	return true, nil
+}
+
 // --- PasswordHistory ---
 
 func (r *Repo) AppendPasswordHistory(ctx context.Context, input domain.NewPasswordHistory) error {

@@ -1047,15 +1047,21 @@ func (p *emailPasswordPlugin) registerChangePassword(host plugin.PluginHost, api
 			return nil, huma.Error500InternalServerError("unable to hash password")
 		}
 
-		// Append the previous hash to history before overwriting.
-		p.recordHistory(ctx, repoRef, au.User.ID, pw.PasswordHash)
-
-		if err := repoRef.UpsertPassword(ctx, domain.NewPassword{
+		// Store the new password only over the one just checked. A takeover
+		// claim removes the password, and the mailbox owner may set their own
+		// after it; either way this write must not land. A claim that starts
+		// after the write removes the new password itself.
+		replaced, err := repoRef.ReplacePassword(ctx, domain.NewPassword{
 			UserID:       au.User.ID,
 			PasswordHash: newHash,
-		}); err != nil {
+		}, pw.PasswordHash)
+		if err != nil {
 			return nil, huma.Error500InternalServerError("unable to store password")
 		}
+		if !replaced {
+			return nil, huma.Error401Unauthorized("current password is incorrect")
+		}
+		p.recordHistory(ctx, repoRef, au.User.ID, pw.PasswordHash)
 
 		// Clear the forced-password-change flag, if set: the user has now
 		// rotated the out-of-band credential. The password is already
@@ -1090,7 +1096,6 @@ func (p *emailPasswordPlugin) registerChangePassword(host plugin.PluginHost, api
 		p.invalidateRecoveryTokens(ctx, repoRef, au.User.ID, au.User.Email)
 		raw, _, err := auth.IssueSessionUnlessClaimed(ctx, repoRef, &au.User, middleware.RequestIP(r), requestUA(r), host.SessionTTL())
 		if errors.Is(err, auth.ErrClaimedDuringSignIn) {
-			p.withdrawPassword(ctx, repoRef, au.User.ID, newHash)
 			return nil, huma.Error401Unauthorized("current password is incorrect")
 		}
 		if err != nil {
@@ -1112,23 +1117,6 @@ func (p *emailPasswordPlugin) registerChangePassword(host plugin.PluginHost, api
 
 		return &changePasswordOutput{Body: changePasswordResponse{Message: "Password changed."}}, nil
 	})
-}
-
-// withdrawPassword removes the password a change stored when a takeover claim
-// ran while the change was checking the current one: the claim removed the
-// registrant's password, and the change must not put one back. A password the
-// mailbox owner has set since is left alone.
-func (p *emailPasswordPlugin) withdrawPassword(ctx context.Context, r interface {
-	GetPasswordByUserID(ctx context.Context, userID string) (*domain.Password, error)
-	DeletePassword(ctx context.Context, userID string) error
-}, userID, storedHash string) {
-	current, err := r.GetPasswordByUserID(ctx, userID)
-	if err != nil || current.PasswordHash != storedHash {
-		return
-	}
-	if err := r.DeletePassword(ctx, userID); err != nil {
-		p.logger.ErrorContext(ctx, "email-password: withdraw password changed during a takeover claim failed", "user_id", userID, "err", err)
-	}
 }
 
 // --- PATCH /me ---------------------------------------------------------

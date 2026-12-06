@@ -30,6 +30,13 @@ type claimMidSignIn struct {
 	userID  string
 	at      string
 	claimed bool
+	// ownerSetsPassword, when set, is the hash the mailbox owner stores right
+	// after the claim, as their password reset does.
+	ownerSetsPassword string
+	// afterPasswordWrite runs once the change-password write has been tried,
+	// standing in for a request that lands in that moment.
+	afterPasswordWrite func()
+	failCreateSession  bool
 }
 
 func (r *claimMidSignIn) claimAt(ctx context.Context, step string) {
@@ -44,10 +51,18 @@ func (r *claimMidSignIn) claimAt(ctx context.Context, step string) {
 	if _, err := auth.ClaimUnverifiedAccount(ctx, r.Repo, u, auth.InboxProofTakeover); err != nil {
 		r.t.Fatal(err)
 	}
+	if r.ownerSetsPassword != "" {
+		if err := r.Repo.UpsertPassword(ctx, domain.NewPassword{UserID: r.userID, PasswordHash: r.ownerSetsPassword}); err != nil {
+			r.t.Fatal(err)
+		}
+	}
 }
 
 func (r *claimMidSignIn) CreateSession(ctx context.Context, in domain.NewSession) error {
 	r.claimAt(ctx, "CreateSession")
+	if r.failCreateSession {
+		return errors.New("session store unavailable")
+	}
 	return r.Repo.CreateSession(ctx, in)
 }
 
@@ -56,9 +71,13 @@ func (r *claimMidSignIn) SetChallenge(ctx context.Context, key, value string, tt
 	return r.Repo.SetChallenge(ctx, key, value, ttl)
 }
 
-func (r *claimMidSignIn) UpsertPassword(ctx context.Context, in domain.NewPassword) error {
-	r.claimAt(ctx, "UpsertPassword")
-	return r.Repo.UpsertPassword(ctx, in)
+func (r *claimMidSignIn) ReplacePassword(ctx context.Context, in domain.NewPassword, currentHash string) (bool, error) {
+	r.claimAt(ctx, "ReplacePassword")
+	stored, err := r.Repo.ReplacePassword(ctx, in, currentHash)
+	if r.afterPasswordWrite != nil {
+		r.afterPasswordWrite()
+	}
+	return stored, err
 }
 
 func newClaimRaceServer(t *testing.T, extra ...plugin.Plugin) (*httptest.Server, *claimMidSignIn) {
@@ -137,25 +156,40 @@ func TestLogin_PasswordCheckedBeforeATakeoverClaimGetsNoMFAChallenge(t *testing.
 	}
 }
 
-func TestChangePassword_RunningWhileATakeoverClaimLeavesNoPasswordOrSession(t *testing.T) {
-	const email = "victim@corp.example"
-	srv, r := newClaimRaceServer(t)
-	r.userID = seedPreProofAccount(t, r.Repo, email, false).ID
-	login := postJSON(t, srv.URL+"/api/auth/login", map[string]any{"email": email, "password": preProofPassword})
+// signedInForChangePassword signs the registrant in and returns their
+// session cookie, ready for a change-password request.
+func signedInForChangePassword(t *testing.T, srvURL, email string) *http.Cookie {
+	t.Helper()
+	login := postJSON(t, srvURL+"/api/auth/login", map[string]any{"email": email, "password": preProofPassword})
 	drain(login)
 	cookie := findCookie(login, "yauth_session")
 	if cookie == nil {
 		t.Fatalf("login: %d, no session cookie", login.StatusCode)
 	}
-	r.at = "UpsertPassword"
+	return cookie
+}
 
-	req := mustNewPostJSON(t, srv.URL+"/api/auth/change-password", map[string]any{"current_password": preProofPassword, "new_password": "registrant-new-pw-456"})
+const registrantsNewPassword = "registrant-new-pw-456"
+
+func changeToRegistrantsNewPassword(t *testing.T, srvURL string, cookie *http.Cookie) (*http.Response, string) {
+	t.Helper()
+	req := mustNewPostJSON(t, srvURL+"/api/auth/change-password", map[string]any{"current_password": preProofPassword, "new_password": registrantsNewPassword})
 	req.AddCookie(cookie)
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := drain(res)
+	return res, drain(res)
+}
+
+func TestChangePassword_RunningWhileATakeoverClaimLeavesNoPasswordOrSession(t *testing.T) {
+	const email = "victim@corp.example"
+	srv, r := newClaimRaceServer(t)
+	r.userID = seedPreProofAccount(t, r.Repo, email, false).ID
+	cookie := signedInForChangePassword(t, srv.URL, email)
+	r.at = "ReplacePassword"
+
+	res, body := changeToRegistrantsNewPassword(t, srv.URL, cookie)
 	if !r.claimed {
 		t.Fatal("the claim never ran inside the change")
 	}
@@ -163,4 +197,73 @@ func TestChangePassword_RunningWhileATakeoverClaimLeavesNoPasswordOrSession(t *t
 		t.Errorf("status = %d %s, want 401", res.StatusCode, body)
 	}
 	assertNoWayBackIn(t, r, res)
+}
+
+func TestChangePassword_RacingATakeoverClaimNeverLetsASignInUseTheNewPassword(t *testing.T) {
+	const email = "victim@corp.example"
+	srv, r := newClaimRaceServer(t)
+	r.userID = seedPreProofAccount(t, r.Repo, email, false).ID
+	cookie := signedInForChangePassword(t, srv.URL, email)
+	r.at = "ReplacePassword"
+	var login *http.Response
+	r.afterPasswordWrite = func() {
+		login = postJSON(t, srv.URL+"/api/auth/login", map[string]any{"email": email, "password": registrantsNewPassword})
+		drain(login)
+	}
+
+	res, body := changeToRegistrantsNewPassword(t, srv.URL, cookie)
+	if !r.claimed || login == nil {
+		t.Fatal("the claim and the sign-in never ran inside the change")
+	}
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Errorf("change-password status = %d %s, want 401", res.StatusCode, body)
+	}
+	if login.StatusCode != http.StatusUnauthorized {
+		t.Errorf("a sign-in with the registrant's new password during the change got %d, want 401", login.StatusCode)
+	}
+	assertNoWayBackIn(t, r, login)
+}
+
+func TestChangePassword_RacingATakeoverClaimKeepsThePasswordTheOwnerSet(t *testing.T) {
+	const email = "victim@corp.example"
+	const ownersHash = "owners-reset-hash"
+	srv, r := newClaimRaceServer(t)
+	r.userID = seedPreProofAccount(t, r.Repo, email, false).ID
+	cookie := signedInForChangePassword(t, srv.URL, email)
+	r.at = "ReplacePassword"
+	r.ownerSetsPassword = ownersHash
+
+	res, body := changeToRegistrantsNewPassword(t, srv.URL, cookie)
+	if !r.claimed {
+		t.Fatal("the claim never ran inside the change")
+	}
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Errorf("status = %d %s, want 401", res.StatusCode, body)
+	}
+	pw, err := r.Repo.GetPasswordByUserID(context.Background(), r.userID)
+	if err != nil || pw.PasswordHash != ownersHash {
+		t.Errorf("the owner's password was not kept: %+v, %v", pw, err)
+	}
+}
+
+func TestChangePassword_RacingATakeoverClaimLeavesNoPasswordWhenTheSessionCannotBeIssued(t *testing.T) {
+	for _, claimAt := range []string{"ReplacePassword", "CreateSession"} {
+		t.Run("claim at "+claimAt, func(t *testing.T) {
+			const email = "victim@corp.example"
+			srv, r := newClaimRaceServer(t)
+			r.userID = seedPreProofAccount(t, r.Repo, email, false).ID
+			cookie := signedInForChangePassword(t, srv.URL, email)
+			r.at = claimAt
+			r.failCreateSession = true
+
+			res, body := changeToRegistrantsNewPassword(t, srv.URL, cookie)
+			if !r.claimed {
+				t.Fatal("the claim never ran inside the change")
+			}
+			if res.StatusCode < 400 {
+				t.Errorf("status = %d %s, want an error", res.StatusCode, body)
+			}
+			assertNoWayBackIn(t, r, res)
+		})
+	}
 }

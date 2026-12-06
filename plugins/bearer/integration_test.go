@@ -9,6 +9,7 @@ package bearer_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"io"
@@ -22,6 +23,7 @@ import (
 	"github.com/pquerna/otp/totp"
 
 	yauth "github.com/yackey-labs/yauth"
+	"github.com/yackey-labs/yauth/domain"
 	"github.com/yackey-labs/yauth/plugin"
 	"github.com/yackey-labs/yauth/plugins/bearer"
 	"github.com/yackey-labs/yauth/plugins/emailpassword"
@@ -41,6 +43,7 @@ type stack struct {
 	// cookies is a jar-backed client used for the cookie-side setup
 	// (register + TOTP enrolment) and for the cookie login flow.
 	cookies *http.Client
+	repo    *memrepo.Repo
 }
 
 // stackOpts configures the plugin stack, including the ORDER mfa and
@@ -72,7 +75,8 @@ func newMFAPlugin(t *testing.T) plugin.Plugin {
 func newStack(t *testing.T, opts stackOpts) (*stack, func()) {
 	t.Helper()
 
-	b := yauth.New(memrepo.New(), yauth.NewDefaultConfig()).
+	r := memrepo.New()
+	b := yauth.New(r, yauth.NewDefaultConfig()).
 		WithJWTSecret([]byte(jwtSecret)).
 		WithPlugin(emailpassword.New(emailpassword.Config{
 			HIBPCheck:    false,
@@ -106,7 +110,7 @@ func newStack(t *testing.T, opts stackOpts) (*stack, func()) {
 	srv := httptest.NewServer(mux)
 
 	jar, _ := cookiejar.New(nil)
-	return &stack{srv: srv, cookies: &http.Client{Jar: jar}}, srv.Close
+	return &stack{srv: srv, cookies: &http.Client{Jar: jar}, repo: r}, srv.Close
 }
 
 func (s *stack) post(t *testing.T, cl *http.Client, path string, body any) *http.Response {
@@ -137,6 +141,7 @@ type tokenBody struct {
 	ExpiresIn        int    `json:"expires_in"`
 	RequireMfa       bool   `json:"require_mfa"`
 	PendingSessionID string `json:"pending_session_id"`
+	Detail           string `json:"detail"`
 }
 
 func decode(t *testing.T, res *http.Response) tokenBody {
@@ -176,6 +181,16 @@ func (s *stack) register(t *testing.T) {
 		t.Fatalf("login after register: %d (%s)", res.StatusCode, drain(res))
 	}
 	res.Body.Close()
+
+	// A second factor can only be enrolled once the address is proved.
+	u, err := s.repo.GetUserByEmail(context.Background(), testEmail)
+	if err != nil {
+		t.Fatalf("lookup: %v", err)
+	}
+	verified := true
+	if _, err := s.repo.UpdateUser(context.Background(), u.ID, domain.UpdateUser{EmailVerified: &verified}); err != nil {
+		t.Fatalf("verify address: %v", err)
+	}
 }
 
 // enrolTOTP runs the cookie-side enrolment and returns the shared secret.

@@ -8,7 +8,9 @@ package plugin
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,23 +23,27 @@ import (
 )
 
 // emitOnlyHost implements PluginHost by embedding the interface: every
-// method other than Emit and Repo is nil and panics if RunFederatedLogin
-// ever reaches for one, which is itself part of the contract. Repo is real
-// (memrepo) because the account-lifecycle gate reads the resolved user.
+// method other than Emit, Repo and Logger is nil and panics if
+// RunFederatedLogin ever reaches for one, which is itself part of the
+// contract. Repo is real (memrepo) because the account-lifecycle gate reads
+// the resolved user.
 type emitOnlyHost struct {
 	PluginHost
 	repo repo.Repository
 	seen []events.AuthEvent
 	on   events.EventType
 	dec  events.Decision
+	err  error
 }
 
 func (h *emitOnlyHost) Repo() repo.Repository { return h.repo }
 
+func (h *emitOnlyHost) Logger() *slog.Logger { return slog.New(slog.DiscardHandler) }
+
 func (h *emitOnlyHost) Emit(_ context.Context, ev events.AuthEvent) (events.Decision, error) {
 	h.seen = append(h.seen, ev)
 	if ev.Type == h.on {
-		return h.dec, nil
+		return h.dec, h.err
 	}
 	return events.Continue(), nil
 }
@@ -220,5 +226,28 @@ func TestRunFederatedLogin_RefusesMissingUser(t *testing.T) {
 	}
 	if len(h.seen) != 0 {
 		t.Errorf("expected no auth events, got %+v", h.seen)
+	}
+}
+
+// TestRunFederatedLogin_HandlerErrorFailsClosed: a handler that errors has
+// not approved the login. The callback must refuse with a generic 500, not
+// read the error as Continue and issue a session.
+func TestRunFederatedLogin_HandlerErrorFailsClosed(t *testing.T) {
+	for _, on := range []events.EventType{events.EventLoginAttempt, events.EventLoginSucceeded} {
+		t.Run(string(on), func(t *testing.T) {
+			h := newEmitHost(t, nil)
+			h.on = on
+			h.err = errors.New("replica unreachable")
+			err := run(h, false)
+			if err == nil {
+				t.Fatalf("a handler error on %s was waved through", on)
+			}
+			if got := status(t, err); got != http.StatusInternalServerError {
+				t.Fatalf("expected 500, got %d", got)
+			}
+			if strings.Contains(err.Error(), "replica") {
+				t.Fatalf("the refusal leaked the handler's error: %v", err)
+			}
+		})
 	}
 }

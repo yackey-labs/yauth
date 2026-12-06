@@ -78,7 +78,7 @@ func (p *statusPlugin) Routes(host plugin.PluginHost, mux plugin.Router, api hum
 	}, func(_ context.Context, _ *configInput) (*configOutput, error) {
 		return &configOutput{Body: configResponse{
 			AllowSignups:             host.AllowSignups(),
-			RequireEmailVerification: false,
+			RequireEmailVerification: plugin.RequireEmailVerification(host),
 		}}, nil
 	})
 }

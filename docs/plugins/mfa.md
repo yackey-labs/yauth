@@ -16,6 +16,11 @@ session, and the client completes login via `/mfa/verify`.
 | POST   | `/mfa/backup-codes/regenerate`| replace backup codes (auth-gated, step-up)          |
 | POST   | `/mfa/verify`                 | consume a pending session → issue a real session    |
 
+`/mfa/totp/setup`, `/mfa/totp/confirm` and `/mfa/backup-codes/regenerate`
+answer 403 until the account's email address is verified, so nobody can plant
+a second factor on an address they registered but do not own. See
+[federation.md](../federation.md), "Second factors wait for a verified address".
+
 ## Step-up on the management routes
 
 The three routes marked **step-up** change *how the account authenticates*, so
@@ -154,6 +159,10 @@ and issues no session, so a locked account cannot get in by any route.
   `RegisterEventHandler` observer whatever order the plugins were registered
   in. That is what stops `lockout` clearing a user's failure counter for a
   login that is still waiting on its second factor.
+- If the gate cannot tell whether the account has a second factor — reading
+  the TOTP row or the account fails, or the pending challenge cannot be
+  stored — it refuses: the sign-in answers a generic 500 and issues no
+  session or token.
 - Completing a challenge — `/mfa/verify`, or bearer's `/token/mfa` — emits its
   own `login.succeeded` carrying `events.MetaMFAVerified`. The login has only
   actually completed at that point, so that is when `lockout` clears its

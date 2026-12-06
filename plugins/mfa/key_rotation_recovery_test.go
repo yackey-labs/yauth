@@ -83,7 +83,7 @@ func newEnvWithKey(t *testing.T, r repo.Repository, key [32]byte) (*testEnv, fun
 	srv := httptest.NewServer(mux)
 
 	jar, _ := cookiejar.New(nil)
-	return &testEnv{srv: srv, cl: &http.Client{Jar: jar}}, func() { srv.Close() }
+	return &testEnv{srv: srv, cl: &http.Client{Jar: jar}, repo: r}, func() { srv.Close() }
 }
 
 func keyOf(b byte) [32]byte {

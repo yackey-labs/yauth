@@ -18,6 +18,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/yackey-labs/yauth/domain"
 	"github.com/yackey-labs/yauth/events"
 	"github.com/yackey-labs/yauth/middleware"
 	"github.com/yackey-labs/yauth/repo"
@@ -134,7 +135,9 @@ type PluginHost interface {
 	// registration order. The first non-Continue decision short-circuits
 	// and is returned to the caller; the caller is responsible for
 	// honoring the decision (writing a Block response, branching to MFA,
-	// etc.).
+	// etc.). A handler error also short-circuits and is returned with that
+	// handler's decision. A caller whose decision gates issuing a
+	// credential must not read that as Continue: use [EmitFailClosed].
 	Emit(ctx context.Context, event events.AuthEvent) (events.Decision, error)
 
 	// RateLimit returns a middleware that enforces a fixed-window rate
@@ -286,18 +289,22 @@ func AllowRecipient(ctx context.Context, host PluginHost, op RateLimitOp, email 
 type MFAVerifier interface {
 	// VerifyPendingChallenge consumes the pending session identified by
 	// pendingSessionID and validates code against the user's second
-	// factor (TOTP or a backup code). It returns the authenticated user's
-	// id with ok=true only when both succeed.
+	// factor (TOTP or a backup code). It returns the authenticated account,
+	// as read before the code was checked, with ok=true only when both
+	// succeed. A caller that issues a session or tokens for it passes that
+	// account to auth.ClaimedSince (or auth.IssueSessionUnlessClaimed) once
+	// they are stored.
 	//
 	// ok=false covers every credential-level failure — unknown, expired
-	// or already-consumed pending session, wrong code — and callers MUST
+	// or already-consumed pending session, a pending session opened before
+	// the account was claimed by its mailbox owner, wrong code — and callers MUST
 	// answer with a single opaque 401 so the cases stay
 	// indistinguishable. A non-nil error means a backend failure (500),
 	// never a failed verification.
 	//
 	// The pending session is single-use and is consumed even when the
 	// code turns out to be wrong, so a challenge cannot be brute-forced.
-	VerifyPendingChallenge(ctx context.Context, pendingSessionID, code string) (userID string, ok bool, err error)
+	VerifyPendingChallenge(ctx context.Context, pendingSessionID, code string) (user *domain.User, ok bool, err error)
 }
 
 // UserFactorVerifier is the OPTIONAL extension an MFAVerifier implements to
@@ -323,6 +330,26 @@ type UserFactorVerifier interface {
 	// event pipeline themselves, so an account lock counts brute force here
 	// exactly as it does on the login path and no caller can forget to.
 	VerifyUserCode(ctx context.Context, userID, code string) (ok bool, err error)
+}
+
+// EmitFailClosed emits ev for a step whose decision gates issuing a
+// credential — login.attempt and login.succeeded — and turns a pipeline
+// error into events.Undecided(), a generic 500. A handler that cannot reach
+// its decision (the MFA gate unable to read whether the account has a second
+// factor) has not approved the sign-in, so the caller's existing Block branch
+// refuses and issues nothing. A handler that refused and also errored keeps
+// its own refusal: its status and message are the answer it chose.
+func EmitFailClosed(ctx context.Context, host PluginHost, ev events.AuthEvent) events.Decision {
+	dec, err := host.Emit(ctx, ev)
+	if err == nil {
+		return dec
+	}
+	host.Logger().ErrorContext(ctx, "yauth: an auth event handler failed; refusing the sign-in",
+		"event", string(ev.Type), "err", err)
+	if dec.Kind == events.DecisionKindBlock {
+		return dec
+	}
+	return events.Undecided()
 }
 
 // RunFederatedLogin runs the login half of the auth-event pipeline for a
@@ -390,7 +417,7 @@ func RunFederatedLogin(
 	// login.attempt is what lockout answers with Block; its onSucceeded
 	// only ever clears state. Without this event a locked account could
 	// still open a session through an external IdP.
-	if dec, _ := host.Emit(ctx, attempt); dec.Kind == events.DecisionKindBlock {
+	if dec := EmitFailClosed(ctx, host, attempt); dec.Kind == events.DecisionKindBlock {
 		return huma.NewError(decisionStatus(dec), decisionMessage(dec))
 	}
 
@@ -399,7 +426,7 @@ func RunFederatedLogin(
 	if satisfiesMFA {
 		succeeded.Metadata = events.MFACompleted()
 	}
-	dec, _ := host.Emit(ctx, succeeded)
+	dec := EmitFailClosed(ctx, host, succeeded)
 	switch dec.Kind {
 	case events.DecisionKindBlock:
 		return huma.NewError(decisionStatus(dec), decisionMessage(dec))
@@ -507,4 +534,20 @@ type Plugin interface {
 // know the drain was incomplete.
 type ShutdownAware interface {
 	Shutdown(ctx context.Context) error
+}
+
+// EmailVerificationPolicy is implemented by a host, or by a plugin, that can
+// require a verified email address before a password sign-in completes.
+// It is a separate interface rather than a PluginHost method so existing
+// PluginHost implementations keep compiling.
+type EmailVerificationPolicy interface {
+	RequireEmailVerification() bool
+}
+
+// RequireEmailVerification reports whether host refuses password sign-ins
+// for accounts with an unverified address. A host that does not implement
+// EmailVerificationPolicy requires nothing.
+func RequireEmailVerification(host PluginHost) bool {
+	p, ok := host.(EmailVerificationPolicy)
+	return ok && p.RequireEmailVerification()
 }

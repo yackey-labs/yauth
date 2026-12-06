@@ -2,6 +2,8 @@ package mfa
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"testing"
 	"time"
 
@@ -9,6 +11,7 @@ import (
 
 	"github.com/yackey-labs/yauth/domain"
 	"github.com/yackey-labs/yauth/events"
+	"github.com/yackey-labs/yauth/repo"
 	"github.com/yackey-labs/yauth/repo/memrepo"
 )
 
@@ -126,5 +129,56 @@ func TestLoginGate_IgnoresOtherEvents(t *testing.T) {
 		if dec.Kind != events.DecisionKindContinue {
 			t.Fatalf("%s: unexpected decision %+v", typ, dec)
 		}
+	}
+}
+
+// gateStoreFaults fails exactly one of the reads and writes the gate makes.
+type gateStoreFaults struct {
+	repo.Repository
+	failing string
+}
+
+var errGateStore = errors.New("replica unreachable")
+
+func (r *gateStoreFaults) GetTOTPByUserID(ctx context.Context, userID string, verifiedOnly *bool) (*domain.TOTPSecret, error) {
+	if r.failing == "totp read" {
+		return nil, errGateStore
+	}
+	return r.Repository.GetTOTPByUserID(ctx, userID, verifiedOnly)
+}
+
+func (r *gateStoreFaults) GetUserByID(ctx context.Context, id string) (*domain.User, error) {
+	if r.failing == "account read" {
+		return nil, errGateStore
+	}
+	return r.Repository.GetUserByID(ctx, id)
+}
+
+func (r *gateStoreFaults) SetChallenge(ctx context.Context, key, value string, ttl time.Duration) error {
+	if r.failing == "challenge write" {
+		return errGateStore
+	}
+	return r.Repository.SetChallenge(ctx, key, value, ttl)
+}
+
+// TestLoginGate_RefusesWhenItCannotDecide: a gate that cannot tell whether
+// the account has a second factor, or cannot open the challenge, has not
+// cleared the sign-in for one factor. It refuses as well as reporting the
+// error, so a caller that drops the error still refuses.
+func TestLoginGate_RefusesWhenItCannotDecide(t *testing.T) {
+	for _, failing := range []string{"totp read", "account read", "challenge write"} {
+		t.Run(failing, func(t *testing.T) {
+			mem := memrepo.New()
+			userID := enrolledUser(t, mem)
+			h := &loginEventHandler{repo: &gateStoreFaults{Repository: mem, failing: failing}, pendingSessionTTL: time.Minute}
+
+			dec, err := h.Handle(context.Background(), succeeded(userID))
+			if !errors.Is(err, errGateStore) {
+				t.Fatalf("the store error was not reported: %v", err)
+			}
+			if dec.Kind != events.DecisionKindBlock || dec.BlockStatus != http.StatusInternalServerError {
+				t.Fatalf("want a 500 Block, got %+v", dec)
+			}
+		})
 	}
 }

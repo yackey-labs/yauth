@@ -101,7 +101,11 @@ func addMemberIfOrgMember(ctx context.Context, host plugin.PluginHost, orgID, gr
 	if strings.TrimSpace(userID) == "" {
 		return
 	}
-	m, err := host.Repo().GetMembershipByOrgUser(ctx, orgID, userID)
+	u, err := host.Repo().GetUserByID(ctx, userID)
+	if err != nil || u == nil {
+		return
+	}
+	m, err := orgMembership(ctx, host, orgID, u)
 	if err != nil || m == nil || m.Status != domain.MembershipActive {
 		return
 	}

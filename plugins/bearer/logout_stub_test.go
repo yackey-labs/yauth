@@ -15,6 +15,10 @@ func (*fakeRepo) ListConsentsByUserID(context.Context, string) ([]*domain.Consen
 	return nil, nil
 }
 
+func (*fakeRepo) DeleteConsentsByUserID(context.Context, string) (int64, error) {
+	return 0, nil
+}
+
 func (*fakeRepo) SetOAuth2ClientLogout(context.Context, string, json.RawMessage, *string, bool) (bool, error) {
 	return false, nil
 }

@@ -527,6 +527,7 @@ func TestSsoLogin_HappyPath_JIT(t *testing.T) {
 	_, _ = r.CreateMembership(ctx, domain.NewMembership{ID: uuid.NewString(), OrganizationID: org.ID, UserID: admin.ID, Role: auth.RoleOwner, Status: domain.MembershipActive, CreatedAt: now, UpdatedAt: now,
 		OwnerRoleAuthorized: true, // test fixture: seeds state directly, bypassing the handler layer
 	})
+	verifyDomainFor(t, r, org.ID, "example.com")
 
 	mux := http.NewServeMux()
 	host := newFakeHost(r, "")
@@ -821,9 +822,15 @@ func setupForLoginSecure(t *testing.T, secure bool) (*ssoOIDCPlugin, *httptest.S
 // does on a posture that would otherwise decide it.
 func setupForLoginModes(t *testing.T, secure bool, binding string) (*ssoOIDCPlugin, *httptest.Server, repo.Repository, *domain.SsoConnection, *fakeIDP) {
 	t.Helper()
+	return setupForLoginOn(t, secure, binding, memrepo.New())
+}
+
+// setupForLoginOn is setupForLoginModes over a caller-supplied repository, for
+// tests that need to step in between two of the plugin's repository calls.
+func setupForLoginOn(t *testing.T, secure bool, binding string, r repo.Repository) (*ssoOIDCPlugin, *httptest.Server, repo.Repository, *domain.SsoConnection, *fakeIDP) {
+	t.Helper()
 	p := newPlugin(t)
 	p.cfg.LoginStateBinding = binding
-	r := memrepo.New()
 	now := time.Now().UTC()
 	ctx := context.Background()
 	admin, _ := r.CreateUser(ctx, domain.NewUser{ID: uuid.NewString(), Email: "admin@example.com", Role: "user", CreatedAt: now, UpdatedAt: now})
@@ -863,6 +870,10 @@ func setupForLoginModes(t *testing.T, secure bool, binding string) (*ssoOIDCPlug
 	var created connectionJSON
 	decode(t, resp, &created)
 	conn, _ := r.GetSsoConnectionByID(ctx, created.ID)
+	// The fixture org owns the domain the fake IdP asserts by default, so its
+	// connection may provision u@example.com. Tests that assert other
+	// addresses verify (or deliberately don't verify) those domains themselves.
+	verifyDomainFor(t, r, org.ID, "example.com")
 	return p, srv, r, conn, idp
 }
 

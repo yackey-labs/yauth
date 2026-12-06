@@ -105,7 +105,7 @@ func (p *oauth2Plugin) handleIntrospect(host plugin.PluginHost) http.HandlerFunc
 				writeJSON(w, http.StatusOK, inactive)
 				return
 			}
-			if !userActiveForIntrospect(r.Context(), host, rt.UserID) {
+			if !userActiveForIntrospect(r.Context(), host, rt.UserID, rt.CreatedAt) {
 				writeJSON(w, http.StatusOK, inactive)
 				return
 			}
@@ -149,7 +149,11 @@ func (p *oauth2Plugin) handleIntrospect(host plugin.PluginHost) http.HandlerFunc
 			// inactive even if the JWT is otherwise valid (RFC 7662 lets the
 			// AS consider any policy). This makes per-request introspection an
 			// instant-termination path for RPs.
-			if !userActiveForIntrospect(r.Context(), host, v) {
+			var issuedAt time.Time
+			if iat, err := claims.GetIssuedAt(); err == nil && iat != nil {
+				issuedAt = iat.Time
+			}
+			if !userActiveForIntrospect(r.Context(), host, v, issuedAt) {
 				writeJSON(w, http.StatusOK, inactive)
 				return
 			}
@@ -224,10 +228,12 @@ func parseAccessJWT(host plugin.PluginHost, token string) (jwt.MapClaims, error)
 
 // userActiveForIntrospect reports whether the token's subject may still be
 // considered active. A user that is banned or suspended makes the token
-// inactive (lifecycle-aware introspection). Tokens whose subject is not a user
-// (e.g. client_credentials, where sub is the client_id) are not gated, and
-// lookup errors fail open so a transient DB blip doesn't break introspection.
-func userActiveForIntrospect(ctx context.Context, host plugin.PluginHost, userID string) bool {
+// inactive (lifecycle-aware introspection), and so does a token issued before
+// the account was claimed by its mailbox owner (domain.User.PredatesClaim).
+// Tokens whose subject is not a user (e.g. client_credentials, where sub is the
+// client_id) are not gated, and lookup errors fail open so a transient DB blip
+// doesn't break introspection.
+func userActiveForIntrospect(ctx context.Context, host plugin.PluginHost, userID string, issuedAt time.Time) bool {
 	if userID == "" {
 		return true
 	}
@@ -235,5 +241,5 @@ func userActiveForIntrospect(ctx context.Context, host plugin.PluginHost, userID
 	if errors.Is(err, yautherr.ErrNotFound) || err != nil || u == nil {
 		return true
 	}
-	return u.CanAuthenticate(time.Now().UTC())
+	return u.CanAuthenticate(time.Now().UTC()) && !u.PredatesClaim(issuedAt)
 }

@@ -90,6 +90,12 @@ type ServerConfig struct {
 	// Defaults to true; flip to false to require admin-driven invites.
 	AllowSignups *bool `yaml:"allow_signups,omitempty" toml:"allow_signups,omitempty"`
 
+	// RequireEmailVerification refuses every password sign-in (/login,
+	// /token, /token/mfa) for an account whose address is unverified.
+	// plugins.email_password.require_email_verification does the same, and
+	// either key is enough.
+	RequireEmailVerification bool `yaml:"require_email_verification,omitempty" toml:"require_email_verification,omitempty"`
+
 	// AutoAdminFirstUser, when true, promotes the first registered
 	// user to role "admin" automatically. Subsequent users register
 	// with the default role.

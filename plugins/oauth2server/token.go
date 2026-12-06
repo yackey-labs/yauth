@@ -201,6 +201,13 @@ func (p *oauth2Plugin) grantAuthCode(host plugin.PluginHost, w http.ResponseWrit
 		writeOAuthError(w, "invalid_grant", "user is not permitted to authenticate")
 		return
 	}
+	// A code minted before the account was claimed by its mailbox owner came
+	// from a session that may have been the registrant's. Tokens minted from
+	// it would postdate the claim and so escape every other cut-off.
+	if user.PredatesClaim(stored.CreatedAt) {
+		writeOAuthError(w, "invalid_grant", "authorization code is no longer valid")
+		return
+	}
 
 	// The assignment gate is re-asked here because consent may have been
 	// given before an admin removed the user from the application's group;
@@ -230,8 +237,12 @@ func (p *oauth2Plugin) grantAuthCode(host plugin.PluginHost, w http.ResponseWrit
 		return
 	}
 	resp, err3 := p.mintTokens(r.Context(), host, client, user, scopes, stored.Nonce, stored.ID)
+	if errors.Is(err3, auth.ErrClaimedDuringSignIn) {
+		writeOAuthError(w, "invalid_grant", "authorization code is no longer valid")
+		return
+	}
 	if err3 != nil {
-		writeOAuthError(w, "server_error", err3.Error())
+		writeOAuthError(w, "server_error", "unable to issue tokens")
 		return
 	}
 	if replayedMeanwhile, _ := repo.IsTokenRevoked(r.Context(), stored.ID); replayedMeanwhile {
@@ -323,9 +334,13 @@ func (p *oauth2Plugin) grantRefreshToken(host plugin.PluginHost, w http.Response
 	// reason the client binding above is: an over-broad request must be a
 	// no-op, not something that burns the caller's token and then trips reuse
 	// detection — that would turn a client bug into a family-wide sign-out.
-	granted, ok := p.grantedScopes(r.Context(), host, stored, client)
-	if !ok {
+	granted, gerr := p.grantedScopes(r.Context(), host, stored, client)
+	if errors.Is(gerr, errNoRecordedGrant) {
 		writeOAuthError(w, "invalid_grant", "refresh token carries no recorded grant; re-authorize")
+		return
+	}
+	if gerr != nil {
+		writeOAuthError(w, "server_error", "unable to load the refresh token's grant")
 		return
 	}
 	scopes := splitScopes(f.Scope)
@@ -420,8 +435,12 @@ func (p *oauth2Plugin) grantRefreshToken(host plugin.PluginHost, w http.Response
 	// forfeiting the rest of what the user consented to. Only the access
 	// token and id_token are narrowed.
 	resp, err3 := p.mintTokensWithFamily(r.Context(), host, client, user, stored.UserID, scopes, granted, nil, stored.FamilyID, "", true)
+	if errors.Is(err3, auth.ErrClaimedDuringSignIn) {
+		writeOAuthError(w, "invalid_grant", "refresh token not recognised")
+		return
+	}
 	if err3 != nil {
-		writeOAuthError(w, "server_error", err3.Error())
+		writeOAuthError(w, "server_error", "unable to issue tokens")
 		return
 	}
 	recordClientUse(r.Context(), host, client)
@@ -542,44 +561,58 @@ func (p *oauth2Plugin) revokeWhatSpentCodeMinted(ctx context.Context, host plugi
 	_, _ = host.Repo().RevokeRefreshTokenFamily(ctx, spent.ID)
 }
 
+// errNoRecordedGrant is grantedScopes' answer for a refresh token whose grant
+// cannot be established; the client must re-run the authorization flow.
+var errNoRecordedGrant = errors.New("refresh token carries no recorded grant")
+
 // grantedScopes answers "what did the resource owner actually grant this
-// refresh token?" — the ceiling a refresh request may not exceed. ok is false
-// when no grant can be established, and the refresh is then refused.
+// refresh token?" — the ceiling a refresh request may not exceed. It returns
+// errNoRecordedGrant when no grant can be established, and any other error
+// when the consent record could not be read.
 //
 // Normally that is recorded on the row itself. Rows written before migration
 // 010 have no record, and the two ways of handling that are both wrong on
 // their own: honouring the request reopens the escalation hole, and refusing
 // outright signs out live integrations at the deploy. So the grant is
-// RECONSTRUCTED — never taken from the request — from, in order:
+// RECONSTRUCTED — never taken from the request:
 //
-//   - the consent record for (user, client): the resource owner's own
-//     recorded grant, written by every authorization-code flow; then
-//   - for a row with no user behind it (the client_credentials shape), the
-//     client's registered scopes, which are the whole of what that client
-//     may be issued anyway.
+//   - for a row with no user behind it (the client_credentials shape), from
+//     the client's registered scopes, which are the whole of what that client
+//     may be issued anyway;
+//   - otherwise from the consent record for (user, client): the resource
+//     owner's own recorded grant, written by every authorization-code flow. A
+//     record of an empty list is a grant of nothing, not a missing grant.
 //
-// A user-backed row with neither has no grant to reconstruct. The client's
-// live registration is not one: an admin can widen it after the fact, and the
-// widened scopes would reach the user's tokens without their consent. Such a
-// row is refused and the client re-runs the authorization flow. Every row
-// minted since migration 010 records its grant, and every rotation writes the
-// resolved set onto the new row, so only a pre-010 family that has not
-// refreshed since (a device-flow family, which writes no consent) lands here.
-func (p *oauth2Plugin) grantedScopes(ctx context.Context, host plugin.PluginHost, stored *domain.RefreshToken, client *domain.OAuth2Client) ([]string, bool) {
+// A user-backed row with no consent record has no grant to reconstruct. The
+// client's live registration is not one: an admin can widen it after the fact,
+// and the widened scopes would reach the user's tokens without their consent.
+// Such a row is refused and the client re-runs the authorization flow. Every
+// row minted since migration 010 records its grant, and every rotation writes
+// the resolved set onto the new row, so only a pre-010 family that has not
+// refreshed since lands here: a device-flow family, which writes no consent,
+// or an authorization-code family whose consent has since been revoked.
+func (p *oauth2Plugin) grantedScopes(ctx context.Context, host plugin.PluginHost, stored *domain.RefreshToken, client *domain.OAuth2Client) ([]string, error) {
 	if recorded, ok := recordedScopes(stored.Scopes); ok {
-		return recorded, true
+		return recorded, nil
 	}
 	// stored.UserID == client.ClientID marks a row with no user behind it
 	// (the client_credentials shape); there is no consent to consult.
 	if stored.UserID == client.ClientID {
-		return decodeScopes(client.Scopes), true
+		return decodeScopes(client.Scopes), nil
 	}
-	if consent, err := host.Repo().GetConsentByUserAndClient(ctx, stored.UserID, client.ClientID); err == nil && consent != nil {
-		if granted := decodeScopes(consent.Scopes); len(granted) > 0 {
-			return granted, true
-		}
+	consent, err := host.Repo().GetConsentByUserAndClient(ctx, stored.UserID, client.ClientID)
+	switch {
+	case errors.Is(err, yautherr.ErrNotFound):
+		return nil, errNoRecordedGrant
+	case err != nil:
+		return nil, err
+	case consent == nil:
+		return nil, errNoRecordedGrant
 	}
-	return nil, false
+	if granted, ok := recordedScopes(consent.Scopes); ok {
+		return granted, nil
+	}
+	return nil, errNoRecordedGrant
 }
 
 // mintTokensWithFamily is the shared issuance path for both
@@ -640,6 +673,16 @@ func (p *oauth2Plugin) mintTokensWithFamily(
 		CreatedAt: now,
 	}); err != nil {
 		return nil, fmt.Errorf("persist refresh token: %w", err)
+	}
+	if user != nil {
+		claimed, err := auth.ClaimedSince(ctx, host.Repo(), user)
+		if err == nil && claimed {
+			err = auth.ErrClaimedDuringSignIn
+		}
+		if err != nil {
+			_, _ = host.Repo().RevokeRefreshTokenFamily(ctx, familyID)
+			return nil, err
+		}
 	}
 
 	resp := &tokenResponse{

@@ -385,6 +385,7 @@ type YauthUser struct {
 	SuspendedReason    *string
 	ActivatesAt        pgtype.Timestamptz
 	MustChangePassword bool
+	ClaimedAt          pgtype.Timestamptz
 }
 
 type YauthWebauthnCredential struct {

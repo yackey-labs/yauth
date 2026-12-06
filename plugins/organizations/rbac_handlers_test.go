@@ -18,6 +18,7 @@ import (
 func seedMember(t *testing.T, r repo.Repository, orgID, userID, role string) {
 	t.Helper()
 	now := time.Now().UTC()
+	seedVerifiedUser(t, r, userID)
 	if _, err := r.CreateMembership(context.Background(), domain.NewMembership{
 		OwnerRoleAuthorized: true, // test fixture: seeds state directly, bypassing the handler layer
 		ID:                  uuid.NewString(),
@@ -29,6 +30,20 @@ func seedMember(t *testing.T, r repo.Repository, orgID, userID, role string) {
 		UpdatedAt:           now,
 	}); err != nil {
 		t.Fatalf("seed membership (%s, %s, %s): %v", orgID, userID, role, err)
+	}
+}
+
+// seedVerifiedUser creates userID with a verified address unless it exists.
+func seedVerifiedUser(t *testing.T, r repo.Repository, userID string) {
+	t.Helper()
+	if u, _ := r.GetUserByID(context.Background(), userID); u != nil {
+		return
+	}
+	now := time.Now().UTC()
+	if _, err := r.CreateUser(context.Background(), domain.NewUser{
+		ID: userID, Email: userID + "@members.example", EmailVerified: true, Role: "user", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed user %s: %v", userID, err)
 	}
 }
 

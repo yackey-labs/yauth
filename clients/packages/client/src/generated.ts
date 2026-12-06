@@ -1080,9 +1080,9 @@ export interface PatchClientRequest {
   name?: string;
   post_logout_redirect_uris?: string[];
   public_key_pem?: string;
-  /** Replaces the client's registered redirect URIs. Each must pass the rules registration applies: an absolute URI using https, http to a loopback host, or a native-app custom scheme, never a script scheme such as javascript:. Cannot be empty for a client that may use the authorization_code grant. Authorization codes and consent prompts issued for a removed URI are refused. */
+  /** Replaces the client's registered redirect URIs. Each must pass the rules registration applies: an absolute URI using https, http to a loopback host, or a native-app custom scheme, never a script scheme such as javascript:. Cannot be empty for a client that may use the authorization_code grant. Authorization codes and consent prompts issued for a removed URI are refused. A metadata document client takes these from its document, so editing them answers 409. */
   redirect_uris?: string[];
-  /** Replaces the client's registered scopes: the ceiling for every later authorize, token and refresh request. Each entry is one token without whitespace; the list cannot be empty, since a client with no registered scopes may request any scope. A refresh that names no scope is narrowed to these. */
+  /** Replaces the client's registered scopes: the ceiling for every later authorize, token and refresh request. Each entry is one token without whitespace; the list cannot be empty, since a client with no registered scopes may request any scope. A refresh that names no scope is narrowed to these. A metadata document client takes these from its document, so editing them answers 409. */
   scopes?: string[];
 }
 
@@ -2572,6 +2572,7 @@ export const getOrganizationsAcceptInvitationUrl = () => {
 }
 
 /**
+ * The caller must have verified their email address, unless the organization has verified a domain covering it, or 403.
  * @summary Accept an invitation by token
  */
 export const organizationsAcceptInvitation = async (acceptInvitationRequest: AcceptInvitationRequest, options?: Parameters<typeof customFetch>[1]): Promise<MembershipJSON> => {
@@ -3897,6 +3898,7 @@ export const getOrganizationsCreateUrl = () => {
 }
 
 /**
+ * The caller must have verified their email address, or 403.
  * @summary Create an organization (caller becomes owner)
  */
 export const organizationsCreate = async (createOrgRequest: CreateOrgRequest, options?: Parameters<typeof customFetch>[1]): Promise<OrganizationJSON> => {
@@ -4685,7 +4687,7 @@ export const getOrganizationsAddMemberUrl = (id: string,) => {
 }
 
 /**
- * Directly enrolls an existing user as a member — no invitation round-trip. Caller must hold members:invite in the organization or be an install-wide admin. Unless the caller is an install-wide admin, the organization must hold a VERIFIED domain covering the target's email address (or the deployment must set plugins.organizations.allow_direct_member_enrollment); otherwise 403 — use POST /organizations/{id}/invitations, which the target consents to. Idempotent: enrolling an existing member returns 200 with the current membership untouched (role is NOT changed; use the role endpoint).
+ * Directly enrolls an existing user as a member — no invitation round-trip. Caller must hold members:invite in the organization or be an install-wide admin. Unless the caller is an install-wide admin, the organization must hold a VERIFIED domain covering the target's email address (or the deployment must set plugins.organizations.allow_direct_member_enrollment); otherwise 403 — use POST /organizations/{id}/invitations, which the target consents to. Outside such a domain the target must also have verified their email address, or 403. Idempotent: enrolling an existing member returns 200 with the current membership untouched (role is NOT changed; use the role endpoint).
  * @summary Add a user to an organization (idempotent)
  */
 export const organizationsAddMember = async (id: string,
@@ -5282,6 +5284,7 @@ export const getOrganizationsTransferOwnershipUrl = (id: string,) => {
 }
 
 /**
+ * The new owner must already be a member and must have verified their email address, unless the organization has verified a domain covering it, or 403.
  * @summary Transfer organization ownership
  */
 export const organizationsTransferOwnership = async (id: string,

@@ -813,10 +813,20 @@ func (p *oauthPlugin) completeLogin(
 		return nil, err
 	}
 
-	// Issue session.
-	raw, _, err := auth.IssueSession(ctx, repoRef, userID, middleware.RequestIP(r), requestUA(r), host.SessionTTL())
+	raw, sess, err := auth.IssueSession(ctx, repoRef, userID, middleware.RequestIP(r), requestUA(r), host.SessionTTL())
 	if err != nil {
 		return nil, huma.Error500InternalServerError("unable to issue session")
+	}
+	// A takeover claim removes every social link before its last cut-off, so
+	// with the session stored, either that cut-off is still to come and
+	// removes it, or the link this sign-in went through is gone.
+	link, err := repoRef.GetOAuthAccountByProviderAndProviderUserID(ctx, provider, info.ProviderUserID)
+	if err != nil || link == nil || link.UserID != userID {
+		_ = repoRef.DeleteSessionByID(ctx, sess.ID)
+		if err != nil && !errors.Is(err, yautherr.ErrNotFound) {
+			return nil, huma.Error500InternalServerError("unable to issue session")
+		}
+		return nil, huma.Error401Unauthorized("sign-in was interrupted; sign in again")
 	}
 	http.SetCookie(w, auth.SessionCookie(
 		cookieOptionsFromHost(host, r, int(host.SessionTTL().Seconds())),

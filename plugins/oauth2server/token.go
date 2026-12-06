@@ -226,6 +226,10 @@ func (p *oauth2Plugin) grantAuthCode(host plugin.PluginHost, w http.ResponseWrit
 
 	scopes := decodeScopes(stored.Scopes)
 	resp, err3 := p.mintTokens(r.Context(), host, client, user, scopes, stored.Nonce, stored.ID)
+	if errors.Is(err3, auth.ErrClaimedDuringSignIn) {
+		writeOAuthError(w, "invalid_grant", "authorization code is no longer valid")
+		return
+	}
 	if err3 != nil {
 		writeOAuthError(w, "server_error", err3.Error())
 		return
@@ -404,6 +408,10 @@ func (p *oauth2Plugin) grantRefreshToken(host plugin.PluginHost, w http.Response
 	// forfeiting the rest of what the user consented to. Only the access
 	// token and id_token are narrowed.
 	resp, err3 := p.mintTokensWithFamily(r.Context(), host, client, user, stored.UserID, scopes, granted, nil, stored.FamilyID, "", true)
+	if errors.Is(err3, auth.ErrClaimedDuringSignIn) {
+		writeOAuthError(w, "invalid_grant", "refresh token not recognised")
+		return
+	}
 	if err3 != nil {
 		writeOAuthError(w, "server_error", err3.Error())
 		return
@@ -602,6 +610,16 @@ func (p *oauth2Plugin) mintTokensWithFamily(
 		CreatedAt: now,
 	}); err != nil {
 		return nil, fmt.Errorf("persist refresh token: %w", err)
+	}
+	if user != nil {
+		claimed, err := auth.ClaimedSince(ctx, host.Repo(), user)
+		if err == nil && claimed {
+			err = auth.ErrClaimedDuringSignIn
+		}
+		if err != nil {
+			_, _ = host.Repo().RevokeRefreshTokenFamily(ctx, familyID)
+			return nil, err
+		}
 	}
 
 	resp := &tokenResponse{

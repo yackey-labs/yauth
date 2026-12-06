@@ -550,7 +550,13 @@ type e2eFixture struct {
 
 func newE2E(t *testing.T, opts ...func(*Config)) *e2eFixture {
 	t.Helper()
-	r := memrepo.New()
+	return newE2EOn(t, memrepo.New(), opts...)
+}
+
+// newE2EOn is newE2E over a caller-supplied repository, for tests that need to
+// step in between two of the plugin's repository calls.
+func newE2EOn(t *testing.T, r repo.Repository, opts ...func(*Config)) *e2eFixture {
+	t.Helper()
 	idp := newFakeIDP(t)
 	var mut func(*Config)
 	if len(opts) > 0 {

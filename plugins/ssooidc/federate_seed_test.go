@@ -108,7 +108,7 @@ func TestUpsertMembershipNeverDemotesOwner(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.upsertMembership(ctx, host, org.ID, u.ID, "viewer"); err != nil {
+	if _, err := p.upsertMembership(ctx, host, org.ID, u.ID, "viewer"); err != nil {
 		t.Fatalf("upsert (owner→viewer) must be a no-op, got error: %v", err)
 	}
 	m, err := r.GetMembershipByOrgUser(ctx, org.ID, u.ID)
@@ -129,7 +129,7 @@ func TestUpsertMembershipCreatesForNewUser(t *testing.T) {
 	now := time.Now().UTC()
 	org, _ := r.CreateOrganization(ctx, domain.NewOrganization{ID: uuid.NewString(), Name: "o", Slug: "o", CreatedAt: now, UpdatedAt: now})
 	u, _ := r.CreateUser(ctx, domain.NewUser{ID: uuid.NewString(), Email: "new@b.test", Role: "member", EmailVerified: true, CreatedAt: now, UpdatedAt: now})
-	if err := p.upsertMembership(ctx, host, org.ID, u.ID, "viewer"); err != nil {
+	if _, err := p.upsertMembership(ctx, host, org.ID, u.ID, "viewer"); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
 	m, err := r.GetMembershipByOrgUser(ctx, org.ID, u.ID)

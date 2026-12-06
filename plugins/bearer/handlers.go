@@ -257,6 +257,13 @@ func (p *bearerPlugin) registerToken(host plugin.PluginHost, api huma.API, prefi
 		case events.DecisionKindBlock:
 			return nil, huma.NewError(decBlockStatus(dec), decBlockMessage(dec))
 		case events.DecisionKindRequireMfa:
+			claimed, cerr := auth.ClaimedSince(ctx, repo, user)
+			if cerr != nil {
+				return nil, huma.Error500InternalServerError("unable to mint tokens")
+			}
+			if claimed {
+				return nil, huma.Error401Unauthorized("invalid email or password")
+			}
 			return &issueOutput{Body: issueResponse{
 				RequireMfa:       true,
 				PendingSessionID: dec.PendingSessionID,
@@ -458,7 +465,10 @@ func (p *bearerPlugin) issueFor(ctx context.Context, host plugin.PluginHost, use
 		active = computeActiveOrgClaims(ctx, host, user.ID)
 	}
 
-	resp, err := p.mintTokensWithClaims(ctx, host, user.ID, uuid.NewString(), active)
+	resp, err := p.mintTokensWithClaims(ctx, host, user, uuid.NewString(), active)
+	if errors.Is(err, auth.ErrClaimedDuringSignIn) {
+		return tokenResponse{}, huma.Error401Unauthorized("invalid email or password")
+	}
 	if err != nil {
 		return tokenResponse{}, huma.Error500InternalServerError("unable to mint tokens")
 	}
@@ -658,7 +668,10 @@ func (p *bearerPlugin) registerRefresh(host plugin.PluginHost, api huma.API, pre
 			}
 			return nil, huma.Error500InternalServerError("unable to rotate refresh token")
 		}
-		resp, err := p.mintTokens(ctx, host, user.ID, stored.FamilyID)
+		resp, err := p.mintTokens(ctx, host, user, stored.FamilyID)
+		if errors.Is(err, auth.ErrClaimedDuringSignIn) {
+			return nil, huma.Error401Unauthorized("refresh token not recognised")
+		}
 		if err != nil {
 			return nil, huma.Error500InternalServerError("unable to mint tokens")
 		}
@@ -745,15 +758,20 @@ func (p *bearerPlugin) registerRevoke(host plugin.PluginHost, api huma.API, mw *
 // role + memberships when the host's repo can satisfy the
 // MembershipsLookup interface (i.e. the organizations plugin is in
 // use). Single-user / no-orgs deployments emit a bare JWT.
-func (p *bearerPlugin) mintTokens(ctx context.Context, host plugin.PluginHost, userID, familyID string) (tokenResponse, error) {
-	return p.mintTokensWithClaims(ctx, host, userID, familyID, computeActiveOrgClaims(ctx, host, userID))
+func (p *bearerPlugin) mintTokens(ctx context.Context, host plugin.PluginHost, user *domain.User, familyID string) (tokenResponse, error) {
+	return p.mintTokensWithClaims(ctx, host, user, familyID, computeActiveOrgClaims(ctx, host, user.ID))
 }
 
 // mintTokensWithClaims is the low-level minting helper. It accepts a
 // pre-computed activeOrgClaims value so callers (e.g. handleToken with
 // an explicit org) can bypass the default auto-select logic. yauth #44.
-func (p *bearerPlugin) mintTokensWithClaims(ctx context.Context, host plugin.PluginHost, userID, familyID string, active activeOrgClaims) (tokenResponse, error) {
+//
+// user must have been read before the credential the caller checked. If the
+// account was claimed by its mailbox owner since (auth.ClaimedSince), the
+// family is revoked and auth.ErrClaimedDuringSignIn returned.
+func (p *bearerPlugin) mintTokensWithClaims(ctx context.Context, host plugin.PluginHost, user *domain.User, familyID string, active activeOrgClaims) (tokenResponse, error) {
 	now := time.Now().UTC()
+	userID := user.ID
 
 	access, _, err := signAccessToken(p.cfg.JWTSecret, userID, uuid.NewString(), p.cfg, now, active)
 	if err != nil {
@@ -772,6 +790,14 @@ func (p *bearerPlugin) mintTokensWithClaims(ctx context.Context, host plugin.Plu
 		ExpiresAt: now.Add(p.cfg.RefreshTTL),
 		CreatedAt: now,
 	}); err != nil {
+		return tokenResponse{}, err
+	}
+	claimed, err := auth.ClaimedSince(ctx, host.Repo(), user)
+	if err == nil && claimed {
+		err = auth.ErrClaimedDuringSignIn
+	}
+	if err != nil {
+		_, _ = host.Repo().RevokeRefreshTokenFamily(ctx, familyID)
 		return tokenResponse{}, err
 	}
 

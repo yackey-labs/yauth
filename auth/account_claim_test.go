@@ -387,3 +387,81 @@ func TestMembershipFromBeforeTheClaimAnchorsSSOOnlyInAnOrgThatVouchesForTheAddre
 		t.Fatal("a membership the claim could not remove must not anchor the connection of an org that cannot vouch")
 	}
 }
+
+// claimBeforeSessionStored runs a takeover claim of the account a session is
+// being stored for, just before storing it: a sign-in that checked the
+// registrant's credential, then lost the race to the mailbox owner.
+type claimBeforeSessionStored struct {
+	*memrepo.Repo
+	t       *testing.T
+	claimed bool
+}
+
+func (r *claimBeforeSessionStored) CreateSession(ctx context.Context, in domain.NewSession) error {
+	if !r.claimed {
+		r.claimed = true
+		u, err := r.Repo.GetUserByID(ctx, in.UserID)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		if _, err := ClaimUnverifiedAccount(ctx, r.Repo, u, InboxProofTakeover); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	return r.Repo.CreateSession(ctx, in)
+}
+
+func TestSessionIssuedWhileATakeoverClaimRunsIsWithdrawn(t *testing.T) {
+	ctx := context.Background()
+	acct := seedSquattedAccount(t, false)
+	r := &claimBeforeSessionStored{Repo: acct.repo, t: t}
+
+	raw, sess, err := IssueSessionUnlessClaimed(ctx, r, acct.user, nil, nil, time.Hour)
+	if !errors.Is(err, ErrClaimedDuringSignIn) {
+		t.Fatalf("err = %v, want ErrClaimedDuringSignIn", err)
+	}
+	if raw != "" || sess != nil {
+		t.Error("a refused sign-in handed back a session")
+	}
+	if _, n, _ := acct.repo.ListSessions(ctx, domain.ListSessionsFilters{UserID: &acct.user.ID}); n != 0 {
+		t.Errorf("%d sessions remain for the claimed account", n)
+	}
+}
+
+func TestSessionIssuedForAnAccountNotClaimedMeanwhileIsKept(t *testing.T) {
+	ctx := context.Background()
+	acct := seedSquattedAccount(t, false)
+	if _, err := ClaimUnverifiedAccount(ctx, acct.repo, acct.user, InboxProofTakeover); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, sess, err := IssueSessionUnlessClaimed(ctx, acct.repo, acct.user, nil, nil, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw == "" || sess == nil {
+		t.Fatal("no session issued")
+	}
+	if got, _ := acct.repo.GetSessionByID(ctx, sess.ID); got == nil {
+		t.Error("the owner's session was withdrawn")
+	}
+}
+
+func TestExternalIdentityStillLinks(t *testing.T) {
+	ctx := context.Background()
+	acct := seedSquattedAccount(t, false)
+	const provider, ext = "saml:https://rogue.example/", "squatter"
+
+	if ok, err := ExternalIdentityStillLinks(ctx, acct.repo, provider, ext, acct.user.ID); err != nil || !ok {
+		t.Errorf("link in place: got %v, %v; want true", ok, err)
+	}
+	if ok, _ := ExternalIdentityStillLinks(ctx, acct.repo, provider, ext, "someone-else"); ok {
+		t.Error("a link to another account counted as this account's")
+	}
+	if _, err := ClaimUnverifiedAccount(ctx, acct.repo, acct.user, InboxProofTakeover); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := ExternalIdentityStillLinks(ctx, acct.repo, provider, ext, acct.user.ID); err != nil || ok {
+		t.Errorf("link removed by a claim: got %v, %v; want false", ok, err)
+	}
+}

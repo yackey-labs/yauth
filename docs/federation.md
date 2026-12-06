@@ -355,10 +355,17 @@ pipe it into a DELETE.
    SSO connection cannot sign the account in and its SCIM key can neither see
    nor change it. The claim takes up to a second longer than its writes, so
    that no token issued to the owner afterwards shares a second with it.
+   A sign-in that checked the old password, passkey, second factor or refresh
+   token before the claim removed it, or an OAuth/SSO sign-in whose link the
+   claim removed, is refused if it finishes while the claim runs: the session
+   or tokens it stored are withdrawn, along with any membership it created.
    The verification link is weaker evidence that someone else registered the
    account, so it removes only passkeys, links and API keys: the password,
    sessions, tokens, consents, second factors and memberships stay, and so do
-   SSO links under an IdP that only install-wide connections point at. Turn on
+   SSO links under an IdP that only install-wide connections point at,
+   including a link the person who registered the address made themselves,
+   which goes on signing them in until a reset, magic link or adoption claims
+   the account. Turn on
    `require_email_verification` if an unverified account should not be usable
    at all.
 

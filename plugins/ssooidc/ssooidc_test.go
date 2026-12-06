@@ -822,9 +822,15 @@ func setupForLoginSecure(t *testing.T, secure bool) (*ssoOIDCPlugin, *httptest.S
 // does on a posture that would otherwise decide it.
 func setupForLoginModes(t *testing.T, secure bool, binding string) (*ssoOIDCPlugin, *httptest.Server, repo.Repository, *domain.SsoConnection, *fakeIDP) {
 	t.Helper()
+	return setupForLoginOn(t, secure, binding, memrepo.New())
+}
+
+// setupForLoginOn is setupForLoginModes over a caller-supplied repository, for
+// tests that need to step in between two of the plugin's repository calls.
+func setupForLoginOn(t *testing.T, secure bool, binding string, r repo.Repository) (*ssoOIDCPlugin, *httptest.Server, repo.Repository, *domain.SsoConnection, *fakeIDP) {
+	t.Helper()
 	p := newPlugin(t)
 	p.cfg.LoginStateBinding = binding
-	r := memrepo.New()
 	now := time.Now().UTC()
 	ctx := context.Background()
 	admin, _ := r.CreateUser(ctx, domain.NewUser{ID: uuid.NewString(), Email: "admin@example.com", Role: "user", CreatedAt: now, UpdatedAt: now})

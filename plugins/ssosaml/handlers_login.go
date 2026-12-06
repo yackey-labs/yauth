@@ -578,7 +578,8 @@ func (p *ssoSAMLPlugin) registerSamlACS(host plugin.PluginHost, api huma.API, pr
 		if mapped := mapGroupToRole(groups, mapping.GroupToRole); mapped != "" {
 			role = mapped
 		}
-		if err := p.upsertMembership(ctx, host, conn.OrganizationID, userID, role); err != nil {
+		joinedID, err := p.upsertMembership(ctx, host, conn.OrganizationID, userID, role)
+		if err != nil {
 			return writeError(http.StatusInternalServerError, "INTERNAL", "membership upsert failed"), nil
 		}
 
@@ -603,6 +604,16 @@ func (p *ssoSAMLPlugin) registerSamlACS(host plugin.PluginHost, api huma.API, pr
 		raw, sess, err := auth.IssueSession(ctx, host.Repo(), userID, middleware.RequestIP(r), requestUA(r), host.SessionTTL())
 		if err != nil {
 			return writeError(http.StatusInternalServerError, "INTERNAL", "issue session failed"), nil
+		}
+		if linked, err := auth.ExternalIdentityStillLinks(ctx, host.Repo(), provider, extID, userID); !linked {
+			_ = host.Repo().DeleteSessionByID(ctx, sess.ID)
+			if joinedID != "" {
+				_ = host.Repo().DeleteMembership(ctx, joinedID)
+			}
+			if err != nil {
+				return writeError(http.StatusInternalServerError, "INTERNAL", "issue session failed"), nil
+			}
+			return writeError(http.StatusUnauthorized, "SIGN_IN_INTERRUPTED", "sign-in was interrupted; sign in again"), nil
 		}
 		oid := conn.OrganizationID
 		_ = host.Repo().SetSessionActiveOrg(ctx, sess.ID, &oid)
@@ -852,15 +863,16 @@ func (p *ssoSAMLPlugin) resolveOrJITUser(ctx context.Context, host plugin.Plugin
 }
 
 // upsertMembership mirrors the ssooidc helper of the same name.
-func (p *ssoSAMLPlugin) upsertMembership(ctx context.Context, host plugin.PluginHost, orgID, userID, role string) error {
+func (p *ssoSAMLPlugin) upsertMembership(ctx context.Context, host plugin.PluginHost, orgID, userID, role string) (createdID string, err error) {
 	cur, err := host.Repo().GetMembershipByOrgUser(ctx, orgID, userID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	now := time.Now().UTC()
 	if cur == nil {
+		id := uuid.NewString()
 		_, err := host.Repo().CreateMembership(ctx, domain.NewMembership{
-			ID:             uuid.NewString(),
+			ID:             id,
 			OrganizationID: orgID,
 			UserID:         userID,
 			Role:           role,
@@ -868,22 +880,25 @@ func (p *ssoSAMLPlugin) upsertMembership(ctx context.Context, host plugin.Plugin
 			CreatedAt:      now,
 			UpdatedAt:      now,
 		})
-		return err
+		if err != nil {
+			return "", err
+		}
+		return id, nil
 	}
 	if cur.Role == role {
-		return nil
+		return "", nil
 	}
 	// Never let JIT downgrade an owner. Owners are managed explicitly, and the
 	// repo refuses to demote the last owner (ErrOwnerProtected) — which would
 	// otherwise fail the entire SSO login with a 500. Keep the elevated role.
 	if cur.Role == auth.RoleOwner {
-		return nil
+		return "", nil
 	}
 	_, err = host.Repo().UpdateMembership(ctx, cur.ID, domain.UpdateMembership{
 		Role:      &role,
 		UpdatedAt: &now,
 	})
-	return err
+	return "", err
 }
 
 // flattenAttributes converts an Assertion's AttributeStatements into a

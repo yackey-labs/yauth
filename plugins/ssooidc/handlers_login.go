@@ -560,8 +560,9 @@ func (p *ssoOIDCPlugin) registerSsoCallback(host plugin.PluginHost, api huma.API
 		}
 		// Org-scoped connections JIT a membership; global (org-less) connections
 		// just link/create the user — no org, no membership.
+		var joinedID string
 		if conn.OrganizationID != "" {
-			if err := p.upsertMembership(ctx, host, conn.OrganizationID, userID, role); err != nil {
+			if joinedID, err = p.upsertMembership(ctx, host, conn.OrganizationID, userID, role); err != nil {
 				return nil, huma.Error500InternalServerError("membership upsert failed")
 			}
 		}
@@ -588,6 +589,16 @@ func (p *ssoOIDCPlugin) registerSsoCallback(host plugin.PluginHost, api huma.API
 		raw, sess, err := auth.IssueSession(ctx, host.Repo(), userID, middleware.RequestIP(r), requestUA(r), host.SessionTTL())
 		if err != nil {
 			return nil, huma.Error500InternalServerError("issue session failed")
+		}
+		if linked, err := auth.ExternalIdentityStillLinks(ctx, host.Repo(), provider, extID, userID); !linked {
+			_ = host.Repo().DeleteSessionByID(ctx, sess.ID)
+			if joinedID != "" {
+				_ = host.Repo().DeleteMembership(ctx, joinedID)
+			}
+			if err != nil {
+				return nil, huma.Error500InternalServerError("issue session failed")
+			}
+			return nil, huma.Error401Unauthorized("sign-in was interrupted; sign in again")
 		}
 		// Stamp active_org_id so subsequent /me etc. land in this org (org-scoped
 		// connections only; global connections leave the session org-less).
@@ -810,15 +821,16 @@ func orgOwnsAddress(ctx context.Context, host plugin.PluginHost, conn *domain.Ss
 
 // upsertMembership creates a membership in (orgID, userID) with the
 // given role, or updates the existing row's role.
-func (p *ssoOIDCPlugin) upsertMembership(ctx context.Context, host plugin.PluginHost, orgID, userID, role string) error {
+func (p *ssoOIDCPlugin) upsertMembership(ctx context.Context, host plugin.PluginHost, orgID, userID, role string) (createdID string, err error) {
 	cur, err := host.Repo().GetMembershipByOrgUser(ctx, orgID, userID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	now := time.Now().UTC()
 	if cur == nil {
+		id := uuid.NewString()
 		_, err := host.Repo().CreateMembership(ctx, domain.NewMembership{
-			ID:             uuid.NewString(),
+			ID:             id,
 			OrganizationID: orgID,
 			UserID:         userID,
 			Role:           role,
@@ -826,22 +838,25 @@ func (p *ssoOIDCPlugin) upsertMembership(ctx context.Context, host plugin.Plugin
 			CreatedAt:      now,
 			UpdatedAt:      now,
 		})
-		return err
+		if err != nil {
+			return "", err
+		}
+		return id, nil
 	}
 	if cur.Role == role {
-		return nil
+		return "", nil
 	}
 	// Never let JIT downgrade an owner. Owners are managed explicitly, and the
 	// repo refuses to demote the last owner (ErrOwnerProtected) — which would
 	// otherwise fail the entire SSO login with a 500. Keep the elevated role.
 	if cur.Role == auth.RoleOwner {
-		return nil
+		return "", nil
 	}
 	_, err = host.Repo().UpdateMembership(ctx, cur.ID, domain.UpdateMembership{
 		Role:      &role,
 		UpdatedAt: &now,
 	})
-	return err
+	return "", err
 }
 
 func pickStringClaim(claims *IDTokenClaims, name string) string {

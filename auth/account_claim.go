@@ -81,8 +81,10 @@ type AccountClaimRepo interface {
 // It cuts off access again, with a later ClaimedAt, once the password and
 // sign-in methods are gone: a sign-in that checked the old password or passkey
 // before its removal may have minted a session, refresh token or access token
-// in between. Memberships are removed after that second cut-off, so one formed
-// in the gap is removed too, or voided if the repository keeps it.
+// in between. One that finishes after the second cut-off is refused by its own
+// ClaimedSince check, which sees the second stamp. Memberships are removed
+// after that second cut-off, so one formed in the gap is removed too, or
+// voided if the repository keeps it.
 // A membership the repository refuses to remove because the account is the
 // org's last owner stays, but MembershipVoidedByClaim keeps it from giving
 // that org any say over the account.
@@ -141,6 +143,80 @@ func ClaimUnverifiedAccount(ctx context.Context, r AccountClaimRepo, u *domain.U
 		}
 	}
 	return true, nil
+}
+
+// ErrClaimedDuringSignIn is returned when an account was claimed by its
+// mailbox owner while a sign-in for it ran, so the sign-in was withdrawn.
+var ErrClaimedDuringSignIn = errors.New("auth: account was claimed by its mailbox owner during the sign-in")
+
+// ClaimedSince reports whether the account u was read as has been claimed by
+// its mailbox owner (ClaimUnverifiedAccount with a takeover proof) since.
+//
+// A sign-in reads the account, checks a password, passkey or refresh token it
+// reads after that, and stores a session, token or MFA challenge. A claim
+// stamps ClaimedAt before it removes any of those and stamps it again before
+// its last cut-off. So a sign-in that asks once it has stored what it issues
+// gets one of two outcomes: the claim's last cut-off is still to come and
+// removes it, or ClaimedSince reports true and the caller withdraws it and
+// refuses the sign-in. Asking before storing would leave a gap between the
+// answer and the write, and comparing stamps instead of clocks keeps the
+// answer exact across servers whose clocks differ.
+func ClaimedSince(ctx context.Context, users repo.UserRepository, u *domain.User) (bool, error) {
+	current, err := users.GetUserByID(ctx, u.ID)
+	if err != nil {
+		return false, fmt.Errorf("auth: re-read account after sign-in: %w", err)
+	}
+	return !sameInstant(current.ClaimedAt, u.ClaimedAt), nil
+}
+
+func sameInstant(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Equal(*b)
+}
+
+// SignInRepo is what IssueSessionUnlessClaimed reads and writes.
+type SignInRepo interface {
+	repo.UserRepository
+	repo.SessionRepository
+}
+
+// IssueSessionUnlessClaimed issues a session for u as IssueSession does, then
+// deletes it and returns ErrClaimedDuringSignIn if the account was claimed by
+// its mailbox owner since u was read (see ClaimedSince). u must have been
+// read before the credential the sign-in checked.
+func IssueSessionUnlessClaimed(ctx context.Context, r SignInRepo, u *domain.User, ip, ua *string, ttl time.Duration) (string, *domain.Session, error) {
+	raw, sess, err := IssueSession(ctx, r, u.ID, ip, ua, ttl)
+	if err != nil {
+		return "", nil, err
+	}
+	claimed, err := ClaimedSince(ctx, r, u)
+	if err == nil && !claimed {
+		return raw, sess, nil
+	}
+	_ = r.DeleteSessionByID(ctx, sess.ID)
+	if err != nil {
+		return "", nil, err
+	}
+	return "", nil, ErrClaimedDuringSignIn
+}
+
+// ExternalIdentityStillLinks reports whether the SSO link (provider,
+// externalID) a sign-in went through still points at userID. A sign-in that
+// reads the link before the account and has stored its session and membership
+// asks this rather than ClaimedSince: a takeover claim removes every SSO link
+// before its last cut-off and its membership removal, so either those are
+// still to come and remove what the sign-in stored, or the link is gone here.
+func ExternalIdentityStillLinks(ctx context.Context, r repo.ExternalIdentityRepository, provider, externalID, userID string) (bool, error) {
+	link, err := r.GetExternalIdentityByProviderAndExternalID(ctx, provider, externalID)
+	if errors.Is(err, yautherr.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("auth: re-read sso link after sign-in: %w", err)
+	}
+	return link != nil && link.UserID == userID, nil
 }
 
 func waitOutSecond(ctx context.Context, t time.Time) error {

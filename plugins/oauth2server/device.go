@@ -356,6 +356,10 @@ func (p *oauth2Plugin) grantDeviceCode(host plugin.PluginHost, w http.ResponseWr
 
 	scopes := decodeScopes(dc.Scopes)
 	resp, err3 := p.mintTokens(r.Context(), host, client, user, scopes, nil, dc.ID)
+	if errors.Is(err3, auth.ErrClaimedDuringSignIn) {
+		writeOAuthError(w, "invalid_grant", "device authorization is no longer valid")
+		return
+	}
 	if err3 != nil {
 		writeOAuthError(w, "server_error", "unable to issue tokens")
 		return

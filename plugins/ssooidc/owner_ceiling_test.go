@@ -167,7 +167,7 @@ func TestJitUpsertCannotMintAnOwner(t *testing.T) {
 		EmailVerified: true, CreatedAt: now, UpdatedAt: now,
 	})
 
-	if err := p.upsertMembership(ctx, host, org.ID, u.ID, auth.RoleOwner); !errors.Is(err, yautherr.ErrOwnerProtected) {
+	if _, err := p.upsertMembership(ctx, host, org.ID, u.ID, auth.RoleOwner); !errors.Is(err, yautherr.ErrOwnerProtected) {
 		t.Fatalf("JIT upsert to owner: got %v want ErrOwnerProtected", err)
 	}
 	m, err := r.GetMembershipByOrgUser(ctx, org.ID, u.ID)
@@ -202,7 +202,7 @@ func TestJitUpsertCannotPromoteExistingMemberToOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := p.upsertMembership(ctx, host, org.ID, u.ID, auth.RoleOwner); !errors.Is(err, yautherr.ErrOwnerProtected) {
+	if _, err := p.upsertMembership(ctx, host, org.ID, u.ID, auth.RoleOwner); !errors.Is(err, yautherr.ErrOwnerProtected) {
 		t.Fatalf("JIT promotion to owner: got %v want ErrOwnerProtected", err)
 	}
 	m, err := r.GetMembershipByOrgUser(ctx, org.ID, u.ID)

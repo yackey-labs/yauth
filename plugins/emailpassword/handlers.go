@@ -686,6 +686,13 @@ func (p *emailPasswordPlugin) registerLogin(host plugin.PluginHost, api huma.API
 		case events.DecisionKindBlock:
 			return nil, huma.NewError(decBlockStatus(dec), decBlockMessage(dec))
 		case events.DecisionKindRequireMfa:
+			claimed, cerr := auth.ClaimedSince(ctx, repo, user)
+			if cerr != nil {
+				return nil, huma.Error500InternalServerError("unable to issue session")
+			}
+			if claimed {
+				return nil, huma.Error401Unauthorized("invalid email or password")
+			}
 			return &loginOutput{Body: loginResponse{
 				RequireMfa:       true,
 				PendingSessionID: dec.PendingSessionID,
@@ -699,10 +706,13 @@ func (p *emailPasswordPlugin) registerLogin(host plugin.PluginHost, api huma.API
 
 		var raw string
 		err = telemetry.WithSpan(ctx, "yauth.session.create", trace.SpanKindInternal, func(ctx context.Context) error {
-			r2, _, serr := auth.IssueSession(ctx, repo, user.ID, ip, requestUA(r), ttl)
+			r2, _, serr := auth.IssueSessionUnlessClaimed(ctx, repo, user, ip, requestUA(r), ttl)
 			raw = r2
 			return serr
 		})
+		if errors.Is(err, auth.ErrClaimedDuringSignIn) {
+			return nil, huma.Error401Unauthorized("invalid email or password")
+		}
 		if err != nil {
 			return nil, huma.Error500InternalServerError("unable to issue session")
 		}
@@ -1078,7 +1088,11 @@ func (p *emailPasswordPlugin) registerChangePassword(host plugin.PluginHost, api
 		// token each authenticates on its own, in an inbox the attacker may be
 		// the reason the user is here. See invalidateRecoveryTokens.
 		p.invalidateRecoveryTokens(ctx, repoRef, au.User.ID, au.User.Email)
-		raw, _, err := auth.IssueSession(ctx, repoRef, au.User.ID, middleware.RequestIP(r), requestUA(r), host.SessionTTL())
+		raw, _, err := auth.IssueSessionUnlessClaimed(ctx, repoRef, &au.User, middleware.RequestIP(r), requestUA(r), host.SessionTTL())
+		if errors.Is(err, auth.ErrClaimedDuringSignIn) {
+			p.withdrawPassword(ctx, repoRef, au.User.ID, newHash)
+			return nil, huma.Error401Unauthorized("current password is incorrect")
+		}
 		if err != nil {
 			return nil, huma.Error500InternalServerError("unable to re-issue session")
 		}
@@ -1098,6 +1112,23 @@ func (p *emailPasswordPlugin) registerChangePassword(host plugin.PluginHost, api
 
 		return &changePasswordOutput{Body: changePasswordResponse{Message: "Password changed."}}, nil
 	})
+}
+
+// withdrawPassword removes the password a change stored when a takeover claim
+// ran while the change was checking the current one: the claim removed the
+// registrant's password, and the change must not put one back. A password the
+// mailbox owner has set since is left alone.
+func (p *emailPasswordPlugin) withdrawPassword(ctx context.Context, r interface {
+	GetPasswordByUserID(ctx context.Context, userID string) (*domain.Password, error)
+	DeletePassword(ctx context.Context, userID string) error
+}, userID, storedHash string) {
+	current, err := r.GetPasswordByUserID(ctx, userID)
+	if err != nil || current.PasswordHash != storedHash {
+		return
+	}
+	if err := r.DeletePassword(ctx, userID); err != nil {
+		p.logger.ErrorContext(ctx, "email-password: withdraw password changed during a takeover claim failed", "user_id", userID, "err", err)
+	}
 }
 
 // --- PATCH /me ---------------------------------------------------------

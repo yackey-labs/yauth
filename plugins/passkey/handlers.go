@@ -731,13 +731,23 @@ func (p *passkeyPlugin) completeLogin(
 		return nil, huma.NewError(decBlockStatus(dec), decBlockMessage(dec))
 	case events.DecisionKindRequireMfa:
 		// No session, no cookie — the login finishes at /mfa/verify.
+		claimed, err := auth.ClaimedSince(ctx, host.Repo(), user)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("unable to issue session")
+		}
+		if claimed {
+			return nil, huma.Error401Unauthorized("passkey verification failed")
+		}
 		return &passkeyLoginFinishOutput{Body: passkeyLoginFinishResponse{
 			RequireMfa:       true,
 			PendingSessionID: dec.PendingSessionID,
 		}}, nil
 	}
 
-	raw, _, err := auth.IssueSession(ctx, host.Repo(), user.ID, ip, requestUA(r), host.SessionTTL())
+	raw, _, err := auth.IssueSessionUnlessClaimed(ctx, host.Repo(), user, ip, requestUA(r), host.SessionTTL())
+	if errors.Is(err, auth.ErrClaimedDuringSignIn) {
+		return nil, huma.Error401Unauthorized("passkey verification failed")
+	}
 	if err != nil {
 		return nil, huma.Error500InternalServerError("unable to issue session")
 	}

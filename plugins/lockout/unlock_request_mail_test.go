@@ -16,6 +16,7 @@ import (
 	"time"
 
 	yauth "github.com/yackey-labs/yauth"
+	"github.com/yackey-labs/yauth/domain"
 	"github.com/yackey-labs/yauth/plugins/emailpassword"
 	"github.com/yackey-labs/yauth/plugins/lockout"
 	"github.com/yackey-labs/yauth/repo/memrepo"
@@ -179,6 +180,74 @@ func TestRequestUnlock_AnswersKnownAddressWithoutWaitingForTheMailer(t *testing.
 	if knownBody != unknownBody {
 		t.Fatalf("known and unknown addresses got different bodies: %q vs %q", knownBody, unknownBody)
 	}
+}
+
+// slowUnlockTokenRepo holds every unlock-token write open until gate closes,
+// standing in for a database round trip. Only a known address reaches these
+// writes, so a response that waits on them is slower for a known address.
+type slowUnlockTokenRepo struct {
+	*memrepo.Repo
+	gate chan struct{}
+	once sync.Once
+}
+
+func (r *slowUnlockTokenRepo) release() { r.once.Do(func() { close(r.gate) }) }
+
+func (r *slowUnlockTokenRepo) wait() {
+	select {
+	case <-r.gate:
+	case <-time.After(10 * time.Second):
+	}
+}
+
+func (r *slowUnlockTokenRepo) DeleteAllUnlockTokensForUser(ctx context.Context, userID string) (int64, error) {
+	r.wait()
+	return r.Repo.DeleteAllUnlockTokensForUser(ctx, userID)
+}
+
+func (r *slowUnlockTokenRepo) CreateUnlockToken(ctx context.Context, in domain.NewUnlockToken) error {
+	r.wait()
+	return r.Repo.CreateUnlockToken(ctx, in)
+}
+
+func TestRequestUnlock_AnswersKnownAddressWithoutWaitingForTokenWrites(t *testing.T) {
+	r := &slowUnlockTokenRepo{Repo: memrepo.New(), gate: make(chan struct{})}
+	m := &gatedUnlockMailer{}
+	ya, err := yauth.New(r, yauth.NewDefaultConfig()).
+		WithPlugin(emailpassword.New(emailpassword.Config{HIBPCheck: false, HIBPCheckSet: true})).
+		WithPlugin(lockout.New(lockout.Config{Mailer: m, LinkBaseURL: "https://example.test/unlock"})).
+		Build()
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/api/auth/", http.StripPrefix("/api/auth", ya.Router()))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	t.Cleanup(r.release)
+
+	const known = "slow-store@example.com"
+	register(t, srv, &http.Client{}, known, "correct horse battery staple")
+
+	cl := &http.Client{Timeout: 2 * time.Second}
+	status, knownBody, err := requestUnlockFrom(t, cl, srv, known, "198.51.100.70")
+	if err != nil {
+		t.Fatalf("request-unlock for a KNOWN address waited on the unlock-token writes: %v — "+
+			"an unknown address never makes them, so the response time tells an anonymous caller the address has an account", err)
+	}
+	if status != http.StatusOK {
+		t.Fatalf("request-unlock (known): %d (%s)", status, knownBody)
+	}
+	_, unknownBody, err := requestUnlockFrom(t, cl, srv, "nobody@example.com", "198.51.100.71")
+	if err != nil {
+		t.Fatalf("request-unlock (unknown): %v", err)
+	}
+	if knownBody != unknownBody {
+		t.Fatalf("known and unknown addresses got different bodies: %q vs %q", knownBody, unknownBody)
+	}
+
+	r.release()
+	waitForSends(t, m, 1)
 }
 
 func TestRequestUnlock_NewLinkRetiresEarlierOnes(t *testing.T) {

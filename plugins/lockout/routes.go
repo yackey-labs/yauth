@@ -158,11 +158,12 @@ const unlockRequestMessage = "If the email exists, an unlock link has been sent.
 // rl is the rate_limit.unlock_request limiter; it is the route's only
 // middleware and turns a blocked caller away before any mail is dispatched.
 //
-// It follows /forgot-password's shape: a per-recipient budget checked before
-// anything changes (over budget is the same neutral 200), every earlier
-// unlock link retired before a new one is minted so at most one is live, and
-// the send moved off the request goroutine so a known address answers as
-// fast as an unknown one.
+// The answer must not depend on whether the address has an account, in body
+// or in time. So the request goroutine does only what is the same for every
+// address: it charges the per-recipient budget (over budget is the same
+// neutral 200), then hands the rest to a detached goroutine. There the
+// account is looked up, every earlier unlock link is retired so at most one
+// is live, the new link is minted and the mail is sent.
 func (p *lockoutPlugin) registerUnlockRequest(host plugin.PluginHost, api huma.API, prefix string, rl func(http.Handler) http.Handler) {
 	huma.Register(api, huma.Operation{
 		OperationID: "lockout-unlock-request",
@@ -174,57 +175,58 @@ func (p *lockoutPlugin) registerUnlockRequest(host plugin.PluginHost, api huma.A
 		Security:    []map[string][]string{}, // explicitly public
 		Middlewares: huma.Middlewares{middleware.RateLimitHuma(rl)},
 	}, func(ctx context.Context, in *lockoutUnlockReqInput) (*unlockRequestOutput, error) {
-		req := in.Body
-		req.Email = strings.TrimSpace(strings.ToLower(req.Email))
-		if !validEmail(req.Email) {
+		email := strings.TrimSpace(strings.ToLower(in.Body.Email))
+		if !validEmail(email) {
 			return nil, huma.Error400BadRequest("email must contain '@'")
 		}
-
-		repo := host.Repo()
 		ack := &unlockRequestOutput{Body: unlockRequestResponse{Message: unlockRequestMessage}}
 
-		user, err := repo.GetUserByEmail(ctx, req.Email)
-		if err != nil && !errors.Is(err, yautherr.ErrNotFound) {
-			// Fail-open with 200 to preserve enumeration resistance.
+		if !plugin.AllowRecipient(ctx, host, plugin.RateLimitUnlockRequest, email, maxUnlockMailsPerRecipient, unlockMailsPerRecipientWindow) {
 			return ack, nil
 		}
-		if user == nil {
-			return ack, nil
-		}
-
-		if !plugin.AllowRecipient(ctx, host, plugin.RateLimitUnlockRequest, req.Email, maxUnlockMailsPerRecipient, unlockMailsPerRecipientWindow) {
-			return ack, nil
-		}
-
-		if _, err := repo.DeleteAllUnlockTokensForUser(ctx, user.ID); err != nil {
-			p.logger.ErrorContext(ctx, "lockout: retire prior unlock tokens failed", "user_id", user.ID, "err", err)
-		}
-
-		raw, hash, err := generateToken()
-		if err != nil {
-			return ack, nil
-		}
-		now := time.Now().UTC()
-		if err := repo.CreateUnlockToken(ctx, domain.NewUnlockToken{
-			ID:        uuid.NewString(),
-			UserID:    user.ID,
-			TokenHash: hash,
-			ExpiresAt: now.Add(p.cfg.UnlockTokenTTL),
-			CreatedAt: now,
-		}); err != nil {
-			return ack, nil
-		}
-
-		link := buildLink(p.cfg.LinkBaseURL, raw)
-		recipient, userID := user.Email, user.ID
 		p.sendAsync(ctx, func(ctx context.Context) {
-			if err := p.cfg.Mailer.SendUnlockToken(ctx, recipient, link); err != nil {
-				p.logger.ErrorContext(ctx, "lockout: send unlock email failed", "user_id", userID, "err", err)
-			}
+			p.mailUnlockLink(ctx, host, email)
 		})
-
 		return ack, nil
 	})
+}
+
+// mailUnlockLink retires the account's earlier unlock links, mints a new one
+// and mails it. An address with no account is a silent no-op.
+func (p *lockoutPlugin) mailUnlockLink(ctx context.Context, host plugin.PluginHost, email string) {
+	repo := host.Repo()
+	user, err := repo.GetUserByEmail(ctx, email)
+	if err != nil || user == nil {
+		if err != nil && !errors.Is(err, yautherr.ErrNotFound) {
+			p.logger.ErrorContext(ctx, "lockout: look up unlock recipient failed", "err", err)
+		}
+		return
+	}
+
+	if _, err := repo.DeleteAllUnlockTokensForUser(ctx, user.ID); err != nil {
+		p.logger.ErrorContext(ctx, "lockout: retire prior unlock tokens failed", "user_id", user.ID, "err", err)
+	}
+
+	raw, hash, err := generateToken()
+	if err != nil {
+		p.logger.ErrorContext(ctx, "lockout: mint unlock token failed", "user_id", user.ID, "err", err)
+		return
+	}
+	now := time.Now().UTC()
+	if err := repo.CreateUnlockToken(ctx, domain.NewUnlockToken{
+		ID:        uuid.NewString(),
+		UserID:    user.ID,
+		TokenHash: hash,
+		ExpiresAt: now.Add(p.cfg.UnlockTokenTTL),
+		CreatedAt: now,
+	}); err != nil {
+		p.logger.ErrorContext(ctx, "lockout: store unlock token failed", "user_id", user.ID, "err", err)
+		return
+	}
+
+	if err := p.cfg.Mailer.SendUnlockToken(ctx, user.Email, buildLink(p.cfg.LinkBaseURL, raw)); err != nil {
+		p.logger.ErrorContext(ctx, "lockout: send unlock email failed", "user_id", user.ID, "err", err)
+	}
 }
 
 // --- POST /admin/users/{id}/unlock (admin force-unlock) ------------------

@@ -145,6 +145,15 @@ func (q *Queries) DeleteEmailVerificationsForUser(ctx context.Context, userID st
 	return result.RowsAffected(), nil
 }
 
+const deletePassword = `-- name: DeletePassword :exec
+DELETE FROM yauth_passwords WHERE user_id = $1
+`
+
+func (q *Queries) DeletePassword(ctx context.Context, userID string) error {
+	_, err := q.db.Exec(ctx, deletePassword, userID)
+	return err
+}
+
 const deleteUnusedPasswordResetsForUser = `-- name: DeleteUnusedPasswordResetsForUser :execrows
 DELETE FROM yauth_password_resets WHERE user_id = $1 AND used_at IS NULL
 `

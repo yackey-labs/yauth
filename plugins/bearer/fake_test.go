@@ -173,6 +173,10 @@ func (f *fakeRepo) GetPasswordByUserID(_ context.Context, uid string) (*domain.P
 	}
 	return &pw, nil
 }
+func (f *fakeRepo) DeletePassword(_ context.Context, uid string) error {
+	delete(f.passwords, uid)
+	return nil
+}
 func (f *fakeRepo) AppendPasswordHistory(_ context.Context, _ domain.NewPasswordHistory) error {
 	return nil
 }

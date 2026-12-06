@@ -257,6 +257,9 @@ func (f *fakeRepo) UpsertPassword(_ context.Context, _ domain.NewPassword) error
 func (f *fakeRepo) GetPasswordByUserID(_ context.Context, _ string) (*domain.Password, error) {
 	return nil, yautherr.ErrNotFound
 }
+func (f *fakeRepo) DeletePassword(_ context.Context, _ string) error {
+	return nil
+}
 func (f *fakeRepo) AppendPasswordHistory(_ context.Context, _ domain.NewPasswordHistory) error {
 	return nil
 }

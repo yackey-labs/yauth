@@ -163,7 +163,8 @@ func TestSsoCallback_AdoptsOnVerifiedEmail(t *testing.T) {
 // email_verified=false rather than inheriting the IdP's word.
 func TestSsoCallback_UnverifiedEmailStillJITsANewUser(t *testing.T) {
 	const email = "newcomer@corp.example"
-	_, srv, r, _, idp := setupForLogin(t)
+	_, srv, r, conn, idp := setupForLogin(t)
+	verifyDomainFor(t, r, conn.OrganizationID, "corp.example")
 
 	idp.emailUnverified = true
 	idp.overrideEmail = email
@@ -196,7 +197,8 @@ func TestSsoCallback_UnverifiedEmailStillJITsANewUser(t *testing.T) {
 // the existing-link branch.
 func TestSsoCallback_ExistingLinkUnaffectedByUnverifiedEmail(t *testing.T) {
 	const email = "linked@corp.example"
-	_, srv, _, _, idp := setupForLogin(t)
+	_, srv, r, conn, idp := setupForLogin(t)
+	verifyDomainFor(t, r, conn.OrganizationID, "corp.example")
 
 	// First login: verified, creates and links the user.
 	idp.overrideEmail = email

@@ -428,6 +428,10 @@ func (r *Repo) GetPasswordByUserID(ctx context.Context, userID string) (*domain.
 	return &p, nil
 }
 
+func (r *Repo) DeletePassword(ctx context.Context, userID string) error {
+	return r.q.DeletePassword(ctx, userID)
+}
+
 func (r *Repo) AppendPasswordHistory(ctx context.Context, input domain.NewPasswordHistory) error {
 	return r.q.AppendPasswordHistory(ctx, pgxgen.AppendPasswordHistoryParams{
 		ID:           input.ID,

@@ -1235,11 +1235,13 @@ func (p *emailPasswordPlugin) registerVerifyEmail(host plugin.PluginHost, api hu
 		telemetry.SetUserID(ctx, ev.UserID)
 
 		now := time.Now().UTC()
-		verified := true
-		if _, err := repoRef.UpdateUser(ctx, ev.UserID, domain.UpdateUser{
-			EmailVerified: &verified,
-			UpdatedAt:     &now,
-		}); err != nil {
+		u, err := repoRef.GetUserByID(ctx, ev.UserID)
+		if err != nil || u == nil {
+			return nil, huma.Error500InternalServerError("unable to mark email verified")
+		}
+		// Passkeys, links and API keys attached before this click may belong to
+		// whoever registered the address rather than its owner.
+		if _, err := auth.ClaimUnverifiedAccount(ctx, repoRef, u, auth.InboxProofConfirmation); err != nil {
 			return nil, huma.Error500InternalServerError("unable to mark email verified")
 		}
 
@@ -1253,32 +1255,29 @@ func (p *emailPasswordPlugin) registerVerifyEmail(host plugin.PluginHost, api hu
 		// JIT-membership auto-join (yauth #90). The verify-email
 		// hook is the second chance for any verified
 		// OrganizationDomain row whose RequireEmailVerified gate
-		// caused signup-time auto-join to skip the user. Look the
-		// user up to recover the email; on any error we silently
-		// skip the hook — the verification succeeded and the user
+		// caused signup-time auto-join to skip the user. A failure is
+		// logged and skipped — the verification succeeded and the user
 		// shouldn't be penalized by a transient repo failure.
-		if u, lookupErr := repoRef.GetUserByID(ctx, ev.UserID); lookupErr == nil && u != nil {
-			if results, err := auth.AutoJoinFromEmail(ctx, repoRef, u.ID, u.Email, true, now); err != nil {
-				p.logger.ErrorContext(ctx, "email-password: auto-join after email-verify failed", "user_id", u.ID, "err", err)
-			} else {
-				for _, res := range results {
-					if res.AlreadyMember {
-						continue
-					}
-					uidCopy := u.ID
-					orgID := res.OrganizationID
-					role := res.Role
-					_, _ = host.Emit(ctx, events.AuthEvent{
-						Type:   "membership.auto_joined",
-						UserID: &uidCopy,
-						Email:  &u.Email,
-						Metadata: map[string]any{
-							"organization_id": orgID,
-							"role":            role,
-							"membership_id":   res.MembershipID,
-						},
-					})
+		if results, err := auth.AutoJoinFromEmail(ctx, repoRef, u.ID, u.Email, true, now); err != nil {
+			p.logger.ErrorContext(ctx, "email-password: auto-join after email-verify failed", "user_id", u.ID, "err", err)
+		} else {
+			for _, res := range results {
+				if res.AlreadyMember {
+					continue
 				}
+				uidCopy := u.ID
+				orgID := res.OrganizationID
+				role := res.Role
+				_, _ = host.Emit(ctx, events.AuthEvent{
+					Type:   "membership.auto_joined",
+					UserID: &uidCopy,
+					Email:  &u.Email,
+					Metadata: map[string]any{
+						"organization_id": orgID,
+						"role":            role,
+						"membership_id":   res.MembershipID,
+					},
+				})
 			}
 		}
 
@@ -1624,6 +1623,12 @@ func (p *emailPasswordPlugin) registerResetPassword(host plugin.PluginHost, api 
 		}
 		if currentHash != "" {
 			p.recordHistory(ctx, repoRef, pr.UserID, currentHash)
+		}
+		// The reset link proved the mailbox. On an account whose address was
+		// never proved, everything attached before now may be the registrant's
+		// rather than the owner's.
+		if _, err := auth.ClaimUnverifiedAccount(ctx, repoRef, u, auth.InboxProofTakeover); err != nil {
+			return nil, huma.Error500InternalServerError("unable to reset password")
 		}
 		if err := repoRef.UpsertPassword(ctx, domain.NewPassword{
 			UserID:       pr.UserID,

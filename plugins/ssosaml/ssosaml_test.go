@@ -612,7 +612,7 @@ func newE2E(t *testing.T, opts ...func(*Config)) *e2eFixture {
 	idp.sp = sp
 	idp.registeredSP = sp.Metadata()
 
-	return &e2eFixture{
+	f := &e2eFixture{
 		plugin: p,
 		repo:   r,
 		host:   host,
@@ -622,6 +622,8 @@ func newE2E(t *testing.T, opts ...func(*Config)) *e2eFixture {
 		conn:   conn,
 		sp:     sp,
 	}
+	verifyFixtureDomain(t, f)
+	return f
 }
 
 func TestE2E_SPInitiatedHappyPath(t *testing.T) {

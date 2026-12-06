@@ -739,6 +739,12 @@ func (p *oauthPlugin) completeLogin(
 			if existingUser.Banned {
 				return nil, huma.Error403Forbidden("account suspended")
 			}
+			// The provider verified an address nobody here ever proved: whoever
+			// registered it may not be its owner, so nothing they set up
+			// survives the owner's arrival.
+			if _, err := auth.ClaimUnverifiedAccount(ctx, repoRef, existingUser, auth.InboxProofTakeover); err != nil {
+				return nil, huma.Error500InternalServerError("unable to adopt account")
+			}
 			userID = existingUser.ID
 			email = existingUser.Email
 		} else {

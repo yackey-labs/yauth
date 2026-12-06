@@ -527,6 +527,7 @@ func TestSsoLogin_HappyPath_JIT(t *testing.T) {
 	_, _ = r.CreateMembership(ctx, domain.NewMembership{ID: uuid.NewString(), OrganizationID: org.ID, UserID: admin.ID, Role: auth.RoleOwner, Status: domain.MembershipActive, CreatedAt: now, UpdatedAt: now,
 		OwnerRoleAuthorized: true, // test fixture: seeds state directly, bypassing the handler layer
 	})
+	verifyDomainFor(t, r, org.ID, "example.com")
 
 	mux := http.NewServeMux()
 	host := newFakeHost(r, "")
@@ -863,6 +864,10 @@ func setupForLoginModes(t *testing.T, secure bool, binding string) (*ssoOIDCPlug
 	var created connectionJSON
 	decode(t, resp, &created)
 	conn, _ := r.GetSsoConnectionByID(ctx, created.ID)
+	// The fixture org owns the domain the fake IdP asserts by default, so its
+	// connection may provision u@example.com. Tests that assert other
+	// addresses verify (or deliberately don't verify) those domains themselves.
+	verifyDomainFor(t, r, org.ID, "example.com")
 	return p, srv, r, conn, idp
 }
 

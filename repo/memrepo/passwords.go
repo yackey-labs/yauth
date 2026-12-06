@@ -33,6 +33,14 @@ func (r *Repo) GetPasswordByUserID(ctx context.Context, userID string) (*domain.
 	return clonePassword(p), nil
 }
 
+func (r *Repo) DeletePassword(ctx context.Context, userID string) error {
+	_ = ensureCtx(ctx)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.passwords, userID)
+	return nil
+}
+
 // --- PasswordHistory ---
 
 func (r *Repo) AppendPasswordHistory(ctx context.Context, input domain.NewPasswordHistory) error {

@@ -57,6 +57,9 @@ type SessionRepository interface {
 type PasswordRepository interface {
 	UpsertPassword(ctx context.Context, input domain.NewPassword) error
 	GetPasswordByUserID(ctx context.Context, userID string) (*domain.Password, error)
+	// DeletePassword removes the user's password so it can no longer sign in.
+	// Idempotent: a user with no password returns nil.
+	DeletePassword(ctx context.Context, userID string) error
 }
 
 // PasswordHistoryRepository covers per-user password-reuse history. The

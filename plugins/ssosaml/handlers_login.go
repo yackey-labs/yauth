@@ -701,7 +701,9 @@ var (
 	errEmailRequired      = errors.New("ssosaml: email attribute required")
 	// errNotInConnectionOrg is returned when a connection tries to bind an
 	// EXISTING local account that has no relationship to the connection's
-	// organization. See connectionMayBindExistingUser.
+	// organization, or to create or adopt an account for an address its
+	// organization has not proved it owns. See auth.ConnectionMayBindExistingUser
+	// and auth.ConnectionVouchesForAddress.
 	errNotInConnectionOrg = errors.New("ssosaml: account is not provisioned in this connection's organization")
 )
 
@@ -799,13 +801,26 @@ func (p *ssoSAMLPlugin) resolveOrJITUser(ctx context.Context, host plugin.Plugin
 		if !auth.ConnectionMayBindExistingUser(ctx, host.Repo(), conn, existing.ID, existing.Email) {
 			return "", false, errNotInConnectionOrg
 		}
+		if err := auth.ClaimUnverifiedAccountForConnection(ctx, host.Repo(), conn, existing); err != nil {
+			if errors.Is(err, auth.ErrConnectionCannotVouch) {
+				return "", false, errNotInConnectionOrg
+			}
+			return "", false, err
+		}
 		userID = existing.ID
 	} else {
+		vouches, err := auth.ConnectionVouchesForAddress(ctx, host.Repo(), conn, email)
+		if err != nil {
+			return "", false, err
+		}
+		if !vouches {
+			return "", false, errNotInConnectionOrg
+		}
 		created, err := host.Repo().CreateUser(ctx, domain.NewUser{
 			ID:            uuid.NewString(),
 			Email:         email,
 			DisplayName:   displayName,
-			EmailVerified: true, // assertion is itself the proof
+			EmailVerified: true, // the connection vouches for the address
 			Role:          "user",
 			CreatedAt:     now,
 			UpdatedAt:     now,

@@ -672,6 +672,27 @@ var passwordCases = []testCase{
 			t.Fatalf("unexpected: %+v err=%v", got, err)
 		}
 	}},
+	{"delete_password_removes_it_and_is_idempotent", func(t *testing.T, r repo.Repository) {
+		mustCreateUser(t, r, "u1", "alice@example.com")
+		mustCreateUser(t, r, "u2", "bob@example.com")
+		for _, id := range []string{"u1", "u2"} {
+			if err := r.UpsertPassword(ctx(), domain.NewPassword{UserID: id, PasswordHash: "h-" + id}); err != nil {
+				t.Fatalf("UpsertPassword(%s): %v", id, err)
+			}
+		}
+		if err := r.DeletePassword(ctx(), "u1"); err != nil {
+			t.Fatalf("DeletePassword: %v", err)
+		}
+		if got, err := r.GetPasswordByUserID(ctx(), "u1"); got != nil || !errors.Is(err, yautherr.ErrNotFound) {
+			t.Fatalf("after delete expected (nil, ErrNotFound); got (%+v, %v)", got, err)
+		}
+		if got, err := r.GetPasswordByUserID(ctx(), "u2"); err != nil || got == nil || got.PasswordHash != "h-u2" {
+			t.Fatalf("another user's password must survive; got (%+v, %v)", got, err)
+		}
+		if err := r.DeletePassword(ctx(), "u1"); err != nil {
+			t.Fatalf("second DeletePassword must be a no-op; got %v", err)
+		}
+	}},
 	{"get_password_not_found", func(t *testing.T, r repo.Repository) {
 		got, err := r.GetPasswordByUserID(ctx(), "no-user")
 		if got != nil || !errors.Is(err, yautherr.ErrNotFound) {

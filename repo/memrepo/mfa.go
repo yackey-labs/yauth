@@ -152,18 +152,18 @@ func (r *Repo) CreateTOTP(ctx context.Context, input domain.NewTOTPSecret) error
 
 // MarkTOTPUsed advances the replay counter, never rewinds it: a concurrent
 // verification of an OLDER code must not re-open the newer step to replay.
-// A missing row and an already-advanced counter are both no-op successes —
-// see the contract on repo.TOTPRepository.
+// A missing row and an already-advanced counter are both ErrConflict — see
+// the contract on repo.TOTPRepository.
 func (r *Repo) MarkTOTPUsed(ctx context.Context, id string, step int64) error {
 	_ = ensureCtx(ctx)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	t, ok := r.totp[id]
 	if !ok {
-		return nil
+		return yautherr.ErrConflict
 	}
 	if t.LastUsedStep != nil && *t.LastUsedStep >= step {
-		return nil
+		return yautherr.ErrConflict
 	}
 	s := step
 	t.LastUsedStep = &s

@@ -1029,6 +1029,11 @@ var totpCases = []testCase{
 	// The replay counter (RFC 6238 §5.2). A backend that silently drops it,
 	// or that lets it move BACKWARDS, re-opens a spent code to replay — so
 	// both properties are pinned here rather than only in the MFA plugin.
+	//
+	// A write that does not advance the counter must be REPORTED as
+	// ErrConflict. Two verifications of one code both read the old counter
+	// before either writes it; the guarded write is the only place that can
+	// tell the second one it lost, and a silent no-op let both succeed.
 	{"last_used_step_advances_only", func(t *testing.T, r repo.Repository) {
 		mustCreateUser(t, r, "u1", "alice@example.com")
 		now := nowUTC()
@@ -1052,16 +1057,18 @@ var totpCases = []testCase{
 			t.Fatalf("expected last_used_step=100; got %+v err=%v", got, err)
 		}
 
-		// An older step must not rewind the counter.
-		if err := r.MarkTOTPUsed(ctx(), "t1", 99); err != nil {
-			t.Fatalf("MarkTOTPUsed(older): %v", err)
+		if err := r.MarkTOTPUsed(ctx(), "t1", 100); !errors.Is(err, yautherr.ErrConflict) {
+			t.Fatalf("MarkTOTPUsed(same step) = %v; want ErrConflict so the second verifier of one code is refused", err)
+		}
+
+		if err := r.MarkTOTPUsed(ctx(), "t1", 99); !errors.Is(err, yautherr.ErrConflict) {
+			t.Fatalf("MarkTOTPUsed(older) = %v; want ErrConflict", err)
 		}
 		got, _ = r.GetTOTPByUserID(ctx(), "u1", nil)
 		if got == nil || got.LastUsedStep == nil || *got.LastUsedStep != 100 {
 			t.Fatalf("an older step rewound the replay counter: %+v", got)
 		}
 
-		// A newer step advances it.
 		if err := r.MarkTOTPUsed(ctx(), "t1", 101); err != nil {
 			t.Fatalf("MarkTOTPUsed(newer): %v", err)
 		}
@@ -1070,10 +1077,10 @@ var totpCases = []testCase{
 			t.Fatalf("expected last_used_step=101; got %+v", got)
 		}
 
-		// A missing row is a no-op, not an error: a single guarded UPDATE
-		// cannot tell "gone" from "already advanced".
-		if err := r.MarkTOTPUsed(ctx(), "no-such-row", 1); err != nil {
-			t.Fatalf("MarkTOTPUsed on a missing row: %v", err)
+		// A single guarded UPDATE cannot tell "row gone" from "already
+		// advanced", and neither recorded the step, so both are a conflict.
+		if err := r.MarkTOTPUsed(ctx(), "no-such-row", 1); !errors.Is(err, yautherr.ErrConflict) {
+			t.Fatalf("MarkTOTPUsed on a missing row = %v; want ErrConflict", err)
 		}
 	}},
 	// Enrolment seeds the counter with the step of the CONFIRMING code, so

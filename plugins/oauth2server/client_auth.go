@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -345,17 +344,7 @@ func (p *oauth2Plugin) resolveClientKeys(ctx context.Context, client *domain.OAu
 func fetchJWKS(ctx context.Context, uri string, allowPrivate bool) ([]any, error) {
 	client := http.DefaultClient
 	if !allowPrivate {
-		// The private-IP dialler used to live here as isPrivateIP +
-		// safeDialContext. It now lives in auth/safehttp because the webhooks
-		// and audit-export plugins hand an admin the same SSRF primitive this
-		// guard was written for, and a second copy of an egress filter is how
-		// the two drift apart. The bodies moved unchanged.
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.DialContext = safehttp.DialContext(&net.Dialer{
-			Timeout:   10 * time.Second,
-			KeepAlive: 30 * time.Second,
-		})
-		client = &http.Client{Transport: transport, Timeout: 15 * time.Second}
+		client = &http.Client{Transport: safehttp.Transport(), Timeout: 15 * time.Second}
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", uri, nil)
 	if err != nil {

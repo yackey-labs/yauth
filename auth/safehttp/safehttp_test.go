@@ -14,7 +14,9 @@
 package safehttp
 
 import (
+	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -157,5 +159,83 @@ func TestClient_RedirectPolicyIndependentOfAllowPrivate(t *testing.T) {
 	}
 	if err := c.CheckRedirect(nil, make([]*http.Request, 3)); err == nil {
 		t.Error("hop 3 of 3 allowed — the cap does not hold")
+	}
+}
+
+func TestIsPrivateIP_RefusesSpecialUseRanges(t *testing.T) {
+	refused := map[string]string{
+		"NAT64 well-known prefix":           "64:ff9b::a9fe:a9fe",
+		"NAT64 of a public IPv4":            "64:ff9b::808:808",
+		"NAT64 local-use prefix":            "64:ff9b:1::a00:1",
+		"6to4":                              "2002:c0a8:101::1",
+		"6to4 relay anycast":                "192.88.99.1",
+		"Teredo":                            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+		"IPv4 multicast":                    "224.0.0.251",
+		"IPv4 multicast, top of range":      "239.255.255.250",
+		"IPv6 multicast":                    "ff02::1",
+		"IPv6 multicast, global scope":      "ff0e::1",
+		"IPv4 benchmarking":                 "198.18.0.1",
+		"IPv4 benchmarking, top of range":   "198.19.255.254",
+		"IPv6 benchmarking":                 "2001:2::1",
+		"IETF protocol assignments":         "192.0.0.170",
+		"IPv4 documentation TEST-NET-1":     "192.0.2.10",
+		"IPv4 documentation TEST-NET-2":     "198.51.100.10",
+		"IPv4 documentation TEST-NET-3":     "203.0.113.10",
+		"IPv6 documentation":                "2001:db8::1",
+		"IPv6 documentation, newer prefix":  "3fff::1",
+		"IPv4-mapped benchmarking":          "::ffff:198.18.0.1",
+		"IPv4-mapped IETF protocol address": "::ffff:192.0.0.8",
+	}
+	for name, addr := range refused {
+		if !IsPrivateIP(addr) {
+			t.Errorf("%s: IsPrivateIP(%q) = false, want true", name, addr)
+		}
+		if err := ValidateDestinationURL("http://["+addr+"]/", false); strings.Contains(addr, ":") && err == nil {
+			t.Errorf("%s: ValidateDestinationURL accepted literal %s", name, addr)
+		}
+	}
+
+	for _, addr := range []string{
+		"198.20.0.1",
+		"198.17.255.254",
+		"192.0.1.1",
+		"192.0.3.1",
+		"203.0.114.1",
+		"223.5.5.5",
+		"2003::1",
+		"2001:4860:4860::8888",
+		"2001:1::1",
+		"2001:db9::1",
+		"3fff:1000::1",
+		"64:ff9a::1",
+	} {
+		if IsPrivateIP(addr) {
+			t.Errorf("public neighbour of a special-use range: IsPrivateIP(%q) = true, want false", addr)
+		}
+	}
+}
+
+func TestDialContext_RefusesNAT64BeforeConnecting(t *testing.T) {
+	dial := DialContext(defaultDialer())
+	_, err := dial(context.Background(), "tcp", "[64:ff9b::a9fe:a9fe]:80")
+	if err == nil || !strings.Contains(err.Error(), "non-public") {
+		t.Fatalf("dial to a NAT64 address was not refused by the guard: %v", err)
+	}
+}
+
+// TestIsAlwaysDeniedIP_SeesMetadataThroughNAT64 pins the floor when the
+// metadata address is spelled as a NAT64 address: a deployment with private
+// destinations allowed and a NAT64 gateway would otherwise translate it
+// straight back to 169.254.169.254.
+func TestIsAlwaysDeniedIP_SeesMetadataThroughNAT64(t *testing.T) {
+	for _, addr := range []string{"64:ff9b::a9fe:a9fe", "64:ff9b::169.254.169.254", "64:ff9b:1::a9fe:a9fe", "64:ff9b::0.0.0.0"} {
+		if !IsAlwaysDeniedIP(addr) {
+			t.Errorf("IsAlwaysDeniedIP(%q) = false, want true", addr)
+		}
+	}
+	for _, addr := range []string{"64:ff9b::808:808", "64:ff9b::a00:1"} {
+		if IsAlwaysDeniedIP(addr) {
+			t.Errorf("IsAlwaysDeniedIP(%q) = true, want false: NAT64 of a non-metadata IPv4 is for allow-private to decide", addr)
+		}
 	}
 }

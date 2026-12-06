@@ -89,6 +89,36 @@ var privateIPBlocks = []net.IPNet{
 	// IPv6 unique-local fc00::/7: the IPv6 counterpart of RFC 1918 — an
 	// ordinary AAAA record resolves here inside every dual-stack cluster.
 	{IP: net.ParseIP("fc00::").To16(), Mask: net.CIDRMask(7, 128)},
+	// Special-use ranges from the IANA registries (RFC 6890) that are never an
+	// internet destination. The transition prefixes (NAT64, 6to4, Teredo)
+	// carry an IPv4 address that a gateway turns back into a connection to it,
+	// so any IPv4 target, private ones included, can be spelled through them.
+	nat64WellKnown,
+	nat64LocalUse,
+	mustCIDR("2002::/16"),       // 6to4
+	mustCIDR("192.88.99.0/24"),  // 6to4 relay anycast
+	mustCIDR("2001::/32"),       // Teredo
+	mustCIDR("192.0.0.0/24"),    // IETF protocol assignments
+	mustCIDR("198.18.0.0/15"),   // benchmarking
+	mustCIDR("2001:2::/48"),     // benchmarking
+	mustCIDR("192.0.2.0/24"),    // documentation
+	mustCIDR("198.51.100.0/24"), // documentation
+	mustCIDR("203.0.113.0/24"),  // documentation
+	mustCIDR("2001:db8::/32"),   // documentation
+	mustCIDR("3fff::/20"),       // documentation
+}
+
+var (
+	nat64WellKnown = mustCIDR("64:ff9b::/96")
+	nat64LocalUse  = mustCIDR("64:ff9b:1::/48")
+)
+
+func mustCIDR(s string) net.IPNet {
+	_, block, err := net.ParseCIDR(s)
+	if err != nil {
+		panic(err)
+	}
+	return *block
 }
 
 // alwaysDeniedLinkLocal and alwaysDeniedUnspecified are hoisted for the same
@@ -98,8 +128,9 @@ var (
 	alwaysDeniedUnspecified = net.IPNet{IP: net.IP{0, 0, 0, 0}, Mask: net.CIDRMask(8, 32)}
 )
 
-// IsPrivateIP reports whether addr is a loopback, link-local, RFC 1918,
-// IPv6 unique-local, CGNAT (RFC 6598), or otherwise non-internet-routable
+// IsPrivateIP reports whether addr is a loopback, link-local, multicast,
+// RFC 1918, IPv6 unique-local, CGNAT (RFC 6598), special-use (NAT64, 6to4,
+// Teredo, benchmarking, documentation), or otherwise non-internet-routable
 // address — used to block SSRF after DNS resolution so that DNS rebinding
 // cannot bypass a pre-dial hostname check.
 //
@@ -116,7 +147,7 @@ func IsPrivateIP(addr string) bool {
 	if v4 := ip.To4(); v4 != nil {
 		ip = v4
 	}
-	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
+	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast() {
 		return true
 	}
 	for _, block := range privateIPBlocks {
@@ -142,6 +173,9 @@ func IsPrivateIP(addr string) bool {
 // 0.0.0.0/8 rides along because "0.0.0.0" is a well-known localhost alias on
 // Linux and exists only as a bypass.
 //
+// A NAT64 address is judged by the IPv4 address it embeds, since a NAT64
+// gateway connects to exactly that address.
+//
 // Note that this is applied only by Client — callers that use DialContext
 // directly (oauth2server's development escape hatch for a loopback jwks_uri)
 // keep their existing all-or-nothing meaning.
@@ -152,6 +186,8 @@ func IsAlwaysDeniedIP(addr string) bool {
 	}
 	if v4 := ip.To4(); v4 != nil {
 		ip = v4
+	} else if nat64WellKnown.Contains(ip) || nat64LocalUse.Contains(ip) {
+		ip = ip[12:16]
 	}
 	return alwaysDeniedLinkLocal.Contains(ip) || alwaysDeniedUnspecified.Contains(ip) || ip.IsLinkLocalUnicast()
 }
@@ -188,6 +224,23 @@ func defaultDialer() *net.Dialer {
 	return &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 }
 
+// Transport is the guarded transport for a destination that must be public:
+// the host is resolved, every address is checked, and the checked address is
+// the one dialled. Proxy settings from the environment are ignored, because
+// through a proxy the connection, and so the address check, would be about
+// the proxy rather than the destination.
+func Transport() *http.Transport {
+	t := directTransport()
+	t.DialContext = DialContext(defaultDialer())
+	return t
+}
+
+func directTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
+	return t
+}
+
 // Client builds an *http.Client for a caller-supplied destination.
 //
 // allowPrivate governs WHERE the client may dial — never whether redirects are
@@ -204,9 +257,14 @@ func defaultDialer() *net.Dialer {
 //
 // timeout is used verbatim; callers derive their own context budgets from
 // Client.Timeout, so silently substituting a default here would shorten them.
+//
+// Like Transport, the client never uses a proxy from the environment, with or
+// without allowPrivate. A deployment whose egress must go through a proxy
+// passes its own client to the caller that accepts one.
 func Client(allowPrivate bool, timeout time.Duration, maxRedirects int) *http.Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	var transport *http.Transport
 	if allowPrivate {
+		transport = directTransport()
 		// Opted into private egress: keep Go's own resolution and its
 		// multi-address failover (an in-cluster Service name routinely has
 		// several A records, and substituting a resolve-then-dial-the-first
@@ -229,7 +287,7 @@ func Client(allowPrivate bool, timeout time.Duration, maxRedirects int) *http.Cl
 		}
 		transport.DialContext = nd.DialContext
 	} else {
-		transport.DialContext = DialContext(defaultDialer())
+		transport = Transport()
 	}
 	return &http.Client{
 		Timeout: timeout,

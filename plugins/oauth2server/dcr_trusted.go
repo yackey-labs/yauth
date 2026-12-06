@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -45,10 +44,9 @@ var errIssuerFetch = errors.New("could not retrieve the issuer's signing keys")
 // guided-handshake path (verifyStatementSignature) there is no allow-list in
 // front of it at all, because the trust decision there is the admin's click,
 // which happens AFTER this fetch. That makes the fetch itself the SSRF
-// primitive, so it gets the same post-DNS-resolution IP filter that the
-// private_key_jwt jwks_uri fetch has had (safehttp.DialContext, which resolves and
-// checks every A record before dialling and so is DNS-rebinding-proof; it now
-// lives in auth/safehttp, shared with the webhook and audit-export exporters).
+// primitive, so it uses the same guarded transport as the private_key_jwt
+// jwks_uri fetch: safehttp.Transport, which checks every resolved address,
+// dials the address it checked, and ignores proxy settings.
 //
 // Redirects are capped at 3 rather than the default 10; each hop is re-dialled
 // through the same guard, so the cap is about bounding work, not about safety.
@@ -60,12 +58,7 @@ func (p *oauth2Plugin) trustedIssuerClient() *http.Client {
 	// its discovery + JWKS to verify a software_statement.
 	base := http.DefaultTransport
 	if !p.cfg.AllowPrivateNetworkJWKSURI {
-		t := http.DefaultTransport.(*http.Transport).Clone()
-		t.DialContext = safehttp.DialContext(&net.Dialer{
-			Timeout:   10 * time.Second,
-			KeepAlive: 30 * time.Second,
-		})
-		base = t
+		base = safehttp.Transport()
 	}
 	return &http.Client{
 		Timeout:   15 * time.Second,
@@ -80,7 +73,7 @@ func (p *oauth2Plugin) trustedIssuerClient() *http.Client {
 }
 
 // issuerFetchAllowed rejects an issuer URL before any packet leaves the
-// process. The IP filter in safeDialContext handles where the request GOES;
+// process. The IP filter in safehttp.Transport handles where the request GOES;
 // this handles what it can be at all — an `iss` of "file:///etc/passwd" or
 // "gopher://…" never reaches a dialer, and plaintext http is refused outside
 // the development escape hatch that already exists for loopback JWKS.

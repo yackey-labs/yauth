@@ -237,6 +237,10 @@ func (p *bearerPlugin) registerToken(host plugin.PluginHost, api huma.API, prefi
 		if user.MustChangePassword {
 			return nil, huma.Error403Forbidden(middleware.MustChangePasswordDetail)
 		}
+		if plugin.RequireEmailVerification(host) && !user.EmailVerified {
+			emitLoginFailed(ctx, host, &user.ID, &user.Email, ip, "email-unverified")
+			return nil, huma.Error403Forbidden("verify your email before logging in")
+		}
 
 		// Password is correct. Give handlers a chance to interpose:
 		// Block (account locked, etc.) or RequireMfa (TOTP step-up). The
@@ -392,6 +396,9 @@ func (p *bearerPlugin) registerTokenMFA(host plugin.PluginHost, api huma.API, pr
 		}
 		if user.MustChangePassword {
 			return nil, huma.Error403Forbidden(middleware.MustChangePasswordDetail)
+		}
+		if plugin.RequireEmailVerification(host) && !user.EmailVerified {
+			return nil, huma.Error403Forbidden("verify your email before logging in")
 		}
 
 		// The login COMPLETES here. The login.succeeded emitted at /token

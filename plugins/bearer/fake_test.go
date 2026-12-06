@@ -487,6 +487,9 @@ type fakeHost struct {
 	verifier plugin.MFAVerifier
 	// emitted records every event the pipeline saw, in order.
 	emitted []events.AuthEvent
+	// requireEmailVerification is what the host reports through
+	// plugin.EmailVerificationPolicy.
+	requireEmailVerification bool
 }
 
 func newFakeHost(fr *fakeRepo, jwtSecret []byte) *fakeHost {
@@ -522,6 +525,7 @@ func (h *fakeHost) RegisterMFAVerifier(v plugin.MFAVerifier) {
 	}
 }
 func (h *fakeHost) MFAVerifier() plugin.MFAVerifier { return h.verifier }
+func (h *fakeHost) RequireEmailVerification() bool  { return h.requireEmailVerification }
 
 // Emit mirrors YAuth.Emit: every gate first, then every handler, each in
 // registration order, and the first non-Continue decision short-circuits.

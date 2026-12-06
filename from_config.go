@@ -943,6 +943,7 @@ func configToYAuthConfig(c *yauthcfg.Config) YAuthConfig {
 		out.AllowSignups = *c.Server.AllowSignups
 	}
 	out.AutoAdminFirstUser = c.Server.AutoAdminFirstUser
+	out.RequireEmailVerification = c.Server.RequireEmailVerification
 	out.CORS = CORSConfig{
 		AllowedOrigins:   c.Server.CORS.AllowedOrigins,
 		AllowedMethods:   c.Server.CORS.AllowedMethods,

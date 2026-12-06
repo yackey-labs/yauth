@@ -508,3 +508,19 @@ type Plugin interface {
 type ShutdownAware interface {
 	Shutdown(ctx context.Context) error
 }
+
+// EmailVerificationPolicy is implemented by a host, or by a plugin, that can
+// require a verified email address before a password sign-in completes.
+// It is a separate interface rather than a PluginHost method so existing
+// PluginHost implementations keep compiling.
+type EmailVerificationPolicy interface {
+	RequireEmailVerification() bool
+}
+
+// RequireEmailVerification reports whether host refuses password sign-ins
+// for accounts with an unverified address. A host that does not implement
+// EmailVerificationPolicy requires nothing.
+func RequireEmailVerification(host PluginHost) bool {
+	p, ok := host.(EmailVerificationPolicy)
+	return ok && p.RequireEmailVerification()
+}

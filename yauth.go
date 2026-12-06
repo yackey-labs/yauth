@@ -439,6 +439,22 @@ func (y *YAuth) BaseURL() string { return y.cfg.BaseURL }
 // AllowSignups implements plugin.PluginHost.
 func (y *YAuth) AllowSignups() bool { return y.cfg.AllowSignups }
 
+// RequireEmailVerification implements plugin.EmailVerificationPolicy. It is
+// true when YAuthConfig.RequireEmailVerification is set or when any
+// registered plugin that implements the policy (email-password, through its
+// own RequireEmailVerification flag) asks for it.
+func (y *YAuth) RequireEmailVerification() bool {
+	if y.cfg.RequireEmailVerification {
+		return true
+	}
+	for _, p := range y.plugins {
+		if pol, ok := p.(plugin.EmailVerificationPolicy); ok && pol.RequireEmailVerification() {
+			return true
+		}
+	}
+	return false
+}
+
 // AutoAdminFirstUser implements plugin.PluginHost.
 func (y *YAuth) AutoAdminFirstUser() bool { return y.cfg.AutoAdminFirstUser }
 

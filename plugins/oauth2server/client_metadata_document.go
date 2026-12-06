@@ -368,8 +368,8 @@ func (p *oauth2Plugin) validateClientIDURL(raw string) *metadataDocumentError {
 		return refuseMetadataDocument("client_id is longer than %d characters", maxClientIDURLLength)
 	}
 	for _, r := range raw {
-		if r <= ' ' || r == 0x7f || r == '\\' {
-			return refuseMetadataDocument("client_id contains a character a URL cannot hold")
+		if r <= ' ' || r >= 0x7f || r == '\\' {
+			return refuseMetadataDocument("client_id contains a character a URL cannot hold; an internationalized host goes in its xn-- form")
 		}
 	}
 	if strings.ContainsAny(raw, "#") {
@@ -384,6 +384,12 @@ func (p *oauth2Plugin) validateClientIDURL(raw string) *metadataDocumentError {
 	}
 	if u.User != nil {
 		return refuseMetadataDocument("client_id must not carry user information")
+	}
+	// The consent screen shows this host as the client's publisher (§10.6).
+	// A percent-encoded host decodes to characters other than the ones the
+	// user reads, and a zone only means something on this server's own links.
+	if strings.ContainsRune(u.Host, '%') || !isASCII(u.Host) {
+		return refuseMetadataDocument("client_id's host must be plain ASCII, with no percent-encoding or IPv6 zone")
 	}
 	path := u.EscapedPath()
 	if path == "" || path == "/" {
@@ -432,6 +438,15 @@ func (p *oauth2Plugin) validateClientIDURL(raw string) *metadataDocumentError {
 		return refuseMetadataDocument("clients from %s are not allowed on this server", hostname)
 	}
 	return nil
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 // isOwnIssuer reports whether raw is this server's issuer or issuer base (§10.1).

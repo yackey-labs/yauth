@@ -511,6 +511,9 @@ func TestMetadataDocumentClient_RefusesClientIDURLsOfTheWrongForm(t *testing.T) 
 		"https://user:pw@app.example.com/oauth/client.json",
 		"https://app.example.com/oauth/client json",
 		"https://" + strings.Repeat("a", 2100) + ".com/client.json",
+		"https://[2001:db8::1%25eth0]/client.json",
+		"https://[fe80::1%25eth0]/client.json",
+		"https://app.example.com/\u0430/client.json",
 	}
 	for _, id := range ids {
 		t.Run(id[:min(len(id), 60)], func(t *testing.T) {
@@ -522,6 +525,32 @@ func TestMetadataDocumentClient_RefusesClientIDURLsOfTheWrongForm(t *testing.T) 
 			requireRefusedWithoutRedirect(t, status, body, location, http.StatusBadRequest, "invalid_client")
 			if n := h.docs.fetches(""); n != 0 {
 				t.Fatalf("fetched %d times for a malformed client_id", n)
+			}
+		})
+	}
+}
+
+func TestMetadataDocumentClient_RefusesHostsThatCanImpersonateAnother(t *testing.T) {
+	// The consent screen's host is the user's main clue to who is asking. A
+	// host with a Cyrillic "а" reads as apple.com while it dials
+	// xn--pple-43d.com, so only an ASCII host is shown.
+	ids := []string{
+		"https://\u0430pple.com/oauth/client.json",
+		"https://%D0%B0pple.com/oauth/client.json",
+	}
+	for _, id := range ids {
+		t.Run(id, func(t *testing.T) {
+			h := newCIMDHarness(t, nil)
+			doc := appDocument()
+			doc["client_id"] = id
+			doc["client_name"] = "Apple"
+			h.docs.serveDocument(id, doc, "")
+			_, cookie := h.seedUser(t, "alice@idp.test", "user")
+
+			status, body, location := h.authorize(t, cookie, id, appRedirect)
+			requireRefusedWithoutRedirect(t, status, body, location, http.StatusBadRequest, "invalid_client")
+			if n := h.docs.fetches(""); n != 0 {
+				t.Fatalf("fetched %d times for a non-ASCII client_id", n)
 			}
 		})
 	}

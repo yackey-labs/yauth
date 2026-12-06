@@ -186,7 +186,9 @@ Off by default. Enable with `DCREnabled: true` on `oauth2server.Config`:
   response types outside the advertised `grant_types_supported` /
   `response_types_supported`. `POST /oauth2/clients` also refuses
   `is_public: false` with `token_endpoint_auth_method: "none"`, and the token
-  endpoint honours `none` only for public clients.
+  endpoint honours `none` only for public clients. An existing confidential
+  client stored with `none` authenticates with its secret
+  (`client_secret_basic` or `client_secret_post`).
 - `DCRRequireAdminForLoopback: true` — restore strict mode: every registration
   needs an admin.
 - `DCRAllowConfidentialClients: true` — allow DCR to mint confidential clients

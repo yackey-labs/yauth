@@ -91,6 +91,13 @@ func (p *oauth2Plugin) authenticateClient(
 	}
 	if client.IsPublic {
 		method = "none"
+	} else if method == "none" {
+		// A confidential row stored with "none" holds a secret, so it
+		// authenticates with that secret like any other confidential client.
+		method = "client_secret_post"
+		if f.BasicSet {
+			method = "client_secret_basic"
+		}
 	}
 
 	switch method {
@@ -109,12 +116,6 @@ func (p *oauth2Plugin) authenticateClient(
 			return nil, &authErr{"invalid_client", "invalid client secret"}
 		}
 	case "none":
-		// Only a public client may present no credential. A confidential row
-		// stored with "none" holds a secret it would otherwise never have to
-		// show.
-		if !client.IsPublic {
-			return nil, &authErr{"invalid_client", "confidential clients must authenticate"}
-		}
 		if allowConfidentialOnly {
 			return nil, &authErr{"unauthorized_client", "public clients cannot use this grant"}
 		}

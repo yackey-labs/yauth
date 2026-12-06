@@ -113,9 +113,8 @@ func TestAdminCreateClient_RefusesConfidentialClientWithNoneMethod(t *testing.T)
 
 // Rows stored before the admin path refused this shape hold a secret yet say
 // "none". The token endpoint must not let them skip that secret.
-func TestTokenEndpoint_HonoursNoneOnlyForPublicClients(t *testing.T) {
+func TestTokenEndpoint_ConfidentialClientStoredWithNoneMustPresentItsSecret(t *testing.T) {
 	h := newHarness(t)
-	_, userCookie := h.seedUser(t, "alice@idp.test", "user")
 
 	clientID := "legacy-confidential-none"
 	secret := "legacy-secret"
@@ -138,19 +137,45 @@ func TestTokenEndpoint_HonoursNoneOnlyForPublicClients(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	verifier := "this-is-a-43-character-pkce-verifier-string-x"
-	code := h.authorizeAndConsent(t, userCookie, clientID, "https://app.example/cb", "openid", pkceS256(verifier), "s", "")
-	f := url.Values{}
-	f.Set("grant_type", "authorization_code")
-	f.Set("code", code)
-	f.Set("redirect_uri", "https://app.example/cb")
-	f.Set("code_verifier", verifier)
-	f.Set("client_id", clientID)
-	status, tok := h.postForm(t, "/api/auth/oauth/token", f, "", "")
-	if status == http.StatusOK || tok["access_token"] != nil {
-		t.Fatalf("a confidential client exchanged a code without its secret: status=%d body=%v", status, tok)
+	cases := []struct {
+		name, email          string
+		postSecret           string
+		basicID, basicSecret string
+		wantOK               bool
+	}{
+		{name: "no secret is refused", email: "none@idp.test"},
+		{name: "wrong posted secret is refused", email: "wrong-post@idp.test", postSecret: "not-the-secret"},
+		{name: "wrong basic secret is refused", email: "wrong-basic@idp.test", basicID: clientID, basicSecret: "not-the-secret"},
+		{name: "posted secret authenticates", email: "post@idp.test", postSecret: secret, wantOK: true},
+		{name: "basic secret authenticates", email: "basic@idp.test", basicID: clientID, basicSecret: secret, wantOK: true},
 	}
-	if tok["error"] != "invalid_client" {
-		t.Fatalf("error = %v, want invalid_client", tok["error"])
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, userCookie := h.seedUser(t, tc.email, "user")
+			verifier := "this-is-a-43-character-pkce-verifier-string-x"
+			code := h.authorizeAndConsent(t, userCookie, clientID, "https://app.example/cb", "openid", pkceS256(verifier), "s", "")
+			f := url.Values{}
+			f.Set("grant_type", "authorization_code")
+			f.Set("code", code)
+			f.Set("redirect_uri", "https://app.example/cb")
+			f.Set("code_verifier", verifier)
+			f.Set("client_id", clientID)
+			if tc.postSecret != "" {
+				f.Set("client_secret", tc.postSecret)
+			}
+			status, tok := h.postForm(t, "/api/auth/oauth/token", f, tc.basicID, tc.basicSecret)
+			if tc.wantOK {
+				if status != http.StatusOK || tok["access_token"] == nil {
+					t.Fatalf("status = %d body = %v, want 200 with an access_token", status, tok)
+				}
+				return
+			}
+			if status == http.StatusOK || tok["access_token"] != nil {
+				t.Fatalf("exchanged a code without the right secret: status=%d body=%v", status, tok)
+			}
+			if tok["error"] != "invalid_client" {
+				t.Fatalf("error = %v, want invalid_client", tok["error"])
+			}
+		})
 	}
 }

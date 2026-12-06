@@ -309,6 +309,14 @@ export interface ClaimMappings {
   groups?: string;
 }
 
+export type ClientJSONSource = typeof ClientJSONSource[keyof typeof ClientJSONSource];
+
+
+export const ClientJSONSource = {
+  registered: 'registered',
+  metadata_document: 'metadata_document',
+} as const;
+
 export interface ClientJSON {
   backchannel_logout_session_required: boolean;
   backchannel_logout_uri?: string;
@@ -326,6 +334,8 @@ export interface ClientJSON {
   is_public: boolean;
   jwks_uri?: string;
   logo_uri?: string;
+  metadata_expires_at?: string;
+  metadata_fetched_at?: string;
   name?: string;
   /** @nullable */
   post_logout_redirect_uris: string[] | null;
@@ -333,6 +343,7 @@ export interface ClientJSON {
   redirect_uris: string[] | null;
   /** @nullable */
   scopes: string[] | null;
+  source: ClientJSONSource;
   token_endpoint_auth_method?: string;
 }
 
@@ -589,6 +600,7 @@ export interface DiscoveryDoc {
   backchannel_logout_supported?: boolean;
   /** @nullable */
   claims_supported?: string[] | null;
+  client_id_metadata_document_supported?: boolean;
   /** @nullable */
   code_challenge_methods_supported?: string[] | null;
   end_session_endpoint?: string;

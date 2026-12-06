@@ -54,6 +54,37 @@ type consentPayload struct {
 type consentClient struct {
 	ID   string  `json:"id"`
 	Name *string `json:"name,omitempty"`
+	// Source is "registered" for a client an administrator or registration
+	// created, and "metadata_document" for one that publishes its own
+	// metadata at its client_id URL. A consent screen marks the latter as
+	// self-published: nobody on this server vetted its name.
+	Source string `json:"source"`
+	// Host is the host a metadata document client is published from (its
+	// client_id URL's host), which a consent screen shows beside the name.
+	Host string `json:"host,omitempty"`
+	// RedirectHost is the host the browser will be sent to with the code.
+	RedirectHost string `json:"redirect_host,omitempty"`
+	// LoopbackRedirectsOnly is true when every redirect URI the client lists
+	// is on localhost. Any program on the user's machine can listen there, so
+	// a consent screen should warn that the name cannot be verified.
+	LoopbackRedirectsOnly bool `json:"loopback_redirects_only,omitempty"`
+}
+
+// newConsentClient describes client for the consent screen.
+func newConsentClient(client *domain.OAuth2Client, redirectURI string) consentClient {
+	cc := consentClient{
+		ID:                    client.ClientID,
+		Name:                  client.ClientName,
+		Source:                clientSource(client),
+		LoopbackRedirectsOnly: loopbackRedirectsOnly(client),
+	}
+	if client.ClientIDMetadataDocument {
+		cc.Host = clientIDHost(client.ClientID)
+	}
+	if u, err := url.Parse(redirectURI); err == nil {
+		cc.RedirectHost = u.Host
+	}
+	return cc
 }
 
 // authorizeRedirect is returned alongside the consent payload when the
@@ -103,13 +134,22 @@ func (p *oauth2Plugin) handleAuthorize(host plugin.PluginHost) http.HandlerFunc 
 			return
 		}
 
-		client, err := host.Repo().GetOAuth2ClientByClientID(r.Context(), clientID)
+		client, err := p.lookupClient(r.Context(), host, clientID, lookupMayCreate, au.User.ID)
 		if err != nil {
-			if errors.Is(err, yautherr.ErrNotFound) {
+			var mde *metadataDocumentError
+			switch {
+			case errors.Is(err, yautherr.ErrNotFound):
 				writeOAuthError(w, "invalid_request", "client not found")
-				return
+			case errors.As(err, &mde) && mde.transient:
+				// §6.1: never send the browser to a client whose document
+				// could not be read. 503, not 401: a consent UI treats 401
+				// as "sign in".
+				writeJSON(w, http.StatusServiceUnavailable, oauthError{Error: "temporarily_unavailable", ErrorDescription: mde.description})
+			case errors.As(err, &mde):
+				writeJSON(w, http.StatusBadRequest, oauthError{Error: "invalid_client", ErrorDescription: mde.description})
+			default:
+				writeOAuthError(w, "server_error", "client lookup failed")
 			}
-			writeOAuthError(w, "server_error", err.Error())
 			return
 		}
 		if client.BannedAt != nil {
@@ -191,7 +231,7 @@ func (p *oauth2Plugin) handleAuthorize(host plugin.PluginHost) http.HandlerFunc 
 		p.pendingMu.Unlock()
 
 		writeJSON(w, http.StatusOK, consentPayload{
-			Client:    consentClient{ID: client.ClientID, Name: client.ClientName},
+			Client:    newConsentClient(client, redirectURI),
 			Scopes:    scopes,
 			CSRFToken: csrfRaw,
 			RequestID: reqID,
@@ -265,7 +305,7 @@ func (p *oauth2Plugin) handleConsent(host plugin.PluginHost) func(context.Contex
 			return &consentOutput{Body: authorizeRedirect{RedirectURL: redirect}}, nil
 		}
 
-		client, err := host.Repo().GetOAuth2ClientByClientID(ctx, pending.ClientID)
+		client, err := p.lookupClient(ctx, host, pending.ClientID, lookupStored, au.User.ID)
 		if err != nil {
 			return nil, huma.Error400BadRequest("client not found")
 		}
@@ -386,7 +426,8 @@ func (p *oauth2Plugin) buildErrorRedirect(redirectURI, code, desc, state string)
 }
 
 // redirectURIAllowed reports whether candidate is in the registered
-// redirect_uris of client.
+// redirect_uris of client. For a metadata document client, a loopback redirect
+// may differ from the listed one in its port alone (§4.2 of the draft).
 //
 // A registered row is not enough on its own: the scheme policy reached the
 // admin-create, admin-patch and federate-approve write paths only in this
@@ -402,6 +443,9 @@ func redirectURIAllowed(c *domain.OAuth2Client, candidate string) bool {
 	registered := decodeScopes(c.RedirectURIs)
 	for _, r := range registered {
 		if r == candidate {
+			return true
+		}
+		if c.ClientIDMetadataDocument && loopbackRedirectMatches(r, candidate) {
 			return true
 		}
 	}

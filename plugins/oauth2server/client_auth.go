@@ -73,16 +73,19 @@ func (p *oauth2Plugin) authenticateClient(
 		return nil, &authErr{"invalid_client", "client_id is required"}
 	}
 
-	client, err := host.Repo().GetOAuth2ClientByClientID(ctx, clientID)
-	if err != nil {
-		if errors.Is(err, yautherr.ErrNotFound) {
-			return nil, &authErr{"invalid_client", "client not found"}
-		}
-		return nil, &authErr{"server_error", "client lookup failed"}
+	client, aerr := p.lookupTokenEndpointClient(ctx, host, clientID)
+	if aerr != nil {
+		return nil, aerr
 	}
 	if client.BannedAt != nil {
 		logBannedClientRejection(ctx, host, client.ClientID)
 		return nil, &authErr{"invalid_client", "client banned"}
+	}
+	// A metadata document client that resolves to "none" has no credential,
+	// and one that sends a secret anyway is refused (§5 of the draft) rather
+	// than having the secret silently ignored.
+	if client.ClientIDMetadataDocument && client.IsPublic && (f.ClientSecret != "" || f.BasicSecret != "") {
+		return nil, &authErr{"invalid_client", "this client authenticates with none and must not send a client secret"}
 	}
 
 	method := "client_secret_post"
@@ -127,6 +130,27 @@ func (p *oauth2Plugin) authenticateClient(
 		return nil, &authErr{"invalid_client", "unsupported token_endpoint_auth_method"}
 	}
 	return client, nil
+}
+
+// lookupTokenEndpointClient resolves the client a token, revocation or
+// introspection request names. These endpoints are anonymous, so a metadata
+// document client is only re-fetched when it already has a row: an https
+// client_id never seen at /oauth/authorize is unknown here, and nothing is
+// fetched for it. Every failure is invalid_client (§6.1 of the draft).
+func (p *oauth2Plugin) lookupTokenEndpointClient(ctx context.Context, host plugin.PluginHost, clientID string) (*domain.OAuth2Client, *authErr) {
+	client, err := p.lookupClient(ctx, host, clientID, lookupRefresh, "")
+	if err == nil {
+		return client, nil
+	}
+	var mde *metadataDocumentError
+	switch {
+	case errors.Is(err, yautherr.ErrNotFound):
+		return nil, &authErr{"invalid_client", "client not found"}
+	case errors.As(err, &mde):
+		return nil, &authErr{"invalid_client", mde.description}
+	default:
+		return nil, &authErr{"server_error", "client lookup failed"}
+	}
 }
 
 // secretMatches reports whether raw matches the stored argon2id hash on
@@ -199,9 +223,9 @@ func (p *oauth2Plugin) verifyPrivateKeyJWT(ctx context.Context, host plugin.Plug
 		return nil, &authErr{"invalid_client", "client_assertion missing iss/sub"}
 	}
 
-	client, err := host.Repo().GetOAuth2ClientByClientID(ctx, clientID)
-	if err != nil {
-		return nil, &authErr{"invalid_client", "client not found"}
+	client, aerr := p.lookupTokenEndpointClient(ctx, host, clientID)
+	if aerr != nil {
+		return nil, aerr
 	}
 	if client.BannedAt != nil {
 		logBannedClientRejection(ctx, host, client.ClientID)
@@ -325,6 +349,9 @@ func (p *oauth2Plugin) resolveClientKeys(ctx context.Context, client *domain.OAu
 		}
 		return []any{k}, nil
 	}
+	if client.JWKS != nil && *client.JWKS != "" {
+		return parseJWKS([]byte(*client.JWKS))
+	}
 	if client.JWKSURI == nil || *client.JWKSURI == "" {
 		return nil, errors.New("client has no public_key_pem or jwks_uri")
 	}
@@ -368,6 +395,11 @@ func fetchJWKS(ctx context.Context, uri string, allowPrivate bool) ([]any, error
 	if err != nil {
 		return nil, err
 	}
+	return parseJWKS(body)
+}
+
+// parseJWKS reads the public keys of a JWK Set.
+func parseJWKS(body []byte) ([]any, error) {
 	set, err := jwk.Parse(body)
 	if err != nil {
 		return nil, fmt.Errorf("parse jwks: %w", err)

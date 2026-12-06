@@ -113,6 +113,16 @@ allow-list edit:
    for the client creds, and seeds the connection. The secret never enters a
    browser; the grant is single-use.
 
+The handshake is bound to the admin's browser. A start made with a session
+cookie is refused when the browser reports the navigation as cross-site
+(`Sec-Fetch-Site: cross-site`), unless the page it came from (its `Referer`) is
+on `server.cross_site_writes.origins` or `server.cross_site_writes.allow` is on.
+It sets a short-lived `HttpOnly`, `SameSite=Lax` binding cookie and signs a
+digest of that cookie into the request; the return leg is refused unless the
+same browser presents it, and clears it on success. A handshake started with an
+API key or bearer token carries no binding and can only be finished by a
+machine caller.
+
 The OP needs `DCREnabled` + an `/federate/approve` UI page (yauth-ui has none —
 tiny-idp ships `FederateApproveView`); the RP needs `Config.SelfIssuer` + an
 asymjwt signer. The grant store is in-process (single-replica IdP; a restart

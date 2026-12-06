@@ -185,6 +185,44 @@ func (m *Middleware) RefuseCrossSiteWrite(r *http.Request, au *domain.AuthUser) 
 	return RefuseCrossSiteWrite(m.cfg, r, au)
 }
 
+// RefuseCrossSiteNavigation is RefuseCrossSiteWrite for the few GET routes
+// whose GET itself starts a state change, such as the guided SSO federation
+// handshake, which 302s an admin's browser to an IdP with a request signed by
+// this deployment. A top-level navigation carries the SameSite=Lax session
+// cookie cross-site, so any page could otherwise start one in an admin's name.
+//
+// It shares the write guard's kill switch, machine-credential exemption and
+// allow-list. A navigation carries no Origin, so the calling origin is read
+// off Referer instead; a page that suppresses its Referer is refused, which is
+// the safe side. A request without Sec-Fetch-Site (an old browser, or no
+// browser) passes, as it does in rule (e) of the write guard.
+func RefuseCrossSiteNavigation(cfg Config, r *http.Request, au *domain.AuthUser) bool {
+	if cfg.AllowCrossSiteWrites || !IsAmbientCredential(au) {
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+		return false
+	}
+	referer, err := url.Parse(strings.TrimSpace(r.Header.Get("Referer")))
+	if err != nil || referer.Scheme == "" || referer.Host == "" {
+		return true
+	}
+	return !crossSiteOriginAllowed(cfg, referer.Scheme+"://"+referer.Host)
+}
+
+// RefuseCrossSiteNavigation is the method form, for plugins holding the host's
+// *Middleware.
+func (m *Middleware) RefuseCrossSiteNavigation(r *http.Request, au *domain.AuthUser) bool {
+	return RefuseCrossSiteNavigation(m.cfg, r, au)
+}
+
+// IsAmbientCredential reports whether au authenticated with a credential the
+// browser attaches on its own (the session cookie), as opposed to a bearer
+// token or API key that a cross-site page cannot make it send.
+func IsAmbientCredential(au *domain.AuthUser) bool {
+	return au != nil && !isMachineMethod(au.Method)
+}
+
 // crossSiteOriginAllowed reports whether origin is on the effective
 // cross-site-write allow-list (exact, case-insensitive, host-and-port — the
 // same comparison CORS makes).

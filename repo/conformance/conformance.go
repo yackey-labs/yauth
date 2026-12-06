@@ -200,6 +200,27 @@ var userCases = []testCase{
 			t.Fatalf("email index not updated: %+v", got)
 		}
 	}},
+	{"update_user_claimed_at_is_stored_and_left_alone_by_other_updates", func(t *testing.T, r repo.Repository) {
+		u := mustCreateUser(t, r, "u1", "alice@example.com")
+		if u.ClaimedAt != nil {
+			t.Fatalf("a new user must not read as claimed; got %v", u.ClaimedAt)
+		}
+		claimedAt := nowUTC().Truncate(time.Second)
+		if _, err := r.UpdateUser(ctx(), "u1", domain.UpdateUser{ClaimedAt: &claimedAt}); err != nil {
+			t.Fatalf("UpdateUser(ClaimedAt): %v", err)
+		}
+		role := "admin"
+		if _, err := r.UpdateUser(ctx(), "u1", domain.UpdateUser{Role: &role}); err != nil {
+			t.Fatalf("UpdateUser(Role): %v", err)
+		}
+		got, err := r.GetUserByID(ctx(), "u1")
+		if err != nil {
+			t.Fatalf("GetUserByID: %v", err)
+		}
+		if got.ClaimedAt == nil || !got.ClaimedAt.Equal(claimedAt) {
+			t.Fatalf("ClaimedAt = %v, want %v", got.ClaimedAt, claimedAt)
+		}
+	}},
 	{"update_user_not_found", func(t *testing.T, r repo.Repository) {
 		newRole := "admin"
 		_, err := r.UpdateUser(ctx(), "missing", domain.UpdateUser{Role: &newRole})
@@ -670,6 +691,63 @@ var passwordCases = []testCase{
 		got, err := r.GetPasswordByUserID(ctx(), "u1")
 		if err != nil || got == nil || got.PasswordHash != "v2" {
 			t.Fatalf("unexpected: %+v err=%v", got, err)
+		}
+	}},
+	{"delete_password_removes_it_and_is_idempotent", func(t *testing.T, r repo.Repository) {
+		mustCreateUser(t, r, "u1", "alice@example.com")
+		mustCreateUser(t, r, "u2", "bob@example.com")
+		for _, id := range []string{"u1", "u2"} {
+			if err := r.UpsertPassword(ctx(), domain.NewPassword{UserID: id, PasswordHash: "h-" + id}); err != nil {
+				t.Fatalf("UpsertPassword(%s): %v", id, err)
+			}
+		}
+		if err := r.DeletePassword(ctx(), "u1"); err != nil {
+			t.Fatalf("DeletePassword: %v", err)
+		}
+		if got, err := r.GetPasswordByUserID(ctx(), "u1"); got != nil || !errors.Is(err, yautherr.ErrNotFound) {
+			t.Fatalf("after delete expected (nil, ErrNotFound); got (%+v, %v)", got, err)
+		}
+		if got, err := r.GetPasswordByUserID(ctx(), "u2"); err != nil || got == nil || got.PasswordHash != "h-u2" {
+			t.Fatalf("another user's password must survive; got (%+v, %v)", got, err)
+		}
+		if err := r.DeletePassword(ctx(), "u1"); err != nil {
+			t.Fatalf("second DeletePassword must be a no-op; got %v", err)
+		}
+	}},
+	{"replace_password_stores_only_over_the_hash_it_was_given", func(t *testing.T, r repo.Repository) {
+		mustCreateUser(t, r, "u1", "alice@example.com")
+		mustCreateUser(t, r, "u2", "bob@example.com")
+		for _, id := range []string{"u1", "u2"} {
+			if err := r.UpsertPassword(ctx(), domain.NewPassword{UserID: id, PasswordHash: "h-" + id}); err != nil {
+				t.Fatalf("UpsertPassword(%s): %v", id, err)
+			}
+		}
+		stored, err := r.ReplacePassword(ctx(), domain.NewPassword{UserID: "u1", PasswordHash: "stale-write"}, "not-the-stored-hash")
+		if err != nil || stored {
+			t.Fatalf("replace over a different hash: stored=%v err=%v, want false, nil", stored, err)
+		}
+		if got, _ := r.GetPasswordByUserID(ctx(), "u1"); got == nil || got.PasswordHash != "h-u1" {
+			t.Fatalf("a refused replace changed the password: %+v", got)
+		}
+		stored, err = r.ReplacePassword(ctx(), domain.NewPassword{UserID: "u1", PasswordHash: "h-u1-new"}, "h-u1")
+		if err != nil || !stored {
+			t.Fatalf("replace over the stored hash: stored=%v err=%v, want true, nil", stored, err)
+		}
+		if got, _ := r.GetPasswordByUserID(ctx(), "u1"); got == nil || got.PasswordHash != "h-u1-new" {
+			t.Fatalf("replace did not store the new hash: %+v", got)
+		}
+		if got, _ := r.GetPasswordByUserID(ctx(), "u2"); got == nil || got.PasswordHash != "h-u2" {
+			t.Fatalf("another user's password must survive; got %+v", got)
+		}
+		if err := r.DeletePassword(ctx(), "u1"); err != nil {
+			t.Fatalf("DeletePassword: %v", err)
+		}
+		stored, err = r.ReplacePassword(ctx(), domain.NewPassword{UserID: "u1", PasswordHash: "after-delete"}, "h-u1-new")
+		if err != nil || stored {
+			t.Fatalf("replace after delete: stored=%v err=%v, want false, nil", stored, err)
+		}
+		if got, err := r.GetPasswordByUserID(ctx(), "u1"); got != nil || !errors.Is(err, yautherr.ErrNotFound) {
+			t.Fatalf("replace after delete put a password back: (%+v, %v)", got, err)
 		}
 	}},
 	{"get_password_not_found", func(t *testing.T, r repo.Repository) {
@@ -1864,6 +1942,33 @@ var consentCases = []testCase{
 		got, _ = r.GetConsentByUserAndClient(ctx(), "u1", "cli")
 		if got == nil || string(got.Scopes) != `["read","write"]` {
 			t.Fatalf("scopes not updated: %+v", got)
+		}
+	}},
+	{"delete_consents_by_user_removes_only_that_users_grants", func(t *testing.T, r repo.Repository) {
+		mustCreateUser(t, r, "u1", "alice@example.com")
+		mustCreateUser(t, r, "u2", "bob@example.com")
+		now := nowUTC()
+		for _, c := range []domain.NewConsent{
+			{ID: "co1", UserID: "u1", ClientID: "cli-a", Scopes: json.RawMessage(`["read"]`), CreatedAt: now},
+			{ID: "co2", UserID: "u1", ClientID: "cli-b", Scopes: json.RawMessage(`["read"]`), CreatedAt: now},
+			{ID: "co3", UserID: "u2", ClientID: "cli-a", Scopes: json.RawMessage(`["read"]`), CreatedAt: now},
+		} {
+			if err := r.CreateConsent(ctx(), c); err != nil {
+				t.Fatalf("CreateConsent(%s): %v", c.ID, err)
+			}
+		}
+		n, err := r.DeleteConsentsByUserID(ctx(), "u1")
+		if err != nil || n != 2 {
+			t.Fatalf("DeleteConsentsByUserID = (%d, %v); want (2, nil)", n, err)
+		}
+		if cs, err := r.ListConsentsByUserID(ctx(), "u1"); err != nil || len(cs) != 0 {
+			t.Fatalf("u1 consents after delete = %v (err %v); want none", cs, err)
+		}
+		if cs, err := r.ListConsentsByUserID(ctx(), "u2"); err != nil || len(cs) != 1 {
+			t.Fatalf("another user's consent must survive; got %v (err %v)", cs, err)
+		}
+		if n, err := r.DeleteConsentsByUserID(ctx(), "u1"); err != nil || n != 0 {
+			t.Fatalf("second DeleteConsentsByUserID = (%d, %v); want (0, nil)", n, err)
 		}
 	}},
 }

@@ -104,6 +104,8 @@ type parsedToken struct {
 	Audience  []string
 	Scope     []string
 	Delegated bool
+	// IssuedAt is the token's "iat", zero when it has none.
+	IssuedAt time.Time
 }
 
 // verifyAccessToken parses and validates a Bearer JWT against secret and
@@ -140,6 +142,9 @@ func verifyAccessToken(secret []byte, raw string, cfg Config) (parsedToken, erro
 		Role:     claims.Role,
 		Orgs:     claims.Orgs,
 		Audience: []string(claims.Audience),
+	}
+	if claims.IssuedAt != nil {
+		pt.IssuedAt = claims.IssuedAt.Time
 	}
 	// Decide what KIND of JWT this is, positively, before treating it as a
 	// credential. Everything reaching this point was signed with
@@ -271,6 +276,9 @@ func verifyAsymAccessToken(signer plugin.JWTSigner, raw string, cfg Config) (par
 		return parsedToken{}, errors.New("bearer: missing sub claim")
 	}
 	pt := parsedToken{UserID: sub}
+	if iat, err := jwt.MapClaims(claims).GetIssuedAt(); err == nil && iat != nil {
+		pt.IssuedAt = iat.Time
+	}
 	if v, ok := claims["jti"].(string); ok {
 		pt.JTI = v
 	}

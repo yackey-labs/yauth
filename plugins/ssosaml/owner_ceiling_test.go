@@ -86,7 +86,7 @@ func TestSamlJitUpsertCannotMintAnOwner(t *testing.T) {
 		EmailVerified: true, CreatedAt: now, UpdatedAt: now,
 	})
 
-	if err := p.upsertMembership(ctx, host, org.ID, u.ID, auth.RoleOwner); !errors.Is(err, yautherr.ErrOwnerProtected) {
+	if _, err := p.upsertMembership(ctx, host, org.ID, u.ID, auth.RoleOwner); !errors.Is(err, yautherr.ErrOwnerProtected) {
 		t.Fatalf("JIT upsert to owner: got %v want ErrOwnerProtected", err)
 	}
 	m, err := r.GetMembershipByOrgUser(ctx, org.ID, u.ID)
@@ -119,7 +119,7 @@ func TestSamlJitUpsertCannotPromoteExistingMemberToOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := p.upsertMembership(ctx, host, org.ID, u.ID, auth.RoleOwner); !errors.Is(err, yautherr.ErrOwnerProtected) {
+	if _, err := p.upsertMembership(ctx, host, org.ID, u.ID, auth.RoleOwner); !errors.Is(err, yautherr.ErrOwnerProtected) {
 		t.Fatalf("JIT promotion to owner: got %v want ErrOwnerProtected", err)
 	}
 	m, err := r.GetMembershipByOrgUser(ctx, org.ID, u.ID)
@@ -185,7 +185,7 @@ func TestSamlSoleOwnerCanStillLogIn(t *testing.T) {
 
 	// The connection's default_role_on_jit is "member" (the value the ACS
 	// handler defaults to when the admin left it empty).
-	if err := p.upsertMembership(ctx, host, org.ID, owner.ID, auth.RoleMember); err != nil {
+	if _, err := p.upsertMembership(ctx, host, org.ID, owner.ID, auth.RoleMember); err != nil {
 		t.Fatalf("sole owner's SAML login failed at membership upsert: %v "+
 			"(the ACS handler turns this into 500 INTERNAL before IssueSession)", err)
 	}
@@ -233,7 +233,7 @@ func TestSamlJitCannotDemoteAnOwner(t *testing.T) {
 	first := mkOwner("owner-one@example.com")
 	_ = mkOwner("owner-two@example.com")
 
-	if err := p.upsertMembership(ctx, host, org.ID, first.ID, auth.RoleMember); err != nil {
+	if _, err := p.upsertMembership(ctx, host, org.ID, first.ID, auth.RoleMember); err != nil {
 		t.Fatalf("JIT login of an owner errored: %v", err)
 	}
 
@@ -270,7 +270,7 @@ func TestSamlJitStillAppliesRolesBelowOwner(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.upsertMembership(ctx, host, org.ID, member.ID, auth.RoleAdmin); err != nil {
+	if _, err := p.upsertMembership(ctx, host, org.ID, member.ID, auth.RoleAdmin); err != nil {
 		t.Fatalf("JIT promotion member→admin: %v", err)
 	}
 	m, err := r.GetMembershipByOrgUser(ctx, org.ID, member.ID)
@@ -285,7 +285,7 @@ func TestSamlJitStillAppliesRolesBelowOwner(t *testing.T) {
 		ID: uuid.NewString(), Email: "newcomer2@example.com", Role: "user",
 		EmailVerified: true, CreatedAt: now, UpdatedAt: now,
 	})
-	if err := p.upsertMembership(ctx, host, org.ID, newcomer.ID, auth.RoleMember); err != nil {
+	if _, err := p.upsertMembership(ctx, host, org.ID, newcomer.ID, auth.RoleMember); err != nil {
 		t.Fatalf("JIT provisioning of a newcomer: %v", err)
 	}
 	nm, err := r.GetMembershipByOrgUser(ctx, org.ID, newcomer.ID)

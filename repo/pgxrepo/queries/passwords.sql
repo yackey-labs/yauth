@@ -6,6 +6,13 @@ ON CONFLICT (user_id) DO UPDATE SET password_hash = EXCLUDED.password_hash;
 -- name: GetPasswordByUserID :one
 SELECT * FROM yauth_passwords WHERE user_id = $1 LIMIT 1;
 
+-- name: DeletePassword :exec
+DELETE FROM yauth_passwords WHERE user_id = $1;
+
+-- name: ReplacePassword :execrows
+UPDATE yauth_passwords SET password_hash = sqlc.arg('new_hash')
+WHERE user_id = sqlc.arg('user_id') AND password_hash = sqlc.arg('current_hash');
+
 -- name: AppendPasswordHistory :exec
 INSERT INTO yauth_password_history (id, user_id, password_hash, created_at)
 VALUES ($1, $2, $3, $4);

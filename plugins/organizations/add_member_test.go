@@ -35,7 +35,8 @@ func seedUser(t *testing.T, r interface {
 	t.Helper()
 	now := time.Now().UTC()
 	u, err := r.CreateUser(context.Background(), domain.NewUser{
-		ID: uuid.NewString(), Email: email, Role: "user", CreatedAt: now, UpdatedAt: now,
+		EmailVerified: true,
+		ID:            uuid.NewString(), Email: email, Role: "user", CreatedAt: now, UpdatedAt: now,
 	})
 	if err != nil {
 		t.Fatalf("seed user: %v", err)
@@ -137,7 +138,8 @@ func TestAddMemberAuthz(t *testing.T) {
 	target := seedUser(t, r, "target@example.com")
 
 	// Same org, fresh server authenticated as a plain outsider → 403.
-	outsider := domain.User{ID: uuid.NewString(), Email: "out@example.com", Role: "user",
+	outsider := domain.User{
+		EmailVerified: true, ID: uuid.NewString(), Email: "out@example.com", Role: "user",
 		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
 	srv2 := newServerSharingRepo(t, r, outsider)
 	res = doJSON(t, http.MethodPost, srv2.URL+"/organizations/"+org.ID+"/members", map[string]string{
@@ -148,7 +150,8 @@ func TestAddMemberAuthz(t *testing.T) {
 	}
 
 	// Install-wide admin (role=admin, no membership) → allowed.
-	installAdmin := domain.User{ID: uuid.NewString(), Email: "root@example.com", Role: "admin",
+	installAdmin := domain.User{
+		EmailVerified: true, ID: uuid.NewString(), Email: "root@example.com", Role: "admin",
 		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
 	srv3 := newServerSharingRepo(t, r, installAdmin)
 	res = doJSON(t, http.MethodPost, srv3.URL+"/organizations/"+org.ID+"/members", map[string]string{

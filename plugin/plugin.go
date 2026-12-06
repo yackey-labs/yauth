@@ -18,6 +18,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/yackey-labs/yauth/domain"
 	"github.com/yackey-labs/yauth/events"
 	"github.com/yackey-labs/yauth/middleware"
 	"github.com/yackey-labs/yauth/repo"
@@ -286,18 +287,22 @@ func AllowRecipient(ctx context.Context, host PluginHost, op RateLimitOp, email 
 type MFAVerifier interface {
 	// VerifyPendingChallenge consumes the pending session identified by
 	// pendingSessionID and validates code against the user's second
-	// factor (TOTP or a backup code). It returns the authenticated user's
-	// id with ok=true only when both succeed.
+	// factor (TOTP or a backup code). It returns the authenticated account,
+	// as read before the code was checked, with ok=true only when both
+	// succeed. A caller that issues a session or tokens for it passes that
+	// account to auth.ClaimedSince (or auth.IssueSessionUnlessClaimed) once
+	// they are stored.
 	//
 	// ok=false covers every credential-level failure — unknown, expired
-	// or already-consumed pending session, wrong code — and callers MUST
+	// or already-consumed pending session, a pending session opened before
+	// the account was claimed by its mailbox owner, wrong code — and callers MUST
 	// answer with a single opaque 401 so the cases stay
 	// indistinguishable. A non-nil error means a backend failure (500),
 	// never a failed verification.
 	//
 	// The pending session is single-use and is consumed even when the
 	// code turns out to be wrong, so a challenge cannot be brute-forced.
-	VerifyPendingChallenge(ctx context.Context, pendingSessionID, code string) (userID string, ok bool, err error)
+	VerifyPendingChallenge(ctx context.Context, pendingSessionID, code string) (user *domain.User, ok bool, err error)
 }
 
 // UserFactorVerifier is the OPTIONAL extension an MFAVerifier implements to
@@ -507,4 +512,20 @@ type Plugin interface {
 // know the drain was incomplete.
 type ShutdownAware interface {
 	Shutdown(ctx context.Context) error
+}
+
+// EmailVerificationPolicy is implemented by a host, or by a plugin, that can
+// require a verified email address before a password sign-in completes.
+// It is a separate interface rather than a PluginHost method so existing
+// PluginHost implementations keep compiling.
+type EmailVerificationPolicy interface {
+	RequireEmailVerification() bool
+}
+
+// RequireEmailVerification reports whether host refuses password sign-ins
+// for accounts with an unverified address. A host that does not implement
+// EmailVerificationPolicy requires nothing.
+func RequireEmailVerification(host PluginHost) bool {
+	p, ok := host.(EmailVerificationPolicy)
+	return ok && p.RequireEmailVerification()
 }

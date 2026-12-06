@@ -114,7 +114,8 @@ func TestDelegatedToken_CannotAddMember(t *testing.T) {
 	target := seededUser()
 	target.Email = "target@example.com"
 	if _, err := sharedRepo.CreateUser(context.Background(), domain.NewUser{
-		ID: target.ID, Email: target.Email, Role: "user",
+		EmailVerified: true,
+		ID:            target.ID, Email: target.Email, Role: "user",
 		CreatedAt: target.CreatedAt, UpdatedAt: target.UpdatedAt,
 	}); err != nil {
 		t.Fatalf("seed target: %v", err)

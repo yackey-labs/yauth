@@ -89,7 +89,7 @@ func newDelegatedEnv(t *testing.T, resourceIdentifiers ...string) *delegatedEnv 
 
 	uid := uuid.NewString()
 	if _, err := repo.CreateUser(ctx, domain.NewUser{
-		ID: uid, Email: "victim@example.test", Role: "user", CreatedAt: now, UpdatedAt: now,
+		ID: uid, Email: "victim@example.test", Role: "user", EmailVerified: true, CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatalf("seed user: %v", err)
 	}

@@ -2550,6 +2550,7 @@ export const getOrganizationsAcceptInvitationUrl = () => {
 }
 
 /**
+ * The caller must have verified their email address, unless the organization has verified a domain covering it, or 403.
  * @summary Accept an invitation by token
  */
 export const organizationsAcceptInvitation = async (acceptInvitationRequest: AcceptInvitationRequest, options?: Parameters<typeof customFetch>[1]): Promise<MembershipJSON> => {
@@ -3850,6 +3851,7 @@ export const getOrganizationsCreateUrl = () => {
 }
 
 /**
+ * The caller must have verified their email address, or 403.
  * @summary Create an organization (caller becomes owner)
  */
 export const organizationsCreate = async (createOrgRequest: CreateOrgRequest, options?: Parameters<typeof customFetch>[1]): Promise<OrganizationJSON> => {
@@ -4638,7 +4640,7 @@ export const getOrganizationsAddMemberUrl = (id: string,) => {
 }
 
 /**
- * Directly enrolls an existing user as a member — no invitation round-trip. Caller must hold members:invite in the organization or be an install-wide admin. Unless the caller is an install-wide admin, the organization must hold a VERIFIED domain covering the target's email address (or the deployment must set plugins.organizations.allow_direct_member_enrollment); otherwise 403 — use POST /organizations/{id}/invitations, which the target consents to. Idempotent: enrolling an existing member returns 200 with the current membership untouched (role is NOT changed; use the role endpoint).
+ * Directly enrolls an existing user as a member — no invitation round-trip. Caller must hold members:invite in the organization or be an install-wide admin. Unless the caller is an install-wide admin, the organization must hold a VERIFIED domain covering the target's email address (or the deployment must set plugins.organizations.allow_direct_member_enrollment); otherwise 403 — use POST /organizations/{id}/invitations, which the target consents to. Outside such a domain the target must also have verified their email address, or 403. Idempotent: enrolling an existing member returns 200 with the current membership untouched (role is NOT changed; use the role endpoint).
  * @summary Add a user to an organization (idempotent)
  */
 export const organizationsAddMember = async (id: string,
@@ -5235,6 +5237,7 @@ export const getOrganizationsTransferOwnershipUrl = (id: string,) => {
 }
 
 /**
+ * The new owner must already be a member and must have verified their email address, unless the organization has verified a domain covering it, or 403.
  * @summary Transfer organization ownership
  */
 export const organizationsTransferOwnership = async (id: string,

@@ -668,7 +668,7 @@ func (p *emailPasswordPlugin) registerLogin(host plugin.PluginHost, api huma.API
 			return nil, huma.Error403Forbidden("account is not active yet")
 		}
 
-		if p.cfg.RequireEmailVerification && !user.EmailVerified {
+		if (p.cfg.RequireEmailVerification || plugin.RequireEmailVerification(host)) && !user.EmailVerified {
 			p.emitLoginFailed(ctx, host, &user.ID, &user.Email, ip, "email-unverified")
 			return nil, huma.Error403Forbidden("verify your email before logging in")
 		}
@@ -686,6 +686,13 @@ func (p *emailPasswordPlugin) registerLogin(host plugin.PluginHost, api huma.API
 		case events.DecisionKindBlock:
 			return nil, huma.NewError(decBlockStatus(dec), decBlockMessage(dec))
 		case events.DecisionKindRequireMfa:
+			claimed, cerr := auth.ClaimedSince(ctx, repo, user)
+			if cerr != nil {
+				return nil, huma.Error500InternalServerError("unable to issue session")
+			}
+			if claimed {
+				return nil, huma.Error401Unauthorized("invalid email or password")
+			}
 			return &loginOutput{Body: loginResponse{
 				RequireMfa:       true,
 				PendingSessionID: dec.PendingSessionID,
@@ -699,10 +706,13 @@ func (p *emailPasswordPlugin) registerLogin(host plugin.PluginHost, api huma.API
 
 		var raw string
 		err = telemetry.WithSpan(ctx, "yauth.session.create", trace.SpanKindInternal, func(ctx context.Context) error {
-			r2, _, serr := auth.IssueSession(ctx, repo, user.ID, ip, requestUA(r), ttl)
+			r2, _, serr := auth.IssueSessionUnlessClaimed(ctx, repo, user, ip, requestUA(r), ttl)
 			raw = r2
 			return serr
 		})
+		if errors.Is(err, auth.ErrClaimedDuringSignIn) {
+			return nil, huma.Error401Unauthorized("invalid email or password")
+		}
 		if err != nil {
 			return nil, huma.Error500InternalServerError("unable to issue session")
 		}
@@ -1037,15 +1047,21 @@ func (p *emailPasswordPlugin) registerChangePassword(host plugin.PluginHost, api
 			return nil, huma.Error500InternalServerError("unable to hash password")
 		}
 
-		// Append the previous hash to history before overwriting.
-		p.recordHistory(ctx, repoRef, au.User.ID, pw.PasswordHash)
-
-		if err := repoRef.UpsertPassword(ctx, domain.NewPassword{
+		// Store the new password only over the one just checked. A takeover
+		// claim removes the password, and the mailbox owner may set their own
+		// after it; either way this write must not land. A claim that starts
+		// after the write removes the new password itself.
+		replaced, err := repoRef.ReplacePassword(ctx, domain.NewPassword{
 			UserID:       au.User.ID,
 			PasswordHash: newHash,
-		}); err != nil {
+		}, pw.PasswordHash)
+		if err != nil {
 			return nil, huma.Error500InternalServerError("unable to store password")
 		}
+		if !replaced {
+			return nil, huma.Error401Unauthorized("current password is incorrect")
+		}
+		p.recordHistory(ctx, repoRef, au.User.ID, pw.PasswordHash)
 
 		// Clear the forced-password-change flag, if set: the user has now
 		// rotated the out-of-band credential. The password is already
@@ -1078,7 +1094,10 @@ func (p *emailPasswordPlugin) registerChangePassword(host plugin.PluginHost, api
 		// token each authenticates on its own, in an inbox the attacker may be
 		// the reason the user is here. See invalidateRecoveryTokens.
 		p.invalidateRecoveryTokens(ctx, repoRef, au.User.ID, au.User.Email)
-		raw, _, err := auth.IssueSession(ctx, repoRef, au.User.ID, middleware.RequestIP(r), requestUA(r), host.SessionTTL())
+		raw, _, err := auth.IssueSessionUnlessClaimed(ctx, repoRef, &au.User, middleware.RequestIP(r), requestUA(r), host.SessionTTL())
+		if errors.Is(err, auth.ErrClaimedDuringSignIn) {
+			return nil, huma.Error401Unauthorized("current password is incorrect")
+		}
 		if err != nil {
 			return nil, huma.Error500InternalServerError("unable to re-issue session")
 		}
@@ -1235,11 +1254,13 @@ func (p *emailPasswordPlugin) registerVerifyEmail(host plugin.PluginHost, api hu
 		telemetry.SetUserID(ctx, ev.UserID)
 
 		now := time.Now().UTC()
-		verified := true
-		if _, err := repoRef.UpdateUser(ctx, ev.UserID, domain.UpdateUser{
-			EmailVerified: &verified,
-			UpdatedAt:     &now,
-		}); err != nil {
+		u, err := repoRef.GetUserByID(ctx, ev.UserID)
+		if err != nil || u == nil {
+			return nil, huma.Error500InternalServerError("unable to mark email verified")
+		}
+		// Passkeys, links and API keys attached before this click may belong to
+		// whoever registered the address rather than its owner.
+		if _, err := auth.ClaimUnverifiedAccount(ctx, repoRef, u, auth.InboxProofConfirmation); err != nil {
 			return nil, huma.Error500InternalServerError("unable to mark email verified")
 		}
 
@@ -1253,32 +1274,29 @@ func (p *emailPasswordPlugin) registerVerifyEmail(host plugin.PluginHost, api hu
 		// JIT-membership auto-join (yauth #90). The verify-email
 		// hook is the second chance for any verified
 		// OrganizationDomain row whose RequireEmailVerified gate
-		// caused signup-time auto-join to skip the user. Look the
-		// user up to recover the email; on any error we silently
-		// skip the hook — the verification succeeded and the user
+		// caused signup-time auto-join to skip the user. A failure is
+		// logged and skipped — the verification succeeded and the user
 		// shouldn't be penalized by a transient repo failure.
-		if u, lookupErr := repoRef.GetUserByID(ctx, ev.UserID); lookupErr == nil && u != nil {
-			if results, err := auth.AutoJoinFromEmail(ctx, repoRef, u.ID, u.Email, true, now); err != nil {
-				p.logger.ErrorContext(ctx, "email-password: auto-join after email-verify failed", "user_id", u.ID, "err", err)
-			} else {
-				for _, res := range results {
-					if res.AlreadyMember {
-						continue
-					}
-					uidCopy := u.ID
-					orgID := res.OrganizationID
-					role := res.Role
-					_, _ = host.Emit(ctx, events.AuthEvent{
-						Type:   "membership.auto_joined",
-						UserID: &uidCopy,
-						Email:  &u.Email,
-						Metadata: map[string]any{
-							"organization_id": orgID,
-							"role":            role,
-							"membership_id":   res.MembershipID,
-						},
-					})
+		if results, err := auth.AutoJoinFromEmail(ctx, repoRef, u.ID, u.Email, true, now); err != nil {
+			p.logger.ErrorContext(ctx, "email-password: auto-join after email-verify failed", "user_id", u.ID, "err", err)
+		} else {
+			for _, res := range results {
+				if res.AlreadyMember {
+					continue
 				}
+				uidCopy := u.ID
+				orgID := res.OrganizationID
+				role := res.Role
+				_, _ = host.Emit(ctx, events.AuthEvent{
+					Type:   "membership.auto_joined",
+					UserID: &uidCopy,
+					Email:  &u.Email,
+					Metadata: map[string]any{
+						"organization_id": orgID,
+						"role":            role,
+						"membership_id":   res.MembershipID,
+					},
+				})
 			}
 		}
 
@@ -1597,6 +1615,13 @@ func (p *emailPasswordPlugin) registerResetPassword(host plugin.PluginHost, api 
 		}
 		if u.SuspendedAt != nil {
 			return nil, huma.Error403Forbidden("account is deactivated")
+		}
+		// The reset link proved the mailbox. On an account whose address was
+		// never proved, everything attached before now may be the registrant's
+		// rather than the owner's, their password and its history included, so
+		// the claim runs before the new password is compared with either.
+		if _, err := auth.ClaimUnverifiedAccount(ctx, repoRef, u, auth.InboxProofTakeover); err != nil {
+			return nil, huma.Error500InternalServerError("unable to reset password")
 		}
 
 		// Load current hash (if any) so we can compare and append to

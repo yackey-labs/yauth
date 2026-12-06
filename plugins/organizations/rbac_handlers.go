@@ -356,9 +356,10 @@ func (p *orgsPlugin) registerRemoveMember(host plugin.PluginHost, api huma.API, 
 		// way out too. Nothing else was doing it: yauth_group_members has no
 		// FK to cascade from, and the reads that decide access
 		// (UserInAssignedGroup for a client's enforce_group_assignment gate,
-		// ListGroupNamesForUser for the groups claim) never join memberships.
-		// Without this, the person we just offboarded still passed the app
-		// gate and still carried the org's groups in their id_token.
+		// ListGroupNamesForUser for the groups claim) treat a missing
+		// membership row as no restriction. Without this, the person we just
+		// offboarded still passed the app gate and still carried the org's
+		// groups in their id_token.
 		//
 		// Deliberately narrow: this strips group rows in THIS org only, and
 		// touches no sessions and no refresh tokens. Those are account-global

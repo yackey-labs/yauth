@@ -11,10 +11,10 @@
 //     yauth_group_members.
 //   - There is no FK behind those rows to cascade for us: the schema in
 //     migrate/postgres/001_initial.sql stores bare TEXT columns.
-//   - The reads that decide access do not join memberships at all.
-//     repo/pgxrepo/queries/groups.sql UserInAssignedGroup joins
-//     yauth_client_group_assignments to yauth_group_members and stops;
-//     ListGroupNamesForUser is a bare `WHERE gm.user_id = $1`.
+//   - The reads that decide access did not join memberships at all.
+//     repo/pgxrepo/queries/groups.sql UserInAssignedGroup joined
+//     yauth_client_group_assignments to yauth_group_members and stopped;
+//     ListGroupNamesForUser was a bare `WHERE gm.user_id = $1`.
 //
 // So the four production readers — plugins/oauth2server/authorize.go and
 // device.go (the enforce_group_assignment gate) and plugins/oidc/handlers.go
@@ -24,13 +24,12 @@
 // again) kept their app access and their groups claim.
 //
 // This helper closes it on the write side, where the membership row is
-// deleted, rather than by adding a membership join to the group queries. The
-// read-side fix would be strictly stronger, but it would deny group access in
-// every deployment that uses groups without matching membership rows, and it
-// would drag sqlc regeneration, memrepo, repo/conformance and four
-// *_group_stub_test.go files along with it. Removing the rows at the moment
-// their justification disappears satisfies the invariant the plugins already
-// claim to hold.
+// deleted (or, for SCIM active:false, suspended). The group queries now also
+// skip a group whose org holds a non-active membership for the user, but they
+// cannot see a membership that was deleted outright — a missing row still
+// grants, so deployments that use groups without memberships keep working —
+// so removing the rows at the moment their justification disappears is still
+// what holds the invariant on removal.
 //
 // SCOPE, deliberately: this revokes GROUP rows inside ONE org and nothing
 // else. It does not delete sessions and it does not revoke refresh tokens —
@@ -62,7 +61,8 @@ type OrgGroupOffboardRepo interface {
 }
 
 // RevokeOrgGroupMemberships removes userID from every group belonging to
-// orgID. Callers run it immediately after the membership row is deleted.
+// orgID. Callers run it when the membership row is deleted, or (SCIM
+// active:false) suspended.
 //
 // Enumeration goes through ListGroupsForUser(ctx, orgID, userID), which is
 // org-filtered at the source (pgxrepo/queries/groups.sql filters on
@@ -73,9 +73,11 @@ type OrgGroupOffboardRepo interface {
 //
 // The loop is best-effort in the sense that one failing group does not abort
 // the rest: every group is attempted and the errors are joined and returned
-// together, so a caller that logs the result sees all of them. The membership
-// delete is the load-bearing part of offboarding and callers should not fail
-// the request on this error.
+// together, so a caller that logs the result sees all of them. After a
+// membership delete, the delete is the load-bearing part of offboarding and
+// callers should not fail the request on this error. After a suspension, a
+// caller should fail it so the IdP retries: the read-side filter hides the
+// rows only while the membership stays suspended.
 func RevokeOrgGroupMemberships(ctx context.Context, r OrgGroupOffboardRepo, orgID, userID string) error {
 	if r == nil || orgID == "" || userID == "" {
 		return nil

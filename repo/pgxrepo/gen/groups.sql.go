@@ -257,9 +257,14 @@ const listGroupNamesForUser = `-- name: ListGroupNamesForUser :many
 SELECT DISTINCT g.name FROM yauth_groups g
 JOIN yauth_group_members gm ON gm.group_id = g.id
 WHERE gm.user_id = $1
+  AND NOT EXISTS (
+    SELECT 1 FROM yauth_memberships m
+    WHERE m.organization_id = g.organization_id AND m.user_id = gm.user_id AND m.status <> 'active'
+  )
 ORDER BY g.name
 `
 
+// A group grants nothing while the user's membership in its org is not active.
 func (q *Queries) ListGroupNamesForUser(ctx context.Context, userID string) ([]string, error) {
 	rows, err := q.db.Query(ctx, listGroupNamesForUser, userID)
 	if err != nil {
@@ -429,6 +434,11 @@ SELECT EXISTS(
   SELECT 1 FROM yauth_client_group_assignments a
   JOIN yauth_group_members gm ON gm.group_id = a.group_id
   WHERE a.client_id = $1 AND gm.user_id = $2
+    AND NOT EXISTS (
+      SELECT 1 FROM yauth_groups g
+      JOIN yauth_memberships m ON m.organization_id = g.organization_id
+      WHERE g.id = gm.group_id AND m.user_id = gm.user_id AND m.status <> 'active'
+    )
 )
 `
 
@@ -437,6 +447,7 @@ type UserInAssignedGroupParams struct {
 	UserID   string
 }
 
+// A group grants nothing while the user's membership in its org is not active.
 func (q *Queries) UserInAssignedGroup(ctx context.Context, arg UserInAssignedGroupParams) (bool, error) {
 	row := q.db.QueryRow(ctx, userInAssignedGroup, arg.ClientID, arg.UserID)
 	var exists bool

@@ -399,11 +399,10 @@ func (p *orgsPlugin) registerAddGroupMember(host plugin.PluginHost, api huma.API
 		// ...and the membership must be ACTIVE. The check used to be `m ==
 		// nil` alone, so a SUSPENDED membership (plugins/scim sets exactly
 		// that on `active:false`) or a merely INVITED one could be dropped
-		// into a group — and that group grants OAuth2 app access through
-		// UserInAssignedGroup, which never looks at membership status. That
-		// handed a suspended user real access everywhere else in the library
-		// refuses them: middleware.EffectiveOrgMembership rejects every
-		// non-active status.
+		// into a group. The group reads now skip a group while the
+		// membership is not active, but the row would start granting OAuth2
+		// app access through UserInAssignedGroup the moment the membership
+		// became active, without anyone having added them on purpose.
 		//
 		// Both cases answer the same 409 with the same message on purpose:
 		// distinguishing "not a member" from "suspended member" would turn

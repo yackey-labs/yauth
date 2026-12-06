@@ -101,6 +101,7 @@ var groups = []group{
 	{name: "webhook_retries", cases: webhookRetryCases},
 	{name: "memberships", cases: membershipCases},
 	{name: "org_cascade", cases: orgCascadeCases},
+	{name: "group_membership_status", cases: groupMembershipStatusCases},
 	{name: "email_identity", cases: emailIdentityCases},
 }
 

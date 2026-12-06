@@ -287,11 +287,6 @@ func TestScimCreateGroup_SkipsNonActiveMembership(t *testing.T) {
 	} else if member {
 		t.Errorf("a suspended member was written into yauth_group_members")
 	}
-	if allowed, err := app.repo.UserInAssignedGroup(ctx, clientID, suspendedID); err != nil {
-		t.Fatalf("UserInAssignedGroup: %v", err)
-	} else if allowed {
-		t.Errorf("a suspended member now passes the client's group-assignment gate")
-	}
 
 	// POSITIVE CONTROL: the active member in the same request is still added
 	// and still gets the app access the feature exists to grant.
@@ -351,11 +346,6 @@ func TestScimCreateGroup_SkipsNonActiveMembership(t *testing.T) {
 		} else if member {
 			t.Errorf("PATCH /Groups wrote a suspended member into yauth_group_members")
 		}
-		if allowed, err := app.repo.UserInAssignedGroup(ctx, clientID, suspendedID); err != nil {
-			t.Fatalf("UserInAssignedGroup: %v", err)
-		} else if allowed {
-			t.Errorf("a suspended member added via PATCH now passes the client's group-assignment gate")
-		}
 		// POSITIVE CONTROL: an active member added by the same verb IS added.
 		newActiveID := seedScimUser(t, app, "active2@x.com")
 		resp = app.do(t, "PATCH", scimGroupPath(orgID, groupID), app.orgA.apiKey, map[string]any{
@@ -371,4 +361,18 @@ func TestScimCreateGroup_SkipsNonActiveMembership(t *testing.T) {
 			t.Fatalf("regression: PATCH /Groups no longer adds an active member (err=%v)", err)
 		}
 	})
+
+	// The group reads already ignore a suspended membership, so the gate only
+	// shows a wrongly written row once the membership is active again.
+	active := domain.MembershipActive
+	if _, err := app.repo.UpdateMembership(ctx, m.ID, domain.UpdateMembership{
+		Status: &active, UpdatedAt: &now,
+	}); err != nil {
+		t.Fatalf("reactivate membership: %v", err)
+	}
+	if allowed, err := app.repo.UserInAssignedGroup(ctx, clientID, suspendedID); err != nil {
+		t.Fatalf("UserInAssignedGroup: %v", err)
+	} else if allowed {
+		t.Errorf("a group row written while the member was suspended grants app access once they are reactivated")
+	}
 }

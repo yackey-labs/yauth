@@ -72,7 +72,15 @@ const resolveUserRolesForClient = `-- name: ResolveUserRolesForClient :many
 SELECT DISTINCT cra.role FROM yauth_client_role_assignments cra
 WHERE cra.client_id = $1 AND (
   cra.user_id = $2
-  OR cra.group_id IN (SELECT gm.group_id FROM yauth_group_members gm WHERE gm.user_id = $2)
+  OR cra.group_id IN (
+    SELECT gm.group_id FROM yauth_group_members gm
+    WHERE gm.user_id = $2
+      AND NOT EXISTS (
+        SELECT 1 FROM yauth_groups g
+        JOIN yauth_memberships m ON m.organization_id = g.organization_id
+        WHERE g.id = gm.group_id AND m.user_id = gm.user_id AND m.status <> 'active'
+      )
+  )
 )
 ORDER BY cra.role
 `
@@ -82,6 +90,7 @@ type ResolveUserRolesForClientParams struct {
 	UserID   *string
 }
 
+// A group grants nothing while the user's membership in its org is not active.
 func (q *Queries) ResolveUserRolesForClient(ctx context.Context, arg ResolveUserRolesForClientParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, resolveUserRolesForClient, arg.ClientID, arg.UserID)
 	if err != nil {

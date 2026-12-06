@@ -133,7 +133,8 @@ func findExternalIDForUser(ctx context.Context, host plugin.PluginHost, orgID, u
 //
 //   - the account is already a member of orgID (any status — a suspended or
 //     invited row is still this org's own user, and re-POSTing them is how an
-//     IdP re-provisions someone it previously de-provisioned); or
+//     IdP re-provisions someone it previously de-provisioned), through a
+//     membership the account's claim did not void (orgMembership); or
 //   - the address sits under a domain orgID has VERIFIED (proving control of
 //     the namespace the address lives in — the same proof
 //     plugins/organizations uses to let a domain auto-join new signups).
@@ -143,8 +144,8 @@ func findExternalIDForUser(ctx context.Context, host plugin.PluginHost, orgID, u
 // cannot see. Returning 201 would be the takeover.
 //
 // nil means "adoption allowed".
-func requireAdoptable(ctx context.Context, host plugin.PluginHost, orgID, email, userID string) *ScimResponseError {
-	m, err := host.Repo().GetMembershipByOrgUser(ctx, orgID, userID)
+func requireAdoptable(ctx context.Context, host plugin.PluginHost, orgID, email string, existing *domain.User) *ScimResponseError {
+	m, err := orgMembership(ctx, host, orgID, existing)
 	if err != nil {
 		return repoToScim(err)
 	}
@@ -480,7 +481,7 @@ func (p *scimPlugin) handleCreateUser(host plugin.PluginHost) http.HandlerFunc {
 			// address sits under a domain this org has VERIFIED. Anything else
 			// is 409; SCIM's own semantics are unaffected because provisioning
 			// a genuinely new address takes the create branch below.
-			if scimErr := requireAdoptable(ctx, host, orgID, email, existingByEmail.ID); scimErr != nil {
+			if scimErr := requireAdoptable(ctx, host, orgID, email, existingByEmail); scimErr != nil {
 				writeScimError(w, scimErr)
 				return
 			}
@@ -732,6 +733,12 @@ func (p *scimPlugin) handleListUsers(host plugin.PluginHost) http.HandlerFunc {
 			if err != nil || u == nil {
 				continue
 			}
+			if voided, err := auth.MembershipVoidedByClaim(ctx, repo, u, m); err != nil {
+				writeScimError(w, repoToScim(err))
+				return
+			} else if voided {
+				continue
+			}
 			ext, scimErr := findExternalIDForUser(ctx, host, orgID, m.UserID)
 			if scimErr != nil {
 				writeScimError(w, scimErr)
@@ -831,13 +838,6 @@ func (p *scimPlugin) handleGetUser(host plugin.PluginHost) http.HandlerFunc {
 // requireUserInOrg looks up the user + membership status for (orgID,
 // userID) and returns NotFound if the user is not a member of this org.
 func requireUserInOrg(ctx context.Context, host plugin.PluginHost, orgID, userID string) (*domain.User, domain.MembershipStatus, *ScimResponseError) {
-	m, err := host.Repo().GetMembershipByOrgUser(ctx, orgID, userID)
-	if err != nil {
-		return nil, "", repoToScim(err)
-	}
-	if m == nil {
-		return nil, "", NotFound("user not in this org")
-	}
 	u, err := host.Repo().GetUserByID(ctx, userID)
 	if err != nil {
 		if errors.Is(err, yautherr.ErrNotFound) {
@@ -848,7 +848,35 @@ func requireUserInOrg(ctx context.Context, host plugin.PluginHost, orgID, userID
 	if u == nil {
 		return nil, "", NotFound("user not found")
 	}
+	m, err := orgMembership(ctx, host, orgID, u)
+	if err != nil {
+		return nil, "", repoToScim(err)
+	}
+	if m == nil {
+		return nil, "", NotFound("user not in this org")
+	}
 	return u, m.Status, nil
+}
+
+// orgMembership returns u's membership in orgID, or nil when there is none or
+// when it was formed before u's address was claimed by its mailbox owner in
+// an org that has not verified that address's domain
+// (auth.MembershipVoidedByClaim). Whoever registered the address could have
+// founded that org and minted its SCIM key, so through such a membership the
+// key may neither read nor change the account.
+func orgMembership(ctx context.Context, host plugin.PluginHost, orgID string, u *domain.User) (*domain.Membership, error) {
+	m, err := host.Repo().GetMembershipByOrgUser(ctx, orgID, u.ID)
+	if err != nil || m == nil {
+		return nil, err
+	}
+	voided, err := auth.MembershipVoidedByClaim(ctx, host.Repo(), u, m)
+	if err != nil {
+		return nil, err
+	}
+	if voided {
+		return nil, nil
+	}
+	return m, nil
 }
 
 // ============================================================================
@@ -1265,6 +1293,10 @@ func (p *scimPlugin) handleDeleteUser(host plugin.PluginHost) http.HandlerFunc {
 		}
 		repo := host.Repo()
 		ctx := r.Context()
+		if _, _, scimErr := requireUserInOrg(ctx, host, orgID, userID); scimErr != nil {
+			writeScimError(w, scimErr)
+			return
+		}
 		m, err := repo.GetMembershipByOrgUser(ctx, orgID, userID)
 		if err != nil {
 			writeScimError(w, repoToScim(err))

@@ -104,6 +104,28 @@ describe("LoginForm", () => {
 		});
 	});
 
+	it("announces a sign-in error to screen readers", async () => {
+		const ctx = createMockContext({
+			client: {
+				emailPassword: {
+					login: vi.fn().mockRejectedValue(new Error("Invalid credentials")),
+				},
+			} as never,
+		});
+		const wrapper = mount(LoginForm, {
+			global: { provide: { [YAuthKey as symbol]: ctx } },
+		});
+		expect(wrapper.find("[role='alert']").exists()).toBe(false);
+
+		await wrapper.find("input[type='email']").setValue("test@test.com");
+		await wrapper.find("input[type='password']").setValue("wrong");
+		await wrapper.find("form").trigger("submit");
+
+		await vi.waitFor(() => {
+			expect(wrapper.find("[role='alert']").text()).toBe("Invalid credentials");
+		});
+	});
+
 	it("calls onMfaRequired when MFA is needed", async () => {
 		// `require_mfa` is the field the server actually sends (loginResponse in
 		// plugins/emailpassword/handlers.go). This mock used to say

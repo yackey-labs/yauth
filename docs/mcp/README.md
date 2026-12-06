@@ -229,8 +229,20 @@ const routes = [
 ];
 ```
 
+The Vue `OAuthConsentPage` sends a signed-out user to `loginPath` (default
+`/login`) with the authorize URL under `redirectParam` (default `redirect_to`;
+set `redirect` if your login page reads `?redirect=`). A `loginPath` that
+already has a query string keeps it. It does the same when the session expires
+before the user answers. While the payload loads it shows a `role="status"`
+placeholder and on failure a `role="alert"` error; replace either with the
+`loading` and `error` slots (the `error` slot receives `{ error }`). The screen
+shows the app's name, its logo when `client.logo_uri` is an http(s) URL, and the
+signed-in user.
+
 `ConsentScreen` is the presentational half if you want to drive the GET
-yourself — pass `requestId`, `csrfToken`, `scopes`, and `scopeDescriptions`.
+yourself — pass `requestId`, `csrfToken`, `scopes`, and `scopeDescriptions`,
+plus `clientLogoUri`, `userName` and `userEmail` to show the logo and who is
+signed in. It emits `sessionExpired` when the decision is refused with 401.
 
 > Keep `scopeDescriptions` in sync with the Go `mcpauth.Config.Scopes` catalog —
 > same keys, same wording.

@@ -34,11 +34,25 @@ const props = defineProps<{
 	csrfToken: string;
 	/** Auth API base URL (default "/api/auth"). */
 	authBaseUrl?: string;
+	/**
+	 * The app's logo (the payload's `client.logo_uri`). Shown only when it is
+	 * an http(s) URL.
+	 */
+	clientLogoUri?: string;
+	/** Display name of the signed-in user (the payload's `user.display_name`). */
+	userName?: string;
+	/** Email of the signed-in user (the payload's `user.email`). */
+	userEmail?: string;
 }>();
 
 const emit = defineEmits<{
 	result: [approved: boolean];
 	error: [error: Error];
+	/**
+	 * The decision was refused with 401: the session ended while the prompt
+	 * was open. Sign the user in again and reload the authorization request.
+	 */
+	sessionExpired: [];
 }>();
 
 const loading = ref(false);
@@ -47,6 +61,16 @@ const error = ref<string | null>(null);
 const displayName = computed(
 	() => props.clientName ?? props.clientId ?? "An application",
 );
+
+const logoSrc = computed(() => {
+	if (!props.clientLogoUri) return undefined;
+	try {
+		const { protocol } = new URL(props.clientLogoUri);
+		return protocol === "https:" || protocol === "http:" ? props.clientLogoUri : undefined;
+	} catch {
+		return undefined;
+	}
+});
 
 const handleDecision = async (approved: boolean) => {
 	error.value = null;
@@ -64,6 +88,11 @@ const handleDecision = async (approved: boolean) => {
 			}),
 		});
 
+		if (response.status === 401) {
+			error.value = "Your session has expired. Sign in again to continue.";
+			emit("sessionExpired");
+			return;
+		}
 		const body = await response.json().catch(() => null);
 		if (!response.ok) {
 			throw new Error(
@@ -76,7 +105,7 @@ const handleDecision = async (approved: boolean) => {
 			if (!isSafeRedirect(body.redirect_url)) {
 				throw new Error("Blocked unsafe redirect target");
 			}
-			window.location.href = body.redirect_url;
+			window.location.assign(body.redirect_url);
 			return;
 		}
 		emit("result", approved);
@@ -93,6 +122,14 @@ const handleDecision = async (approved: boolean) => {
 <template>
 	<div class="mx-auto max-w-md space-y-6 p-6">
 		<div class="space-y-2 text-center">
+			<img
+				v-if="logoSrc"
+				:src="logoSrc"
+				:alt="`${displayName} logo`"
+				class="mx-auto h-12 w-12 rounded-md object-contain"
+				data-testid="consent-client-logo"
+				referrerpolicy="no-referrer"
+			/>
 			<h2 class="text-2xl font-semibold tracking-tight">
 				Authorize {{ displayName }}
 			</h2>
@@ -112,6 +149,16 @@ const handleDecision = async (approved: boolean) => {
 			</p>
 		</div>
 
+		<p
+			v-if="userName || userEmail"
+			class="text-center text-sm text-muted-foreground"
+			data-testid="consent-signed-in-user"
+		>
+			Signed in as
+			<strong>{{ userName ?? userEmail }}</strong>
+			<span v-if="userName && userEmail"> ({{ userEmail }})</span>
+		</p>
+
 		<div
 			v-if="loopbackRedirect"
 			class="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm"
@@ -125,6 +172,7 @@ const handleDecision = async (approved: boolean) => {
 		<div
 			v-if="error"
 			class="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive"
+			role="alert"
 		>
 			{{ error }}
 		</div>

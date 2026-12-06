@@ -1,5 +1,5 @@
-import { mount } from "@vue/test-utils";
-import { describe, expect, it } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import ConsentScreen from "./ConsentScreen.vue";
 
 const base = { requestId: "r", csrfToken: "c", clientId: "client-1" };
@@ -33,5 +33,72 @@ describe("ConsentScreen", () => {
 		});
 		expect(wrapper.find("img").exists()).toBe(false);
 		expect(wrapper.text()).toContain("<img src=x onerror=alert(1)>");
+	});
+});
+
+describe("ConsentScreen app and account", () => {
+	it("shows the app's logo when it is an http(s) URL", () => {
+		const wrapper = mount(ConsentScreen, {
+			props: { ...base, clientName: "Payroll", clientLogoUri: "https://app.example/logo.png" },
+		});
+		const logo = wrapper.find("img[data-testid='consent-client-logo']");
+		expect(logo.attributes("src")).toBe("https://app.example/logo.png");
+		expect(logo.attributes("alt")).toBe("Payroll logo");
+	});
+
+	it("shows no logo for any other kind of URL", () => {
+		for (const uri of ["javascript:alert(1)", "data:image/svg+xml,<svg/>", "not a url"]) {
+			const wrapper = mount(ConsentScreen, { props: { ...base, clientLogoUri: uri } });
+			expect(wrapper.find("img").exists()).toBe(false);
+		}
+	});
+
+	it("says who is signed in", () => {
+		const wrapper = mount(ConsentScreen, {
+			props: { ...base, userName: "Alice", userEmail: "alice@example.com" },
+		});
+		const user = wrapper.find("[data-testid='consent-signed-in-user']");
+		expect(user.text()).toContain("Alice");
+		expect(user.text()).toContain("alice@example.com");
+	});
+
+	it("falls back to the email when the user has no name", () => {
+		const wrapper = mount(ConsentScreen, { props: { ...base, userEmail: "alice@example.com" } });
+		expect(wrapper.find("[data-testid='consent-signed-in-user']").text()).toContain(
+			"alice@example.com",
+		);
+	});
+});
+
+describe("ConsentScreen decisions", () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	it("announces a failed decision", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockResolvedValue(
+				new Response(JSON.stringify({ error_description: "request_id not found or expired" }), {
+					status: 400,
+				}),
+			),
+		);
+		const wrapper = mount(ConsentScreen, { props: base });
+		await wrapper.findAll("button").find((b) => b.text() === "Authorize")!.trigger("click");
+		await flushPromises();
+
+		const error = wrapper.find("[role='alert']");
+		expect(error.text()).toContain("request_id not found or expired");
+	});
+
+	it("reports an expired session and tells the user to sign in again", async () => {
+		vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 401 })));
+		const wrapper = mount(ConsentScreen, { props: base });
+		await wrapper.findAll("button").find((b) => b.text() === "Authorize")!.trigger("click");
+		await flushPromises();
+
+		expect(wrapper.emitted("sessionExpired")).toHaveLength(1);
+		expect(wrapper.find("[role='alert']").text()).toContain("Sign in again");
 	});
 });

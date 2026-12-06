@@ -4,7 +4,7 @@ import {
 	startRegistration,
 } from "@simplewebauthn/browser";
 import type { AuthUser } from "@yackey-labs/yauth-shared";
-import { ref } from "vue";
+import { computed, ref, useId } from "vue";
 import { useYAuth } from "../provider";
 
 const props = defineProps<{
@@ -18,12 +18,27 @@ const props = defineProps<{
 	// IS the second factor and the login completes in one leg. Mirrors
 	// LoginForm's prop of the same name; hand the id to <MfaChallenge>.
 	onMfaRequired?: (pendingSessionId: string) => void;
+	/** Name stored with a newly registered passkey. Default "Passkey". */
+	passkeyName?: string;
+	/**
+	 * In register mode, show a "Passkey name" field so the user can name the
+	 * passkey. A blank field falls back to `passkeyName`.
+	 */
+	askForName?: boolean;
 }>();
 
 const { client } = useYAuth();
 const pk = client.passkey;
 const error = ref<string | null>(null);
 const loading = ref(false);
+const typedName = ref("");
+const nameInputId = useId();
+const showNameField = computed(() => props.mode === "register" && props.askForName === true);
+
+const nameForNewPasskey = () => {
+	const typed = showNameField.value ? typedName.value.trim() : "";
+	return typed || props.passkeyName?.trim() || "Passkey";
+};
 
 const handleLogin = async () => {
 	const beginResult = await pk!.loginBegin({
@@ -71,7 +86,7 @@ const handleRegister = async () => {
 	await pk!.registerFinish({
 		challenge_id: ccr.challenge_id,
 		credential: credential as unknown as Record<string, unknown>,
-		name: "Passkey",
+		name: nameForNewPasskey(),
 	});
 	props.onSuccess?.(undefined as unknown as AuthUser);
 };
@@ -119,8 +134,23 @@ const buttonLabel = () => {
 		<div
 			v-if="error"
 			class="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive"
+			role="alert"
 		>
 			{{ error }}
+		</div>
+
+		<div v-if="showNameField" class="space-y-1">
+			<label :for="nameInputId" class="text-sm font-medium">Passkey name</label>
+			<input
+				:id="nameInputId"
+				v-model="typedName"
+				type="text"
+				autocomplete="off"
+				maxlength="200"
+				:placeholder="passkeyName ?? 'Passkey'"
+				:disabled="loading"
+				class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+			/>
 		</div>
 
 		<button

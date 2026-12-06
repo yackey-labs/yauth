@@ -334,6 +334,14 @@ func (p *oauth2Plugin) grantDeviceCode(host plugin.PluginHost, w http.ResponseWr
 		writeOAuthError(w, "invalid_grant", "user is not permitted to authenticate")
 		return
 	}
+	// The row records when the device asked, not when it was approved, so a
+	// flow started before the account was claimed by its mailbox owner is
+	// refused whoever approved it: the approval may have come from the
+	// registrant's session. The owner starts the flow again.
+	if user.PredatesClaim(dc.CreatedAt) {
+		writeOAuthError(w, "invalid_grant", "device authorization is no longer valid")
+		return
+	}
 	if err2 := host.Repo().UpdateDeviceCodeStatus(r.Context(), dc.ID, "consumed", dc.UserID); err2 != nil {
 		// The status update is a compare-and-swap: ErrNotFound means a
 		// concurrent poll already redeemed (or the code vanished). That is

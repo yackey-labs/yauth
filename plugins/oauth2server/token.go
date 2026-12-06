@@ -201,6 +201,13 @@ func (p *oauth2Plugin) grantAuthCode(host plugin.PluginHost, w http.ResponseWrit
 		writeOAuthError(w, "invalid_grant", "user is not permitted to authenticate")
 		return
 	}
+	// A code minted before the account was claimed by its mailbox owner came
+	// from a session that may have been the registrant's. Tokens minted from
+	// it would postdate the claim and so escape every other cut-off.
+	if user.PredatesClaim(stored.CreatedAt) {
+		writeOAuthError(w, "invalid_grant", "authorization code is no longer valid")
+		return
+	}
 
 	// The assignment gate is re-asked here because consent may have been
 	// given before an admin removed the user from the application's group;

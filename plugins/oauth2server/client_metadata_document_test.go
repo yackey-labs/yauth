@@ -352,7 +352,15 @@ func TestMetadataDocumentClient_RedirectURIMustMatchExactly(t *testing.T) {
 }
 
 func TestMetadataDocumentClient_RefusesDocumentsThatBreakTheRules(t *testing.T) {
-	jwkWithPrivate := map[string]any{"keys": []map[string]any{{"kty": "RSA", "n": "AQAB", "e": "AQAB", "d": "AQAB"}}}
+	clientKey, _ := makeClientRSA(t)
+	privateJWK, err := jwk.Import(clientKey)
+	if err != nil {
+		t.Fatalf("import private key: %v", err)
+	}
+	privateSet := jwk.NewSet()
+	_ = privateSet.AddKey(privateJWK)
+	var publicSet map[string]any
+	_ = json.Unmarshal(publicJWKSBody(t, clientKey), &publicSet)
 	cases := map[string]func(map[string]any){
 		"client_id with a trailing slash":  func(d map[string]any) { d["client_id"] = appClientID + "/" },
 		"client_id with an uppercase host": func(d map[string]any) { d["client_id"] = "https://APP.example.com/oauth/client.json" },
@@ -368,9 +376,13 @@ func TestMetadataDocumentClient_RefusesDocumentsThatBreakTheRules(t *testing.T) 
 			d["token_endpoint_auth_method"] = "none"
 			d["token_endpoint_auth_methods_supported"] = []string{"private_key_jwt"}
 		},
-		"private key material": func(d map[string]any) { d["jwks"] = jwkWithPrivate },
+		"private key material": func(d map[string]any) {
+			d["token_endpoint_auth_methods_supported"] = []string{"private_key_jwt", "none"}
+			d["jwks"] = privateSet
+		},
 		"both jwks and jwks_uri": func(d map[string]any) {
-			d["jwks"] = jwkWithPrivate
+			d["token_endpoint_auth_methods_supported"] = []string{"private_key_jwt", "none"}
+			d["jwks"] = publicSet
 			d["jwks_uri"] = "https://app.example.com/jwks.json"
 		},
 		"no usable grant":            func(d map[string]any) { d["grant_types"] = []string{"client_credentials"} },
@@ -647,13 +659,28 @@ func TestMetadataDocumentClient_PublicClientSendingASecretIsRefused(t *testing.T
 }
 
 func TestMetadataDocumentClient_CannotIntrospect(t *testing.T) {
-	h := newCIMDHarness(t, nil)
-	h.docs.serveDocument(appClientID, appDocument(), "")
-	_, cookie := h.seedUser(t, "alice@idp.test", "user")
-	_, tokens := h.codeFlow(t, cookie, appClientID, "", appRedirect)
+	// A private_key_jwt client is confidential and authenticates, so only the
+	// rule for metadata document clients stands between it and introspection.
+	const keysURL = "https://app.example.com/jwks.json"
+	h, clientKey, exchange := keyURIHarness(t, nil, keysURL)
+	keys := publicJWKSBody(t, clientKey)
+	h.docs.serve(keysURL, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(keys)
+	})
+	_, tokens := exchange()
+	access, _ := tokens["access_token"].(string)
+	if access == "" {
+		t.Fatalf("no access token to introspect: %v", tokens)
+	}
 
-	status, body := h.postForm(t, "/api/auth/oauth/introspect", url.Values{"token": {tokens.access}, "client_id": {appClientID}}, "", "")
-	if status == http.StatusOK || body["active"] != nil {
+	form := url.Values{
+		"token":                 {access},
+		"client_assertion_type": {"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"},
+		"client_assertion":      {signPKJWTAssertion(t, clientKey, appClientID, "http://idp.test/api/auth/oauth/token")},
+	}
+	status, body := h.postForm(t, "/api/auth/oauth/introspect", form, "", "")
+	if body["error"] != "unauthorized_client" || body["active"] != nil {
 		t.Fatalf("a metadata document client introspected a token: %d %v", status, body)
 	}
 }

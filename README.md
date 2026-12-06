@@ -155,7 +155,9 @@ cannot make a browser attach one), reads, unauthenticated routes, and any
 client that sends neither `Origin` nor `Sec-Fetch-Site` (curl, CI, server-side
 clients). An SSR/BFF or reverse proxy that *forwards* the browser's `Origin`
 along with the cookie is matched against `BaseURL`; if it presents some other
-origin, list it.
+origin, list it. When the browser sends `Sec-Fetch-Site: cross-site`, the
+`Origin` must match `BaseURL` in scheme as well as host, so a plain-http page on
+your own host cannot write.
 
 ## How It Works
 
@@ -940,8 +942,17 @@ balancer's or CDN's ranges when the hop in front of yauth has a public address.
 
 Within a trusted chain the client is the **rightmost** `X-Forwarded-For` entry
 that is not itself a trusted proxy — the leftmost entry is whatever the client
-wrote. If a CDN sits in front of your ingress, list its ranges too, otherwise
-the CDN edge (not the browser) is the outermost untrusted hop.
+wrote. Several `X-Forwarded-For` lines are read as one list, in order, so a
+proxy that adds its own line rather than appending to the client's still wins.
+`X-Real-IP` is used only when there is no `X-Forwarded-For`, and only when it
+holds exactly one address; with several values the peer is recorded. If a CDN
+sits in front of your ingress, list its ranges too, otherwise the CDN edge (not
+the browser) is the outermost untrusted hop.
+
+The rate limiter counts an IPv6 client by its **/64**, since one subscriber is
+usually handed a whole /64 and can rotate through it. IPv4 clients are counted
+per address. Sessions, audit rows, IP binding and IP allowlists still see the
+full address.
 
 **Upgrading.** yauth used to believe `X-Forwarded-For` from any peer, and used
 `RemoteAddr` for the rate-limit bucket and the IP-binding comparison. Three

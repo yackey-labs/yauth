@@ -39,7 +39,8 @@ type Config struct {
 	// RemoteAddr does not match the session's stored IPAddress will be
 	// handled per IPMismatchAction.
 	BindIP bool
-	// BindUA enables User-Agent binding on cookie sessions.
+	// BindUA enables User-Agent binding on cookie sessions. A request with
+	// no User-Agent mismatches a session that recorded one.
 	BindUA bool
 	// IPMismatchAction is "warn" (log + audit, allow) or "invalidate"
 	// (delete session, return unauthorized). Empty defaults to "warn".
@@ -429,7 +430,9 @@ func (m *Middleware) resolveCookie(r *http.Request) (*domain.AuthUser, error) {
 // mismatch with action=invalidate the session row is deleted and
 // ErrUnauthorized is returned; on action=warn a structured log line +
 // audit row is written and the request continues. If neither bind flag
-// is set this is a no-op.
+// is set this is a no-op. A request that sends no User-Agent mismatches a
+// session that recorded one: leaving the header out is not a way past UA
+// binding.
 func (m *Middleware) enforceBinding(r *http.Request, sess *domain.Session, tokenHash string) error {
 	if !m.cfg.BindIP && !m.cfg.BindUA {
 		return nil
@@ -453,8 +456,7 @@ func (m *Middleware) enforceBinding(r *http.Request, sess *domain.Session, token
 	}
 
 	if m.cfg.BindUA && sess.UserAgent != nil {
-		reqUA := r.UserAgent()
-		if reqUA != "" && reqUA != *sess.UserAgent {
+		if reqUA := r.UserAgent(); reqUA != *sess.UserAgent {
 			if act := mismatchAction(m.cfg.UAMismatchAction); act == MismatchActionInvalidate {
 				m.invalidateAndAudit(r.Context(), sess, tokenHash, "session_ua_mismatch_invalidate", *sess.UserAgent, reqUA, "ua")
 				return yautherr.ErrUnauthorized

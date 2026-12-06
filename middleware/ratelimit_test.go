@@ -15,6 +15,7 @@ import (
 
 	"github.com/yackey-labs/yauth/domain"
 	"github.com/yackey-labs/yauth/humaapi"
+	"github.com/yackey-labs/yauth/repo/memrepo"
 )
 
 // stubRateLimitRepo is a minimal RateLimitRepository test double. It
@@ -397,3 +398,72 @@ func (s stubErr) Error() string { return string(s) }
 var _ interface {
 	CheckRateLimit(context.Context, string, int, time.Duration) (domain.RateLimitResult, error)
 } = (*stubRateLimitRepo)(nil)
+
+// An IPv6 client is normally handed a whole /64, so counting each address on
+// its own gave one client 2^64 fresh buckets.
+func TestRateLimit_IPv6AddressesInOneSlash64ShareABucket(t *testing.T) {
+	stub := &stubRateLimitRepo{}
+	h := RateLimit(stub, "login", 10, time.Minute)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	for _, addr := range []string{
+		"[2001:db8:1:2::a]:1000",
+		"[2001:db8:1:2:ffff:ffff:ffff:ffff]:1000",
+		"[2001:db8:1:3::a]:1000",
+		"203.0.113.1:1000",
+		"203.0.113.2:1000",
+		"[::ffff:203.0.113.3]:1000",
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/login", nil)
+		req.RemoteAddr = addr
+		h.ServeHTTP(httptest.NewRecorder(), req)
+	}
+
+	want := []string{
+		"login:2001:db8:1:2::/64",
+		"login:2001:db8:1:2::/64",
+		"login:2001:db8:1:3::/64",
+		"login:203.0.113.1",
+		"login:203.0.113.2",
+		"login:203.0.113.3",
+	}
+	if len(stub.calls) != len(want) {
+		t.Fatalf("want %d calls, got %d", len(want), len(stub.calls))
+	}
+	for i, c := range stub.calls {
+		if c.key != want[i] {
+			t.Errorf("call %d key: want %q, got %q", i, want[i], c.key)
+		}
+	}
+}
+
+func TestRateLimit_IPv6Slash64IsThrottledAsOneClient(t *testing.T) {
+	repo := memrepo.New()
+	h := RateLimit(repo, "login", 3, time.Minute)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	allowed := 0
+	for i := 1; i <= 20; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/login", nil)
+		req.RemoteAddr = fmt.Sprintf("[2001:db8:1:2::%x]:4444", i)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code == http.StatusOK {
+			allowed++
+		}
+	}
+	if allowed != 3 {
+		t.Fatalf("one /64 got %d requests through a limit of 3", allowed)
+	}
+}
+
+// The /64 grouping is for the limiter alone: audit rows, sessions, IP binding
+// and the org allowlist keep the address the client actually used.
+func TestRequestIP_KeepsTheFullIPv6Address(t *testing.T) {
+	r := req("[2001:db8:1:2::a]:1000", nil)
+	if ip := RequestIP(r); ip == nil || *ip != "2001:db8:1:2::a" {
+		t.Fatalf("RequestIP = %v; want 2001:db8:1:2::a", ip)
+	}
+}

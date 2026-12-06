@@ -924,6 +924,59 @@ func TestRequireAuth_BindUA_Mismatch(t *testing.T) {
 	}
 }
 
+// Leaving the User-Agent header out is not a way around UA binding: a
+// replayed cookie sent with no User-Agent at all differs from the one the
+// session was bound to.
+func TestRequireAuth_BindUA_MissingUserAgentInvalidates(t *testing.T) {
+	cap, raw, tokenHash := setupBindingHarness(t, "", "Mozilla/5.0 (legit)")
+	mw := New(cap, Config{CookieName: "yauth_session", BindUA: true, UAMismatchAction: MismatchActionInvalidate})
+
+	h := mw.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Del("User-Agent")
+	req.AddCookie(&http.Cookie{Name: "yauth_session", Value: raw})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("a missing User-Agent on a UA-bound session should 401, got %d", rec.Code)
+	}
+	if _, ok := cap.fakeRepo.sessions[tokenHash]; ok {
+		t.Fatalf("session row should be deleted on UA-invalidate")
+	}
+	if len(cap.audits) != 1 || cap.audits[0].EventType != "session_ua_mismatch_invalidate" {
+		t.Fatalf("expected session_ua_mismatch_invalidate audit, got %+v", cap.audits)
+	}
+}
+
+func TestRequireAuth_BindUA_MissingUserAgentWarns(t *testing.T) {
+	cap, raw, tokenHash := setupBindingHarness(t, "", "Mozilla/5.0 (legit)")
+	mw := New(cap, Config{CookieName: "yauth_session", BindUA: true, UAMismatchAction: MismatchActionWarn})
+
+	h := mw.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Del("User-Agent")
+	req.AddCookie(&http.Cookie{Name: "yauth_session", Value: raw})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("warn mode should let the request through, got %d", rec.Code)
+	}
+	if _, ok := cap.fakeRepo.sessions[tokenHash]; !ok {
+		t.Fatalf("warn mode must keep the session")
+	}
+	if len(cap.audits) != 1 || cap.audits[0].EventType != "session_ua_mismatch" {
+		t.Fatalf("expected session_ua_mismatch audit, got %+v", cap.audits)
+	}
+}
+
 func TestRequireAuth_BindIP_NilSessionIPSkipsCheck(t *testing.T) {
 	// Sessions issued before binding was enabled may have a nil IPAddress.
 	// The middleware must not invalidate them just because the session

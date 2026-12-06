@@ -241,3 +241,57 @@ func TestTrustedProxiesMiddleware_AppliesPolicyToRequestIP(t *testing.T) {
 		t.Fatalf("RequestIP under the none policy = %q; want 127.0.0.1", got)
 	}
 }
+
+// A proxy may record its hop as a second X-Forwarded-For line instead of
+// appending to the client's line; RFC 9110 §5.3 makes the two forms
+// equivalent. Reading only the first line let the client pick its own
+// address by sending a forged one.
+func TestClientIP_ForwardedForLinesAreReadAsOneChain(t *testing.T) {
+	r := req("10.0.0.2:5555", nil)
+	r.Header.Add("X-Forwarded-For", "198.51.100.77")
+	r.Header.Add("X-Forwarded-For", "203.0.113.9")
+
+	if got := (TrustedProxies{}).ClientIP(r); got != "203.0.113.9" {
+		t.Fatalf("client IP = %q; want 203.0.113.9, the address the proxy added", got)
+	}
+}
+
+func TestClientIP_ForwardedForLinesWalkPastTrustedHops(t *testing.T) {
+	r := req("10.0.0.2:5555", nil)
+	r.Header.Add("X-Forwarded-For", "198.51.100.77, 203.0.113.9")
+	r.Header.Add("X-Forwarded-For", "10.0.0.7")
+
+	if got := (TrustedProxies{}).ClientIP(r); got != "203.0.113.9" {
+		t.Fatalf("client IP = %q; want 203.0.113.9, the first untrusted hop across both lines", got)
+	}
+}
+
+// X-Real-IP is a single-address header. When it holds several values at least
+// one was supplied by the client, and nothing says which, so none is believed.
+func TestClientIP_RealIPWithSeveralValuesFallsBackToPeer(t *testing.T) {
+	cases := map[string]func(*http.Request){
+		"two header lines": func(r *http.Request) {
+			r.Header.Add("X-Real-IP", "198.51.100.77")
+			r.Header.Add("X-Real-IP", "203.0.113.9")
+		},
+		"comma list in one line": func(r *http.Request) {
+			r.Header.Set("X-Real-IP", "198.51.100.77, 203.0.113.9")
+		},
+	}
+	for name, setHeaders := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := req("10.0.0.2:5555", nil)
+			setHeaders(r)
+			if got := (TrustedProxies{}).ClientIP(r); got != "10.0.0.2" {
+				t.Fatalf("client IP = %q; want the peer 10.0.0.2", got)
+			}
+		})
+	}
+}
+
+func TestClientIP_SingleRealIPFromTrustedPeerIsBelieved(t *testing.T) {
+	r := req("10.0.0.2:5555", map[string]string{"X-Real-IP": "203.0.113.9"})
+	if got := (TrustedProxies{}).ClientIP(r); got != "203.0.113.9" {
+		t.Fatalf("client IP = %q; want 203.0.113.9", got)
+	}
+}

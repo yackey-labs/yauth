@@ -147,7 +147,7 @@ func (p *bearerPlugin) registerToken(host plugin.PluginHost, api huma.API, prefi
 		email := req.Email
 
 		// Pre-verification hook: lockout / IP block / etc. Mirrors /login.
-		if dec, _ := host.Emit(ctx, events.AuthEvent{
+		if dec := plugin.EmitFailClosed(ctx, host, events.AuthEvent{
 			Type:      events.EventLoginAttempt,
 			Email:     &email,
 			IPAddress: ip,
@@ -246,7 +246,7 @@ func (p *bearerPlugin) registerToken(host plugin.PluginHost, api huma.API, prefi
 		// Block (account locked, etc.) or RequireMfa (TOTP step-up). The
 		// step-up branch issues NO tokens — the caller must finish at
 		// /token/mfa.
-		dec, _ := host.Emit(ctx, events.AuthEvent{
+		dec := plugin.EmitFailClosed(ctx, host, events.AuthEvent{
 			Type:      events.EventLoginSucceeded,
 			UserID:    &user.ID,
 			Email:     &user.Email,
@@ -371,7 +371,7 @@ func (p *bearerPlugin) registerTokenMFA(host plugin.PluginHost, api huma.API, pr
 		//
 		// The pending challenge was already consumed by VerifyPendingChallenge
 		// above, so a blocked exchange buys the caller no extra guesses.
-		if dec, _ := host.Emit(ctx, events.AuthEvent{
+		if dec := plugin.EmitFailClosed(ctx, host, events.AuthEvent{
 			Type:      events.EventLoginAttempt,
 			UserID:    &user.ID,
 			IPAddress: callerIP(ctx),
@@ -409,7 +409,7 @@ func (p *bearerPlugin) registerTokenMFA(host plugin.PluginHost, api huma.API, pr
 		// clearing its failure counter, audit, webhooks) need this one.
 		// events.MFACompleted() marks it, which is what stops the MFA
 		// gate opening another challenge and looping forever.
-		dec, _ := host.Emit(ctx, events.AuthEvent{
+		dec := plugin.EmitFailClosed(ctx, host, events.AuthEvent{
 			Type:      events.EventLoginSucceeded,
 			UserID:    &user.ID,
 			Email:     &user.Email,

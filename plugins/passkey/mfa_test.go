@@ -518,3 +518,67 @@ func failedCount(t *testing.T, r repo.Repository, userID string) int {
 	}
 	return lock.FailedCount
 }
+
+// --- a pipeline error is a refusal ---------------------------------------
+
+var errPipelineStore = errors.New("replica unreachable")
+
+// unreadableSecondFactor fails the MFA gate's read of the TOTP row.
+type unreadableSecondFactor struct{ repo.Repository }
+
+func (unreadableSecondFactor) GetTOTPByUserID(context.Context, string, *bool) (*domain.TOTPSecret, error) {
+	return nil, errPipelineStore
+}
+
+type erroringHandler struct{ on events.EventType }
+
+func (h erroringHandler) Handle(_ context.Context, ev events.AuthEvent) (events.Decision, error) {
+	if ev.Type == h.on {
+		return events.Continue(), errPipelineStore
+	}
+	return events.Continue(), nil
+}
+
+// TestCompleteLogin_PipelineErrorIssuesNoSession: when a handler cannot
+// reach its decision — the MFA gate unable to read the second factor, or any
+// listener erroring — the passkey login refuses with a 500 and writes no
+// cookie and no session row.
+func TestCompleteLogin_PipelineErrorIssuesNoSession(t *testing.T) {
+	cases := map[string]func(t *testing.T, mem *memrepo.Repo, u domain.User) *pipelineHost{
+		"second factor unreadable": func(t *testing.T, mem *memrepo.Repo, u domain.User) *pipelineHost {
+			enrollTOTP(t, mem, u.ID)
+			host := newPipelineHost(unreadableSecondFactor{mem})
+			registerPlugins(t, host, newMFA(t))
+			return host
+		},
+		"listener error on login.attempt": func(_ *testing.T, mem *memrepo.Repo, _ domain.User) *pipelineHost {
+			host := newPipelineHost(mem)
+			host.RegisterEventHandler(erroringHandler{on: events.EventLoginAttempt})
+			return host
+		},
+		"listener error on login.succeeded": func(_ *testing.T, mem *memrepo.Repo, _ domain.User) *pipelineHost {
+			host := newPipelineHost(mem)
+			host.RegisterEventHandler(erroringHandler{on: events.EventLoginSucceeded})
+			return host
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			mem := memrepo.New()
+			u := seedUser(t, mem, "alice@example.com")
+			host := setup(t, mem, u)
+
+			_, cookie, err := finish(t, newPlugin(t, boolPtr(false)), host, u)
+			var se huma.StatusError
+			if !errors.As(err, &se) || se.GetStatus() != http.StatusInternalServerError {
+				t.Fatalf("expected a 500, got %v", err)
+			}
+			if cookie != "" {
+				t.Fatalf("a refused login set a session cookie: %q", cookie)
+			}
+			if n := sessionCount(t, mem); n != 0 {
+				t.Fatalf("a refused login created %d session rows", n)
+			}
+		})
+	}
+}

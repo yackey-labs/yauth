@@ -14,16 +14,21 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/pquerna/otp/totp"
 
 	yauth "github.com/yackey-labs/yauth"
 	"github.com/yackey-labs/yauth/domain"
+	"github.com/yackey-labs/yauth/events"
 	"github.com/yackey-labs/yauth/plugin"
 	"github.com/yackey-labs/yauth/plugins/emailpassword"
 	"github.com/yackey-labs/yauth/plugins/lockout"
@@ -59,6 +64,8 @@ type stackOpts struct {
 	lockoutFirst bool
 	// satisfiesMFA flips magic-link's own second-factor policy.
 	satisfiesMFA bool
+	// extra plugins are registered after the rest, before magic-link.
+	extra []plugin.Plugin
 }
 
 func newMFAPlugin(t *testing.T) plugin.Plugin {
@@ -100,6 +107,9 @@ func newStack(t *testing.T, opts stackOpts) (*stack, func()) {
 		if p != nil {
 			b = b.WithPlugin(p)
 		}
+	}
+	for _, p := range opts.extra {
+		b = b.WithPlugin(p)
 	}
 	b = b.WithPlugin(magiclink.New(magiclink.Config{
 		Mailer:       mailer,
@@ -513,5 +523,54 @@ func TestVerify_MailboxAccessAloneDoesNotGetPastTheAccountsSecondFactor(t *testi
 	}
 	if secret, _ := s.repo.GetTOTPByUserID(context.Background(), u.ID, nil); secret == nil {
 		t.Fatal("the claim removed the account's TOTP")
+	}
+}
+
+// --- a pipeline error is a refusal ---------------------------------------
+
+// erroringListener is a custom plugin whose event handler errors on one
+// event type once armed.
+type erroringListener struct {
+	on    events.EventType
+	armed atomic.Bool
+}
+
+func (l *erroringListener) Name() string { return "test-erroring-listener" }
+
+func (l *erroringListener) Routes(host plugin.PluginHost, _ plugin.Router, _ huma.API, _ string) {
+	host.RegisterEventHandler(l)
+}
+
+func (l *erroringListener) Handle(_ context.Context, ev events.AuthEvent) (events.Decision, error) {
+	if l.armed.Load() && ev.Type == l.on {
+		return events.Continue(), errors.New("replica unreachable")
+	}
+	return events.Continue(), nil
+}
+
+// TestVerify_ListenerErrorIssuesNoSession: a handler that errors has not
+// approved the sign-in, so redeeming the link answers 500 and sets no cookie.
+func TestVerify_ListenerErrorIssuesNoSession(t *testing.T) {
+	for _, on := range []events.EventType{events.EventLoginAttempt, events.EventLoginSucceeded} {
+		t.Run(string(on), func(t *testing.T) {
+			listener := &erroringListener{on: on}
+			s, stop := newStack(t, stackOpts{extra: []plugin.Plugin{listener}})
+			defer stop()
+			s.register(t)
+			token := s.link(t)
+
+			listener.armed.Store(true)
+			res := s.verify(t, token)
+			body := drain(res)
+			if res.StatusCode != http.StatusInternalServerError {
+				t.Fatalf("verify: %d, want 500 (%s)", res.StatusCode, body)
+			}
+			if got := res.Header.Get("Set-Cookie"); got != "" {
+				t.Fatalf("a refused sign-in set a cookie: %q", got)
+			}
+			if strings.Contains(body, "replica") {
+				t.Fatalf("the 500 leaked the handler's error: %s", body)
+			}
+		})
 	}
 }

@@ -184,7 +184,12 @@ is the one that means the login completed.
 
 Every login plugin **honours the decision**: a `Block` issues no session by
 any route, and a `RequireMfa` either becomes a
-`{require_mfa, pending_session_id}` challenge or fails closed. A method
+`{require_mfa, pending_session_id}` challenge or fails closed. A handler
+that returns an error on `login.attempt` or `login.succeeded` has not
+approved the sign-in either: the route answers a generic 500 and issues
+nothing (`plugin.EmitFailClosed`). A handler that only observes those events
+and must not stop a sign-in when its own work fails returns `Continue()` with
+a nil error. A method
 that counts as a second factor in its own right says so with the
 `MetaMFAVerified` marker rather than dropping the decision — a passkey does
 by default, a magic link does not, and the federated flows (`oauth`,

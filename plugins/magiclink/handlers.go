@@ -442,7 +442,7 @@ func (p *magicLinkPlugin) registerVerify(host plugin.PluginHost, api huma.API, p
 		// the link is what names the account; the token is single-use
 		// either way, so a blocked attempt burns it rather than leaving a
 		// live link for the attacker to retry once the lock lapses.
-		if dec, _ := host.Emit(ctx, events.AuthEvent{
+		if dec := plugin.EmitFailClosed(ctx, host, events.AuthEvent{
 			Type:      events.EventLoginAttempt,
 			UserID:    &uid,
 			Email:     &emailCopy,
@@ -480,7 +480,7 @@ func (p *magicLinkPlugin) registerVerify(host plugin.PluginHost, api huma.API, p
 			// COMPLETED login, which is what clears the failure counter.
 			ev.Metadata = events.MFACompleted()
 		}
-		dec, _ := host.Emit(ctx, ev)
+		dec := plugin.EmitFailClosed(ctx, host, ev)
 		switch dec.Kind {
 		case events.DecisionKindBlock:
 			return nil, huma.NewError(decBlockStatus(dec), decBlockMessage(dec))

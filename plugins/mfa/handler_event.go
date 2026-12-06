@@ -29,6 +29,10 @@ const pendingSessionKeyPrefix = "mfa_pending:"
 // so the upstream plugin returns {require_mfa, pending_session_id}
 // instead of issuing a real session.
 //
+// When it cannot tell — the TOTP row, the account or the challenge write
+// errors — it refuses with events.Undecided() alongside the error. Without a
+// verified answer the sign-in has not been cleared for a single factor.
+//
 // It is registered as a pipeline GATE (host.RegisterEventGate), so it
 // always runs before observers such as lockout, whatever order the
 // plugins were registered in. That ordering is load-bearing: while a
@@ -63,7 +67,7 @@ func (h *loginEventHandler) Handle(ctx context.Context, ev events.AuthEvent) (ev
 		if errors.Is(err, yautherr.ErrNotFound) {
 			return events.Continue(), nil
 		}
-		return events.Continue(), err
+		return events.Undecided(), err
 	}
 	if totp == nil {
 		return events.Continue(), nil
@@ -71,7 +75,7 @@ func (h *loginEventHandler) Handle(ctx context.Context, ev events.AuthEvent) (ev
 
 	u, err := h.repo.GetUserByID(ctx, *ev.UserID)
 	if err != nil {
-		return events.Continue(), err
+		return events.Undecided(), err
 	}
 
 	pendingID := uuid.NewString()
@@ -80,7 +84,7 @@ func (h *loginEventHandler) Handle(ctx context.Context, ev events.AuthEvent) (ev
 		ttl = pendingSessionTTL
 	}
 	if err := h.repo.SetChallenge(ctx, pendingSessionKeyPrefix+pendingID, pendingChallengeValue(u), ttl); err != nil {
-		return events.Continue(), err
+		return events.Undecided(), err
 	}
 
 	return events.RequireMfa(*ev.UserID, pendingID), nil

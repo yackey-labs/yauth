@@ -571,7 +571,7 @@ func (p *emailPasswordPlugin) registerLogin(host plugin.PluginHost, api huma.API
 
 		// Pre-verification hook: rate-limit / IP block / etc.
 		emailPtr := req.Email
-		if dec, _ := host.Emit(ctx, events.AuthEvent{
+		if dec := plugin.EmitFailClosed(ctx, host, events.AuthEvent{
 			Type:      events.EventLoginAttempt,
 			Email:     &emailPtr,
 			IPAddress: ip,
@@ -675,7 +675,7 @@ func (p *emailPasswordPlugin) registerLogin(host plugin.PluginHost, api huma.API
 
 		// Password is correct. Give handlers a chance to interpose:
 		// Block (account locked, etc.) or RequireMfa (TOTP step-up).
-		dec, _ := host.Emit(ctx, events.AuthEvent{
+		dec := plugin.EmitFailClosed(ctx, host, events.AuthEvent{
 			Type:      events.EventLoginSucceeded,
 			UserID:    &user.ID,
 			Email:     &user.Email,
@@ -995,13 +995,15 @@ func (p *emailPasswordPlugin) registerChangePassword(host plugin.PluginHost, api
 		method := "email-password"
 		userID := au.User.ID
 
-		if dec, _ := host.Emit(ctx, events.AuthEvent{
+		if dec := plugin.EmitFailClosed(ctx, host, events.AuthEvent{
 			Type:      events.EventLoginAttempt,
 			UserID:    &userID,
 			Email:     &au.User.Email,
 			IPAddress: ip,
 			Method:    &method,
-		}); dec.Kind == events.DecisionKindBlock {
+		}); dec == events.Undecided() {
+			return nil, huma.Error500InternalServerError("unable to change password")
+		} else if dec.Kind == events.DecisionKindBlock {
 			return nil, huma.NewError(decBlockStatus(dec), decBlockMessage(dec))
 		}
 

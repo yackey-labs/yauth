@@ -135,7 +135,9 @@ type PluginHost interface {
 	// registration order. The first non-Continue decision short-circuits
 	// and is returned to the caller; the caller is responsible for
 	// honoring the decision (writing a Block response, branching to MFA,
-	// etc.).
+	// etc.). A handler error also short-circuits and is returned with that
+	// handler's decision. A caller whose decision gates issuing a
+	// credential must not read that as Continue: use [EmitFailClosed].
 	Emit(ctx context.Context, event events.AuthEvent) (events.Decision, error)
 
 	// RateLimit returns a middleware that enforces a fixed-window rate
@@ -330,6 +332,26 @@ type UserFactorVerifier interface {
 	VerifyUserCode(ctx context.Context, userID, code string) (ok bool, err error)
 }
 
+// EmitFailClosed emits ev for a step whose decision gates issuing a
+// credential — login.attempt and login.succeeded — and turns a pipeline
+// error into events.Undecided(), a generic 500. A handler that cannot reach
+// its decision (the MFA gate unable to read whether the account has a second
+// factor) has not approved the sign-in, so the caller's existing Block branch
+// refuses and issues nothing. A handler that refused and also errored keeps
+// its own refusal: its status and message are the answer it chose.
+func EmitFailClosed(ctx context.Context, host PluginHost, ev events.AuthEvent) events.Decision {
+	dec, err := host.Emit(ctx, ev)
+	if err == nil {
+		return dec
+	}
+	host.Logger().ErrorContext(ctx, "yauth: an auth event handler failed; refusing the sign-in",
+		"event", string(ev.Type), "err", err)
+	if dec.Kind == events.DecisionKindBlock {
+		return dec
+	}
+	return events.Undecided()
+}
+
 // RunFederatedLogin runs the login half of the auth-event pipeline for a
 // login completed by an EXTERNAL identity provider — the oauth client, the
 // SSO OIDC relying party and the SSO SAML service provider — and reports
@@ -395,7 +417,7 @@ func RunFederatedLogin(
 	// login.attempt is what lockout answers with Block; its onSucceeded
 	// only ever clears state. Without this event a locked account could
 	// still open a session through an external IdP.
-	if dec, _ := host.Emit(ctx, attempt); dec.Kind == events.DecisionKindBlock {
+	if dec := EmitFailClosed(ctx, host, attempt); dec.Kind == events.DecisionKindBlock {
 		return huma.NewError(decisionStatus(dec), decisionMessage(dec))
 	}
 
@@ -404,7 +426,7 @@ func RunFederatedLogin(
 	if satisfiesMFA {
 		succeeded.Metadata = events.MFACompleted()
 	}
-	dec, _ := host.Emit(ctx, succeeded)
+	dec := EmitFailClosed(ctx, host, succeeded)
 	switch dec.Kind {
 	case events.DecisionKindBlock:
 		return huma.NewError(decisionStatus(dec), decisionMessage(dec))

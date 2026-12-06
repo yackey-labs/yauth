@@ -5,6 +5,7 @@ import (
 	"crypto/rsa"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1086,6 +1087,124 @@ func TestMetadataDocumentClient_PublishedKeyFailureSaysNothingAboutTheResponse(t
 	if body["error"] != "invalid_client" || body["error_description"] != "the client's published keys could not be retrieved" {
 		t.Fatalf("exchange with unreadable keys: %d %v", status, body)
 	}
+}
+
+// revokeWithAssertion is an anonymous revocation request that authenticates
+// clientID with an assertion signed by key.
+func revokeWithAssertion(t *testing.T, key *rsa.PrivateKey, clientID string) url.Values {
+	t.Helper()
+	return url.Values{
+		"token":                 {"x"},
+		"client_id":             {clientID},
+		"client_assertion_type": {"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"},
+		"client_assertion":      {signPKJWTAssertion(t, key, clientID, "http://idp.test/api/auth/oauth/token")},
+	}
+}
+
+func TestMetadataDocumentClient_FailedKeyFetchIsRetriedOncePerWindow(t *testing.T) {
+	const (
+		keysURL = "https://app.example.com/jwks.json"
+		window  = 300 * time.Millisecond
+	)
+	h, clientKey, exchange := keyURIHarness(t, func(c *oauth2server.Config) { c.CIMDMinCacheTTL = window }, keysURL)
+	h.docs.serve(keysURL, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
+
+	if status, body := exchange(); body["error"] != "invalid_client" {
+		t.Fatalf("exchange while the keys are unavailable: %d %v", status, body)
+	}
+	for range 20 {
+		if status, body := h.postForm(t, "/api/auth/oauth/revoke", revokeWithAssertion(t, clientKey, appClientID), "", ""); body["error"] != "invalid_client" {
+			t.Fatalf("anonymous revoke while the keys are unavailable: %d %v", status, body)
+		}
+	}
+	if n := h.docs.fetches(keysURL); n != 1 {
+		t.Fatalf("21 requests in one window fetched the jwks_uri %d times, want 1", n)
+	}
+
+	keys := publicJWKSBody(t, clientKey)
+	h.docs.serve(keysURL, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(keys)
+	})
+	time.Sleep(window + 50*time.Millisecond)
+	if status, body := exchange(); status != http.StatusOK || body["access_token"] == nil {
+		t.Fatalf("exchange after the window, with the keys back: %d %v", status, body)
+	}
+	if n := h.docs.fetches(keysURL); n != 2 {
+		t.Fatalf("after the window the jwks_uri was fetched %d times in all, want 2", n)
+	}
+}
+
+func TestMetadataDocumentClient_HangingKeyFetchesDoNotHoldUpAnotherClientsFirstUse(t *testing.T) {
+	const clients = 20
+	dir := t.TempDir()
+	priv, pub := writeServerRSAKeys(t, dir)
+	signer, err := asymjwt.New(asymjwt.Config{KeyType: "RS256", PrivateKeyPath: priv, PublicKeyPath: pub, KID: "test-kid"})
+	if err != nil {
+		t.Fatalf("asymjwt.New: %v", err)
+	}
+	h := newCIMDHarness(t, func(c *oauth2server.Config) { c.CIMDFetchTimeout = 3 * time.Second }, signer)
+	_, cookie := h.seedUser(t, "alice@idp.test", "user")
+
+	release := make(chan struct{})
+	defer close(release)
+	hang := func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}
+	keyURLs := make([]string, clients)
+	clientIDs := make([]string, clients)
+	for i := range clients {
+		origin := fmt.Sprintf("https://app%d.example.com", i)
+		clientIDs[i], keyURLs[i] = origin+"/oauth/client.json", origin+"/jwks.json"
+		doc := appDocument()
+		doc["client_id"] = clientIDs[i]
+		doc["redirect_uris"] = []string{origin + "/callback"}
+		doc["token_endpoint_auth_methods_supported"] = []string{"private_key_jwt"}
+		doc["jwks_uri"] = keyURLs[i]
+		h.docs.serveDocument(clientIDs[i], doc, "")
+		h.docs.serve(keyURLs[i], hang)
+		if status, body, _ := h.authorize(t, cookie, clientIDs[i], origin+"/callback"); status != http.StatusOK {
+			t.Fatalf("first use of %s: %d %v", clientIDs[i], status, body)
+		}
+	}
+
+	clientKey, _ := makeClientRSA(t)
+	var wg sync.WaitGroup
+	for _, id := range clientIDs {
+		form := revokeWithAssertion(t, clientKey, id)
+		wg.Go(func() {
+			if res, err := http.PostForm(h.srv.URL+"/api/auth/oauth/revoke", form); err == nil {
+				_ = res.Body.Close()
+			}
+		})
+	}
+	defer wg.Wait()
+	deadline := time.Now().Add(2 * time.Second)
+	for keyFetches(h.docs, keyURLs) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+
+	h.docs.serveDocument(appClientID, appDocument(), "")
+	start := time.Now()
+	status, body, _ := h.authorize(t, cookie, appClientID, appRedirect)
+	if status != http.StatusOK || body["request_id"] == nil {
+		t.Fatalf("first use of another client while key fetches hang: %d %v", status, body)
+	}
+	if waited := time.Since(start); waited > time.Second {
+		t.Fatalf("first use of another client waited %v behind hanging key fetches", waited)
+	}
+}
+
+func keyFetches(d *documentHost, urls []string) int {
+	n := 0
+	for _, u := range urls {
+		n += d.fetches(u)
+	}
+	return n
 }
 
 func TestMetadataDocumentClient_RefusedRefetchIsRetriedOncePerWindow(t *testing.T) {

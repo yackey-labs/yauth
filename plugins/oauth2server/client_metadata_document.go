@@ -56,6 +56,7 @@ const (
 	maxClientIDURLLength         = 2048
 	maxClientNameRunes           = 200
 	maxConcurrentMetadataFetches = 16
+	maxConcurrentKeyFetches      = 4
 	metadataFetchUserAgent       = "yauth-oauth2-server"
 )
 
@@ -111,9 +112,14 @@ type metadataDocumentResolver struct {
 	http     *http.Client
 	inflight singleflight.Group
 	slots    chan struct{}
+	// keySlots bound jwks_uri fetches apart from slots: key fetches can be
+	// started by anonymous token requests, and must not starve the document
+	// fetches a signed-in user's /authorize waits on.
+	keySlots chan struct{}
 
-	failedMu sync.Mutex
-	failed   map[string]failedRefresh
+	failedMu   sync.Mutex
+	failed     map[string]failedRefresh
+	failedKeys map[string]time.Time
 }
 
 // failedRefresh is a stored client whose last re-fetch failed. Until retryAt
@@ -153,6 +159,33 @@ func (r *metadataDocumentResolver) clearFailure(clientID string) {
 	delete(r.failed, clientID)
 }
 
+// keysRecentlyFailed reports whether a fetch of the jwks_uri uri failed less
+// than one retry window ago.
+func (r *metadataDocumentResolver) keysRecentlyFailed(uri string, now time.Time) bool {
+	r.failedMu.Lock()
+	defer r.failedMu.Unlock()
+	retryAt, ok := r.failedKeys[uri]
+	return ok && now.Before(retryAt)
+}
+
+func (r *metadataDocumentResolver) recordKeysFailure(uri string, retryAt time.Time) {
+	r.failedMu.Lock()
+	defer r.failedMu.Unlock()
+	now := time.Now()
+	for u, at := range r.failedKeys {
+		if !now.Before(at) {
+			delete(r.failedKeys, u)
+		}
+	}
+	r.failedKeys[uri] = retryAt
+}
+
+func (r *metadataDocumentResolver) clearKeysFailure(uri string) {
+	r.failedMu.Lock()
+	defer r.failedMu.Unlock()
+	delete(r.failedKeys, uri)
+}
+
 func newMetadataDocumentResolver(cfg Config) *metadataDocumentResolver {
 	var c *http.Client
 	if cfg.CIMDHTTPClient != nil {
@@ -169,9 +202,11 @@ func newMetadataDocumentResolver(cfg Config) *metadataDocumentResolver {
 		c.Timeout = cfg.CIMDFetchTimeout
 	}
 	return &metadataDocumentResolver{
-		http:   c,
-		slots:  make(chan struct{}, maxConcurrentMetadataFetches),
-		failed: map[string]failedRefresh{},
+		http:       c,
+		slots:      make(chan struct{}, maxConcurrentMetadataFetches),
+		keySlots:   make(chan struct{}, maxConcurrentKeyFetches),
+		failed:     map[string]failedRefresh{},
+		failedKeys: map[string]time.Time{},
 	}
 }
 
@@ -406,45 +441,68 @@ func (p *oauth2Plugin) fetchMetadataDocument(ctx context.Context, host plugin.Pl
 // jwks_uri with the document fetcher: the same dial guard, no redirects, no
 // cookies, the fetch timeout and a size cap. Every failure returns the same
 // error, so a caller learns nothing about what answered.
+//
+// Anonymous token requests reach this, so simultaneous requests for one uri
+// share a fetch, and after a failure the uri is not fetched again for one
+// minimum cache lifetime.
 func (p *oauth2Plugin) fetchMetadataDocumentJWKS(ctx context.Context, uri string) ([]any, error) {
 	unavailable := errors.New(metadataDocumentKeysUnavailable)
 	if safehttp.ValidateDestinationURL(uri, false) != nil || !strings.HasPrefix(uri, "https://") {
 		return nil, unavailable
 	}
+	if p.cimd.keysRecentlyFailed(uri, time.Now()) {
+		return nil, unavailable
+	}
+	v, err, _ := p.cimd.inflight.Do("jwks "+uri, func() (any, error) {
+		keys, ok := p.getMetadataDocumentJWKS(context.WithoutCancel(ctx), uri)
+		if !ok {
+			p.cimd.recordKeysFailure(uri, time.Now().Add(p.cfg.CIMDMinCacheTTL))
+			return nil, unavailable
+		}
+		p.cimd.clearKeysFailure(uri)
+		return keys, nil
+	})
+	if err != nil {
+		return nil, unavailable
+	}
+	return v.([]any), nil
+}
+
+func (p *oauth2Plugin) getMetadataDocumentJWKS(ctx context.Context, uri string) ([]any, bool) {
 	ctx, cancel := context.WithTimeout(ctx, p.cfg.CIMDFetchTimeout)
 	defer cancel()
 	select {
-	case p.cimd.slots <- struct{}{}:
-		defer func() { <-p.cimd.slots }()
+	case p.cimd.keySlots <- struct{}{}:
+		defer func() { <-p.cimd.keySlots }()
 	case <-ctx.Done():
-		return nil, unavailable
+		return nil, false
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, uri, nil)
 	if err != nil {
-		return nil, unavailable
+		return nil, false
 	}
 	req.Header.Set("Accept", "application/jwk-set+json, application/json")
 	req.Header.Set("User-Agent", metadataFetchUserAgent)
 	resp, err := p.cimd.http.Do(req)
 	if err != nil {
-		return nil, unavailable
+		return nil, false
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, unavailable
+		return nil, false
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxMetadataDocumentJWKSBytes+1))
 	if err != nil || len(body) > maxMetadataDocumentJWKSBytes {
-		return nil, unavailable
+		return nil, false
 	}
 	if publicJWKSReason(body) != "" {
-		return nil, unavailable
+		return nil, false
 	}
 	keys, err := parseJWKS(body)
 	if err != nil || len(keys) == 0 {
-		return nil, unavailable
+		return nil, false
 	}
-	return keys, nil
+	return keys, true
 }
 
 func isJSONMediaType(contentType string) bool {

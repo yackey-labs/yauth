@@ -337,15 +337,19 @@ type UserFactorVerifier interface {
 // error into events.Undecided(), a generic 500. A handler that cannot reach
 // its decision (the MFA gate unable to read whether the account has a second
 // factor) has not approved the sign-in, so the caller's existing Block branch
-// refuses and issues nothing.
+// refuses and issues nothing. A handler that refused and also errored keeps
+// its own refusal: its status and message are the answer it chose.
 func EmitFailClosed(ctx context.Context, host PluginHost, ev events.AuthEvent) events.Decision {
 	dec, err := host.Emit(ctx, ev)
-	if err != nil {
-		host.Logger().ErrorContext(ctx, "yauth: an auth event handler failed; refusing the sign-in",
-			"event", string(ev.Type), "err", err)
-		return events.Undecided()
+	if err == nil {
+		return dec
 	}
-	return dec
+	host.Logger().ErrorContext(ctx, "yauth: an auth event handler failed; refusing the sign-in",
+		"event", string(ev.Type), "err", err)
+	if dec.Kind == events.DecisionKindBlock {
+		return dec
+	}
+	return events.Undecided()
 }
 
 // RunFederatedLogin runs the login half of the auth-event pipeline for a

@@ -73,11 +73,13 @@ func (r *mfaStoreFaults) SetChallenge(ctx context.Context, key, value string, tt
 	return r.Repository.SetChallenge(ctx, key, value, ttl)
 }
 
-// erroringListener is a custom plugin's observer that fails on one event
-// type once armed.
+// erroringListener is a custom plugin's handler that fails on one event
+// type once armed. Its decision alongside the error is decision, which is
+// Continue unless a test sets a refusal.
 type erroringListener struct {
-	on    events.EventType
-	armed atomic.Bool
+	on       events.EventType
+	decision events.Decision
+	armed    atomic.Bool
 }
 
 func (l *erroringListener) Name() string { return "test-erroring-listener" }
@@ -90,7 +92,7 @@ func (l *erroringListener) Handle(_ context.Context, ev events.AuthEvent) (event
 	if !l.armed.Load() || ev.Type != l.on {
 		return events.Continue(), nil
 	}
-	return events.Continue(), errBackend
+	return l.decision, errBackend
 }
 
 type failClosedEnv struct {
@@ -347,6 +349,35 @@ func TestSignIn_ListenerErrorOnSecondFactorCompletion_RefusesAndIssuesNothing(t 
 				assertRefusedIssuingNothing(t, env, before, res, body)
 			})
 		}
+	}
+}
+
+// TestSignIn_HandlerRefusalWithAnError_KeepsTheHandlersAnswer: a lockout-style
+// check that answers "invalid email or password" and also errors must still
+// give that answer. Rewriting it into a 500 would tell an anonymous caller
+// which accounts the check errors on.
+func TestSignIn_HandlerRefusalWithAnError_KeepsTheHandlersAnswer(t *testing.T) {
+	for _, path := range []string{"/login", "/token"} {
+		t.Run(strings.TrimPrefix(path, "/"), func(t *testing.T) {
+			listener := &erroringListener{
+				on:       events.EventLoginAttempt,
+				decision: events.Block(http.StatusUnauthorized, "invalid email or password"),
+			}
+			env := newFailClosedEnv(t, listener)
+
+			listener.armed.Store(true)
+			before := env.sessionCount(t)
+			res, body := env.passwordLogin(t, path)
+			if res.StatusCode != http.StatusUnauthorized || !strings.Contains(body, "invalid email or password") {
+				t.Fatalf("status = %d (%s), want the handler's own 401", res.StatusCode, body)
+			}
+			if res.Header.Get("Set-Cookie") != "" || strings.Contains(body, "access_token") {
+				t.Fatalf("a refused sign-in issued a credential: %s", body)
+			}
+			if got := env.sessionCount(t); got != before {
+				t.Fatalf("session rows %d -> %d", before, got)
+			}
+		})
 	}
 }
 

@@ -55,11 +55,11 @@ func (p *ssoOIDCPlugin) registerFederateStart(host plugin.PluginHost, api huma.A
 		if err != nil {
 			return nil, err
 		}
-		// A top-level navigation carries the Lax session cookie cross-site, so
-		// without this any page could start a handshake in an admin's name,
+		// A top-level navigation carries the Lax session cookie from anywhere,
+		// so without this any link could start a handshake in an admin's name,
 		// with an IdP and role of its choosing.
 		if host.Middleware().RefuseCrossSiteNavigation(r, au) {
-			return nil, huma.Error403Forbidden(middleware.CrossSiteWriteDetail)
+			return nil, huma.Error403Forbidden(middleware.CrossSiteNavigationDetail)
 		}
 		// idpBase is concatenated straight into the Location header at the
 		// bottom of this handler, and it arrived on the query string. Until
@@ -200,17 +200,17 @@ func (p *ssoOIDCPlugin) registerFederateReturn(host plugin.PluginHost, api huma.
 			return nil, err
 		}
 		binding := claimString(claims, "browser_binding")
+		if binding != "" {
+			// One return per start, whatever its outcome, so a refused or failed
+			// attempt leaves no binding cookie behind; the admin starts again.
+			if c := federationBindingCookie(auth.ClearLoginBindingCookie(cookieOptionsFromHost(host, r, 0), binding)); c != nil {
+				http.SetCookie(w, c)
+			}
+		}
 		if !federationReturnBound(r, au, binding) {
 			return nil, huma.Error403Forbidden("this federation handshake was not started in this browser; start it again")
 		}
-		finish := func() (*flowOutput, error) {
-			if binding != "" {
-				if c := federationBindingCookie(auth.ClearLoginBindingCookie(cookieOptionsFromHost(host, r, 0), binding)); c != nil {
-					http.SetCookie(w, c)
-				}
-			}
-			return &flowOutput{Status: http.StatusFound, Location: p.launchTarget(claims)}, nil
-		}
+		launch := &flowOutput{Status: http.StatusFound, Location: p.launchTarget(claims)}
 		idpBase := strings.TrimRight(claimString(claims, "idp_base"), "/")
 		if idpBase == "" {
 			return nil, huma.Error400BadRequest("federation request missing idp_base")
@@ -227,7 +227,7 @@ func (p *ssoOIDCPlugin) registerFederateReturn(host plugin.PluginHost, api huma.
 		if existing, lerr := host.Repo().ListSsoConnectionsByOrg(ctx, orgID); lerr == nil {
 			for _, c := range existing {
 				if cfg, derr := unmarshalOidcConfig(p.cfg.EncryptionKey, c.Config); derr == nil && cfg.DiscoveryURL == discovery {
-					return finish()
+					return launch, nil
 				}
 			}
 		}
@@ -252,7 +252,7 @@ func (p *ssoOIDCPlugin) registerFederateReturn(host plugin.PluginHost, api huma.
 		}); err != nil {
 			return nil, huma.Error500InternalServerError("seed connection: " + err.Error())
 		}
-		return finish()
+		return launch, nil
 	})
 }
 

@@ -45,6 +45,13 @@ func newHandshakeRig(t *testing.T, tweak func(*yauth.YAuthConfig)) *handshakeRig
 	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/auth/federate/redeem" {
 			redeems.Add(1)
+			var body struct{ Grant string }
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Grant == spentGrant {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "grant already used"})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]string{"client_id": "idp-cid", "client_secret": "idp-secret"})
 			return
 		}
@@ -112,8 +119,15 @@ func (h *handshakeRig) startURL() string {
 	return h.rp.URL + "/api/auth/sso/federate/start?" + url.Values{"idp": {h.idp.URL}, "name": {"central"}}.Encode()
 }
 
+// spentGrant is a grant the fake IdP refuses to redeem.
+const spentGrant = "spent-grant"
+
 func (h *handshakeRig) returnURL(signedReq string) string {
-	return h.rp.URL + "/api/auth/sso/federate/return?" + url.Values{"req": {signedReq}, "grant": {"one-time-grant"}}.Encode()
+	return h.returnURLWithGrant(signedReq, "one-time-grant")
+}
+
+func (h *handshakeRig) returnURLWithGrant(signedReq, grant string) string {
+	return h.rp.URL + "/api/auth/sso/federate/return?" + url.Values{"req": {signedReq}, "grant": {grant}}.Encode()
 }
 
 // adminBrowser is a cookie jar already holding the admin's session, so cookies
@@ -230,6 +244,35 @@ func TestFederateHandshake_CrossSiteNavigationSeedsNoConnection(t *testing.T) {
 	h.assertNothingSeeded(t)
 }
 
+// The same attack without a cross-site page: a navigation no page of this
+// deployment vouches for. Each case runs both legs in one cookie jar, the
+// admin's own browser, so the binding cookie cannot be what stops it.
+func TestFederateHandshake_NavigationNotVouchedForByThisDeploymentSeedsNoConnection(t *testing.T) {
+	cases := []struct {
+		name    string
+		headers map[string]string
+	}{
+		{"link opened from a mail or chat app", map[string]string{"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate"}},
+		{"plain link on a sibling subdomain", map[string]string{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate", "Referer": "https://blog.rp.test.example/post"}},
+		{"browser without Fetch Metadata following a foreign link", map[string]string{"Referer": "https://attacker.example/lure"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHandshakeRig(t, nil)
+			browser := h.adminBrowser(t)
+			q := url.Values{"idp": {h.idp.URL}, "default_role": {"admin"}, "jit": {"true"}}
+			res := navigate(t, browser, h.rp.URL+"/api/auth/sso/federate/start?"+q.Encode(), tc.headers)
+			if res.StatusCode != http.StatusForbidden {
+				t.Fatalf("start: expected 403, got %d Location=%q", res.StatusCode, res.Header.Get("Location"))
+			}
+			if c := bindingCookie(res); c != nil {
+				t.Fatalf("refused start must not set a binding cookie, got %s", c.Name)
+			}
+			h.assertNothingSeeded(t)
+		})
+	}
+}
+
 func TestFederateHandshake_BrowserStartAndReturnSeedsConnectionAndClearsBinding(t *testing.T) {
 	h := newHandshakeRig(t, nil)
 	browser := h.adminBrowser(t)
@@ -304,6 +347,42 @@ func TestFederateReturn_WithMismatchedBindingCookieSeedsNoConnection(t *testing.
 	h.assertNothingSeeded(t)
 }
 
+func TestFederateReturn_FailedReturnClearsBindingCookie(t *testing.T) {
+	h := newHandshakeRig(t, nil)
+	browser := h.adminBrowser(t)
+	start := navigate(t, browser, h.startURL(), sameOriginNav)
+	signedReq, set := signedRequestFrom(t, start), bindingCookie(start)
+
+	res := navigate(t, browser, h.returnURLWithGrant(signedReq, spentGrant), crossSiteNav)
+	if res.StatusCode != http.StatusBadGateway {
+		t.Fatalf("return with an unredeemable grant: expected 502, got %d", res.StatusCode)
+	}
+	cleared := bindingCookie(res)
+	if cleared == nil || cleared.Name != set.Name || cleared.MaxAge >= 0 {
+		t.Fatalf("a failed return must still clear the binding cookie %s, got %+v", set.Name, cleared)
+	}
+	conns, err := h.repo.ListAllSsoConnections(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(conns) != 0 {
+		t.Fatalf("a failed return must seed nothing, found %d", len(conns))
+	}
+}
+
+func TestFederateStart_SecureDeploymentKeepsBindingCookieLax(t *testing.T) {
+	h := newHandshakeRig(t, func(c *yauth.YAuthConfig) { c.CookieSecure = true })
+	plain := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res := navigate(t, plain, h.startURL(), withHeaders(sessionOnly(h.adminSess), sameOriginNav))
+	set := bindingCookie(res)
+	if set == nil {
+		t.Fatalf("browser start must set a binding cookie, got status %d", res.StatusCode)
+	}
+	if !set.Secure || set.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("on a Secure deployment the binding cookie should be Secure and SameSite=Lax, got Secure=%v SameSite=%v", set.Secure, set.SameSite)
+	}
+}
+
 // A handshake started by an API key carries no browser binding. It must not
 // be finishable through an admin's browser, or a leaked request could be
 // replayed against a logged-in admin; an API key can still finish it.
@@ -341,6 +420,14 @@ func TestFederateStart_CrossSiteNavigationHonoursOperatorAllowances(t *testing.T
 		res = navigate(t, h.adminBrowser(t), h.startURL(), withHeaders(crossSiteNav, map[string]string{"Referer": "https://other.example/"}))
 		if res.StatusCode != http.StatusForbidden {
 			t.Fatalf("unlisted origin: expected 403, got %d", res.StatusCode)
+		}
+	})
+	t.Run("console on an allow-listed sibling subdomain", func(t *testing.T) {
+		h := newHandshakeRig(t, func(c *yauth.YAuthConfig) { c.CrossSiteWrites.Origins = []string{"https://console.rp.test.example"} })
+		sameSiteNav := map[string]string{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate", "Referer": "https://console.rp.test.example/admin/sso"}
+		res := navigate(t, h.adminBrowser(t), h.startURL(), sameSiteNav)
+		if res.StatusCode != http.StatusFound || bindingCookie(res) == nil {
+			t.Fatalf("allow-listed sibling console: expected 302 with a binding cookie, got %d", res.StatusCode)
 		}
 	})
 	t.Run("cross-site writes switched off", func(t *testing.T) {

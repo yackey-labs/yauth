@@ -168,7 +168,7 @@ func (p *oauth2Plugin) grantAuthCode(host plugin.PluginHost, w http.ResponseWrit
 		return
 	}
 	if stored == nil {
-		p.revokeWhatSpentCodeMinted(r.Context(), host, codeHash)
+		p.revokeWhatSpentCodeMinted(r.Context(), host, codeHash, client.ClientID)
 		writeOAuthError(w, "invalid_grant", "authorization code is invalid or already used")
 		return
 	}
@@ -483,7 +483,10 @@ func (p *oauth2Plugin) mintTokens(
 // §4.1.2, RFC 9700 §4.5): when the code was already spent, the refresh family
 // and the access token it minted are revoked, on the assumption that one of
 // the two parties presenting it is an attacker. A code that never existed, or
-// that expired unused, finds nothing and writes nothing.
+// that expired unused, finds nothing and writes nothing. Nor does a code
+// presented by a client other than the one it was issued to: that client
+// could never have redeemed it, and must not be able to revoke another
+// client's tokens with a leaked spent code.
 //
 // A replay can race the first exchange and land before that exchange has
 // inserted its refresh token. The order of the two writes here, jti first and
@@ -491,9 +494,9 @@ func (p *oauth2Plugin) mintTokens(
 // checking the jti after its insert (grantAuthCode): either the check sees the
 // revoked jti and the exchange revokes its own family, or the check ran before
 // the jti write, so the insert did too and the family revocation catches it.
-func (p *oauth2Plugin) revokeWhatSpentCodeMinted(ctx context.Context, host plugin.PluginHost, codeHash string) {
+func (p *oauth2Plugin) revokeWhatSpentCodeMinted(ctx context.Context, host plugin.PluginHost, codeHash, presentingClientID string) {
 	spent, err := host.Repo().GetUsedAuthorizationCodeByHash(ctx, codeHash)
-	if err != nil || spent == nil {
+	if err != nil || spent == nil || spent.ClientID != presentingClientID {
 		return
 	}
 	_ = host.Repo().RevokeToken(ctx, spent.ID, p.cfg.AccessTTL)

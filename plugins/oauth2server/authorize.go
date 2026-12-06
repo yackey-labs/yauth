@@ -271,10 +271,11 @@ func (p *oauth2Plugin) handleConsent(host plugin.PluginHost) func(context.Contex
 		}
 		// The prompt may have sat open while an admin banned the client or
 		// removed the user from its assigned group; /authorize's answer is
-		// stale by then, so both are asked again before a code exists.
+		// stale by then, so both are asked again before a code exists. A
+		// banned client gets no redirect at all, as at /authorize: the
+		// browser is not sent anywhere the client controls.
 		if client.BannedAt != nil {
-			redirect := p.buildErrorRedirect(pending.RedirectURI, "access_denied", "client is banned", pending.State)
-			return &consentOutput{Body: authorizeRedirect{RedirectURL: redirect}}, nil
+			return nil, huma.Error400BadRequest("client is banned")
 		}
 		if client.EnforceGroupAssignment {
 			allowed, gerr := host.Repo().UserInAssignedGroup(ctx, client.ClientID, au.User.ID)

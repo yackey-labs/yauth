@@ -89,7 +89,7 @@ func TestConsent_RefusedOnceUserLeavesAssignedGroup(t *testing.T) {
 	}
 }
 
-func TestConsent_RefusedOnceClientBanned(t *testing.T) {
+func TestConsent_RefusedWithoutRedirectOnceClientBanned(t *testing.T) {
 	h := newHarness(t)
 	_, adminCookie := h.seedUser(t, "admin@idp.test", "admin")
 	_, userCookie := h.seedUser(t, "alice@idp.test", "user")
@@ -101,7 +101,7 @@ func TestConsent_RefusedOnceClientBanned(t *testing.T) {
 		t.Fatalf("ban: %d", st)
 	}
 	status, loc := h.answerConsent(t, userCookie, reqID, csrf, true)
-	if status == http.StatusOK && queryParam(loc, "code") != "" {
-		t.Fatalf("consent minted a code for a banned client: %s", loc)
+	if status != http.StatusBadRequest || loc != "" {
+		t.Fatalf("consent for a banned client: got %d redirecting to %q, want 400 and no redirect", status, loc)
 	}
 }

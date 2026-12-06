@@ -198,3 +198,26 @@ func TestCodeReplay_RacingTheFirstExchangeStillRevokes(t *testing.T) {
 		}
 	}
 }
+
+func TestCodeReplay_ByAnotherClientRevokesNothing(t *testing.T) {
+	h := newHarness(t)
+	_, adminCookie := h.seedUser(t, "admin@idp.test", "admin")
+	_, userCookie := h.seedUser(t, "alice@idp.test", "user")
+	const redirect = "https://app.example/cb"
+	cid, secret := h.confidentialClient(t, adminCookie, redirect, `["openid"]`)
+	otherCID, otherSecret := h.confidentialClient(t, adminCookie, redirect, `["openid"]`)
+
+	form, minted := h.codeFlow(t, userCookie, cid, secret, redirect)
+	form.Set("client_id", otherCID)
+	form.Set("client_secret", otherSecret)
+	if status, _ := h.postForm(t, "/api/auth/oauth/token", form, "", ""); status == http.StatusOK {
+		t.Fatal("another client redeemed the spent code")
+	}
+
+	if !h.introspectActive(t, cid, secret, minted.access) {
+		t.Fatal("another client revoked the code owner's access token by presenting the spent code")
+	}
+	if status, body := h.refreshStatus(t, cid, secret, minted.refresh); status != http.StatusOK {
+		t.Fatalf("another client revoked the code owner's refresh token by presenting the spent code: %d %v", status, body)
+	}
+}

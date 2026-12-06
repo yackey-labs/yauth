@@ -1395,6 +1395,20 @@ func (r *Repo) SetOAuth2ClientLaunchMetadata(ctx context.Context, clientID strin
 	return n > 0, nil
 }
 
+// SetOAuth2ClientRedirectURIsAndScopes replaces a client's redirect_uris and
+// scopes. A nil value leaves that column as it is.
+func (r *Repo) SetOAuth2ClientRedirectURIsAndScopes(ctx context.Context, clientID string, redirectURIs, scopes json.RawMessage) (bool, error) {
+	n, err := r.q.SetOAuth2ClientRedirectURIsAndScopes(ctx, pgxgen.SetOAuth2ClientRedirectURIsAndScopesParams{
+		ClientID:     clientID,
+		RedirectUris: jsonStringPtr(redirectURIs),
+		Scopes:       jsonStringPtr(scopes),
+	})
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // ListOAuth2ClientsWithBackchannelLogoutURI returns clients that registered a
 // back-channel logout endpoint (for logout_token fan-out).
 func (r *Repo) ListOAuth2ClientsWithBackchannelLogoutURI(ctx context.Context) ([]*domain.OAuth2Client, error) {

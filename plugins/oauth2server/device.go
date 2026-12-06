@@ -340,6 +340,13 @@ func (p *oauth2Plugin) grantDeviceCode(host plugin.PluginHost, w http.ResponseWr
 		writeOAuthError(w, "invalid_grant", "user is not permitted to authenticate")
 		return
 	}
+	// An admin may have removed one of the approved scopes from the client's
+	// registration since the device code was opened.
+	scopes := decodeScopes(dc.Scopes)
+	if !clientScopesAllowed(client, scopes) {
+		writeOAuthError(w, "invalid_grant", "device code carries a scope no longer registered for this client")
+		return
+	}
 	if err2 := host.Repo().UpdateDeviceCodeStatus(r.Context(), dc.ID, "consumed", dc.UserID); err2 != nil {
 		// The status update is a compare-and-swap: ErrNotFound means a
 		// concurrent poll already redeemed (or the code vanished). That is
@@ -352,7 +359,6 @@ func (p *oauth2Plugin) grantDeviceCode(host plugin.PluginHost, w http.ResponseWr
 		return
 	}
 
-	scopes := decodeScopes(dc.Scopes)
 	resp, err3 := p.mintTokens(r.Context(), host, client, user, scopes, nil, dc.ID)
 	if err3 != nil {
 		writeOAuthError(w, "server_error", "unable to issue tokens")

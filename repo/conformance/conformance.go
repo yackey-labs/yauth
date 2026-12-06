@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -1680,6 +1681,65 @@ var oauth2ClientCases = []testCase{
 		}
 		// Unknown client → ok=false.
 		ok, err = r.SetOAuth2ClientLaunchMetadata(ctx(), "nope", ptr("https://y/z"), nil, nil)
+		if err != nil || ok {
+			t.Fatalf("unknown client: ok=%v err=%v", ok, err)
+		}
+	}},
+	{"set_redirect_uris_and_scopes", func(t *testing.T, r repo.Repository) {
+		now := nowUTC()
+		_ = r.CreateOAuth2Client(ctx(), domain.NewOAuth2Client{
+			ID: "c1", ClientID: "client_rs",
+			RedirectURIs: json.RawMessage(`["https://a.example/cb"]`),
+			GrantTypes:   json.RawMessage(`["authorization_code"]`),
+			Scopes:       json.RawMessage(`["openid","read"]`),
+			CreatedAt:    now,
+		})
+		decode := func(raw json.RawMessage) []string {
+			var out []string
+			if err := json.Unmarshal(raw, &out); err != nil {
+				t.Fatalf("decode %s: %v", raw, err)
+			}
+			return out
+		}
+		check := func(step string, wantRedirects, wantScopes []string) {
+			t.Helper()
+			got, err := r.GetOAuth2ClientByClientID(ctx(), "client_rs")
+			if err != nil || got == nil {
+				t.Fatalf("%s: get: %+v err=%v", step, got, err)
+			}
+			if gr := decode(got.RedirectURIs); !slices.Equal(gr, wantRedirects) {
+				t.Fatalf("%s: redirect_uris = %v, want %v", step, gr, wantRedirects)
+			}
+			if gs := decode(got.Scopes); !slices.Equal(gs, wantScopes) {
+				t.Fatalf("%s: scopes = %v, want %v", step, gs, wantScopes)
+			}
+		}
+
+		ok, err := r.SetOAuth2ClientRedirectURIsAndScopes(ctx(), "client_rs", json.RawMessage(`["https://b.example/cb"]`), nil)
+		if err != nil || !ok {
+			t.Fatalf("set redirect_uris: ok=%v err=%v", ok, err)
+		}
+		check("redirect_uris only", []string{"https://b.example/cb"}, []string{"openid", "read"})
+
+		ok, err = r.SetOAuth2ClientRedirectURIsAndScopes(ctx(), "client_rs", nil, json.RawMessage(`["openid"]`))
+		if err != nil || !ok {
+			t.Fatalf("set scopes: ok=%v err=%v", ok, err)
+		}
+		check("scopes only", []string{"https://b.example/cb"}, []string{"openid"})
+
+		ok, err = r.SetOAuth2ClientRedirectURIsAndScopes(ctx(), "client_rs", json.RawMessage(`[]`), json.RawMessage(`["openid","write"]`))
+		if err != nil || !ok {
+			t.Fatalf("set both: ok=%v err=%v", ok, err)
+		}
+		check("both", []string{}, []string{"openid", "write"})
+
+		ok, err = r.SetOAuth2ClientRedirectURIsAndScopes(ctx(), "client_rs", nil, nil)
+		if err != nil || !ok {
+			t.Fatalf("set neither: ok=%v err=%v", ok, err)
+		}
+		check("neither", []string{}, []string{"openid", "write"})
+
+		ok, err = r.SetOAuth2ClientRedirectURIsAndScopes(ctx(), "nope", json.RawMessage(`["https://c.example/cb"]`), nil)
 		if err != nil || ok {
 			t.Fatalf("unknown client: ok=%v err=%v", ok, err)
 		}

@@ -10,6 +10,12 @@ UPDATE yauth_oauth2_clients
 SET initiate_login_uri = $2, client_uri = $3, logo_uri = $4
 WHERE client_id = $1;
 
+-- name: SetOAuth2ClientRedirectURIsAndScopes :execrows
+UPDATE yauth_oauth2_clients
+SET redirect_uris = COALESCE(sqlc.narg('redirect_uris'), redirect_uris),
+    scopes = COALESCE(sqlc.narg('scopes'), scopes)
+WHERE client_id = sqlc.arg('client_id');
+
 -- name: SetOAuth2ClientLogout :execrows
 UPDATE yauth_oauth2_clients
 SET post_logout_redirect_uris = $2, backchannel_logout_uri = $3, backchannel_logout_session_required = $4

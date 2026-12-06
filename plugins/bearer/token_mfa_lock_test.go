@@ -16,7 +16,7 @@
 // onSucceeded, which resets failed_count and calls AutoUnlockAccount.
 //
 // So the banked challenge yields a full access+refresh pair for an account
-// that /token itself is refusing with 429, and the lock is gone afterwards.
+// that /token itself is refusing, and the lock is gone afterwards.
 // /mfa/verify has the identical shape on the cookie path (see
 // plugins/mfa/account_lock_test.go).
 //
@@ -67,8 +67,8 @@ func TestTokenMFA_HonoursAccountLock(t *testing.T) {
 	res := s.post(t, http.DefaultClient, "/api/auth/token", map[string]string{
 		"email": testEmail, "password": testPassword,
 	})
-	if res.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("precondition: /token with the correct password got %d, want 429 (%s)", res.StatusCode, drain(res))
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("precondition: /token with the correct password got %d, want the locked-account 401 (%s)", res.StatusCode, drain(res))
 	}
 	res.Body.Close()
 
@@ -96,8 +96,8 @@ func TestTokenMFA_HonoursAccountLock(t *testing.T) {
 	res = s.post(t, http.DefaultClient, "/api/auth/token", map[string]string{
 		"email": testEmail, "password": testPassword,
 	})
-	if res.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("after the MFA exchange the lock was gone: /token got %d, want 429 — lockout.onSucceeded cleared the counter for a login it should never have seen (%s)",
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("after the MFA exchange the lock was gone: /token got %d, want 401 — lockout.onSucceeded cleared the counter for a login it should never have seen (%s)",
 			res.StatusCode, drain(res))
 	}
 	res.Body.Close()

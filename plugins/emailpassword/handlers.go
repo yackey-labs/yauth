@@ -218,7 +218,6 @@ func (p *emailPasswordPlugin) noticeAccountExists(ctx context.Context, host plug
 	})
 }
 
-
 type registerRequest struct {
 	Email       string   `json:"email,omitempty"`
 	Password    string   `json:"password,omitempty"`

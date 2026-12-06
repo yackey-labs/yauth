@@ -854,7 +854,7 @@ attacker's budget:
 
 | Operation | Default | Routes |
 | --- | --- | --- |
-| `login` | 10 / 60s | `POST /login`, `POST /token` |
+| `login` | 10 / 60s | `POST /login`, `POST /token`, `POST /change-password` |
 | `register` | 10 / 60s | `POST /register` |
 | `forgot_password` | 5 / 60s | `POST /forgot-password` |
 | `magic_link_send` | 5 / 60s | `POST /magic-link/send` |
@@ -886,8 +886,17 @@ X-RateLimit-Remaining: 0
 `retry_after` duplicates the header because `Retry-After` and `X-RateLimit-*`
 are not CORS-safelisted response headers — a browser client on another origin
 can only read the body. Match on `detail` to tell this apart from the *other*
-429 these routes emit: the lockout plugin's `Account locked`, which means the
-account is locked, not that the caller is going too fast.
+429 some of these routes emit: the lockout plugin's `Account locked`, which
+means the account is locked, not that the caller is going too fast. Lockout
+says so only to a caller who has already proved who they are — a session at
+`/change-password`, a challenge at `/mfa/verify` or `/token/mfa`, a magic
+link, a passkey, an external IdP. The anonymous `POST /login` and
+`POST /token` answer a locked account with the same `401` `invalid email or
+password` an unknown address gets, even for the right password, because
+locking an address takes only a few wrong guesses and a distinct answer would
+tell anyone which addresses have accounts. The account can still be unlocked
+with `POST /account/request-unlock`, which answers the same way whether or
+not the address exists.
 
 **This body was `text/plain` "Too Many Requests" through v0.44.0.** A client
 that parsed it as text, or that called `JSON.parse` only after checking

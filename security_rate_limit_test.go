@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"strconv"
 	"testing"
@@ -320,18 +321,20 @@ func TestRateLimitFor_ResolvesConfigOverPluginDefaults(t *testing.T) {
 	}
 }
 
-// POST /login can answer 429 for TWO unrelated reasons: the per-IP fixed-window
-// limiter ("you are going too fast") and the lockout plugin's
-// events.Block(429, "Account locked") ("this account is locked"). The lockout
-// one has always rendered through huma.NewError as RFC 9457 problem+json; the
-// limiter's used to be text/plain "Too Many Requests". One route, one status
-// code, two incompatible bodies — a client could not even special-case 429,
-// because the body shape depended on which of the two tripped.
+// The routes that check a password can answer 429 for TWO unrelated reasons:
+// the per-IP fixed-window limiter ("you are going too fast") and the lockout
+// plugin's events.Block(429, "Account locked") ("this account is locked"). The
+// lockout one has always rendered through huma.NewError as RFC 9457
+// problem+json; the limiter's used to be text/plain "Too Many Requests". One
+// status code, two incompatible bodies — a client could not even special-case
+// 429, because the body shape depended on which of the two tripped.
 //
 // Both are problem+json now. This drives the real, fully wired stack (not the
 // middleware in isolation) and asserts every 429 it can produce parses as the
-// same {title,status,detail} envelope with the documented content type.
-func TestRateLimit_BothLoginRefusalsAreProblemJSON(t *testing.T) {
+// same {title,status,detail} envelope with the documented content type. The
+// lockout 429 is read off /change-password, which shares /login's limiter:
+// anonymous /login answers a locked account with the unknown-address 401.
+func TestRateLimit_BothPasswordCheckRefusalsAreProblemJSON(t *testing.T) {
 	type problem struct {
 		Title      string `json:"title"`
 		Status     int    `json:"status"`
@@ -400,9 +403,10 @@ func TestRateLimit_BothLoginRefusalsAreProblemJSON(t *testing.T) {
 		}
 	})
 
-	// (b) lockout, on the same route, with the limiter disabled so only the
-	// lockout path can produce the 429. It already rendered as problem+json;
-	// this pins that the limiter now MATCHES it rather than the reverse.
+	// (b) lockout, on the login bucket's session route, with the limiter
+	// disabled so only the lockout path can produce the 429. It already
+	// rendered as problem+json; this pins that the limiter now MATCHES it
+	// rather than the reverse.
 	t.Run("account lockout", func(t *testing.T) {
 		srv, done := ratedServer(t, yauth.RateLimitConfig{Login: rule(0, time.Minute)})
 		defer done()
@@ -417,23 +421,46 @@ func TestRateLimit_BothLoginRefusalsAreProblemJSON(t *testing.T) {
 		}
 		reg.Body.Close()
 
+		jar, _ := cookiejar.New(nil)
+		session := &http.Client{Jar: jar}
+		post := func(path string, body any) *http.Response {
+			buf, _ := json.Marshal(body)
+			req, _ := http.NewRequest(http.MethodPost, srv.URL+path, bytes.NewReader(buf))
+			req.Header.Set("Content-Type", "application/json")
+			res, err := session.Do(req)
+			if err != nil {
+				t.Fatalf("POST %s: %v", path, err)
+			}
+			return res
+		}
+		if res := post("/api/auth/login", map[string]string{"email": email, "password": pw}); res.StatusCode != http.StatusOK {
+			t.Fatalf("login: got %d", res.StatusCode)
+		} else {
+			res.Body.Close()
+		}
+
 		// lockout.Config.MaxAttempts defaults to 5.
 		var res *http.Response
 		for i := range 8 {
-			res = postLogin(t, srv, email, "WRONG-bad-password-1!Z")
+			res = post("/api/auth/change-password", map[string]string{
+				"current_password": "WRONG-bad-password-1!Z",
+				"new_password":     "another sufficient password 12!Z",
+			})
 			if res.StatusCode == http.StatusTooManyRequests {
 				break
 			}
 			res.Body.Close()
 			res = nil
 			if i == 7 {
-				t.Fatal("lockout never tripped in 8 failed logins")
+				t.Fatal("lockout never tripped in 8 wrong current passwords")
 			}
 		}
 		if res == nil {
 			t.Fatal("lockout never tripped")
 		}
-		decode(t, "lockout", res)
+		if p := decode(t, "lockout", res); p.Detail != "Account locked" {
+			t.Errorf("lockout detail = %q, want %q", p.Detail, "Account locked")
+		}
 	})
 }
 

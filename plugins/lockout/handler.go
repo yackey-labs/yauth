@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/yackey-labs/yauth/auth"
 	"github.com/yackey-labs/yauth/domain"
 	"github.com/yackey-labs/yauth/events"
 	"github.com/yackey-labs/yauth/plugin"
@@ -64,7 +65,7 @@ func (h *loginEventHandler) onAttempt(ctx context.Context, e events.AuthEvent) (
 		return events.Continue(), nil
 	}
 	if lock.LockedUntil != nil && lock.LockedUntil.UTC().After(time.Now().UTC()) {
-		return events.Block(http.StatusTooManyRequests, "Account locked"), nil
+		return lockedDecision(e), nil
 	}
 	// If the lock window has elapsed, clear it lazily and reset counter
 	// so this login can proceed clean — but only when AutoUnlock is on.
@@ -72,13 +73,42 @@ func (h *loginEventHandler) onAttempt(ctx context.Context, e events.AuthEvent) (
 	// timer alone is not enough to clear the lock.
 	if lock.LockedUntil != nil {
 		if !h.cfg.autoUnlock() {
-			return events.Block(http.StatusTooManyRequests, "Account locked"), nil
+			return lockedDecision(e), nil
 		}
 		now := time.Now().UTC()
 		_ = h.host.Repo().AutoUnlockAccount(ctx, lock.ID, now)
 		_ = h.host.Repo().ResetAccountLockFailedCount(ctx, lock.ID, now)
 	}
 	return events.Continue(), nil
+}
+
+// unprovenLoginRefusal is the refusal the anonymous email+password logins
+// (email-password's /login, bearer's /token) give an unknown address or a
+// wrong password. A locked account is refused with exactly this to a caller
+// who has proved nothing.
+const unprovenLoginRefusal = "invalid email or password"
+
+// lockedDecision is how a locked account is refused, which depends on what
+// the caller has proved.
+//
+// A login.attempt that carries a UserID comes from a flow that has already
+// established the identity — a session, a consumed link, a passkey, an
+// external IdP — so telling that caller the account is locked reveals
+// nothing and explains the refusal.
+//
+// A login.attempt that names the account only by an email the caller typed
+// comes from an anonymous password login. Locking an account takes nothing
+// but a few wrong guesses at its address, so a distinct "Account locked"
+// there tells anyone which addresses have accounts. That caller gets the
+// unknown-address answer instead, after the same Argon2id work that branch
+// pays, so neither the body nor the response time differs. The right password
+// is refused the same way: the lock still holds, it is just not announced.
+func lockedDecision(e events.AuthEvent) events.Decision {
+	if e.UserID != nil && *e.UserID != "" {
+		return events.Block(http.StatusTooManyRequests, "Account locked")
+	}
+	_ = auth.DummyVerify("")
+	return events.Block(http.StatusUnauthorized, unprovenLoginRefusal)
 }
 
 // onFailed increments the failed counter and triggers a lock when the

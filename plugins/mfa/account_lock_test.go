@@ -143,8 +143,10 @@ func assertLoginRefused(t *testing.T, cl *http.Client, url string) {
 		"email":    testEmail,
 		"password": testPassword,
 	})
-	if res.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("precondition: /login on the locked account got %d, want 429 (%s)", res.StatusCode, drain(res))
+	// The anonymous login refuses a locked account with the unknown-address
+	// 401 even for the right password; an unlocked account would get 200.
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("precondition: /login with the right password on the locked account got %d, want 401 (%s)", res.StatusCode, drain(res))
 	}
 	res.Body.Close()
 }

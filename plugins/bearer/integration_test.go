@@ -360,10 +360,20 @@ func TestTokenLogin_LockoutApplies(t *testing.T) {
 	res := s.post(t, http.DefaultClient, "/api/auth/token", map[string]string{
 		"email": testEmail, "password": testPassword,
 	})
-	if res.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("locked account: expected 429, got %d (%s)", res.StatusCode, drain(res))
+	locked := res.StatusCode
+	lockedBody := drain(res)
+	if locked != http.StatusUnauthorized {
+		t.Fatalf("locked account with the right password: expected 401, got %d (%s)", locked, lockedBody)
 	}
-	res.Body.Close()
+
+	// The refusal must be exactly what an address with no account gets, or
+	// the lock tells an anonymous caller the address is registered.
+	res = s.post(t, http.DefaultClient, "/api/auth/token", map[string]string{
+		"email": "nobody@example.com", "password": testPassword,
+	})
+	if unknownBody := drain(res); res.StatusCode != locked || unknownBody != lockedBody {
+		t.Fatalf("locked account answered %d %s; an unknown address answers %d %s", locked, lockedBody, res.StatusCode, unknownBody)
+	}
 }
 
 // --- lockout state across a stepped-up login -----------------------------
@@ -547,12 +557,13 @@ func TestLockout_CountsWrongTOTPCodes_Bearer(t *testing.T) {
 	}
 
 	// Two wrong codes is the threshold: the account is locked, and the
-	// correct password no longer even reaches the step-up.
+	// correct password no longer even reaches the step-up (401, not the
+	// 200 challenge).
 	res := s.post(t, http.DefaultClient, "/api/auth/token", map[string]string{
 		"email": testEmail, "password": testPassword,
 	})
-	if res.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("MFA brute force went unthrottled: expected 429, got %d (%s)", res.StatusCode, drain(res))
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("MFA brute force went unthrottled: expected 401, got %d (%s)", res.StatusCode, drain(res))
 	}
 	res.Body.Close()
 }
@@ -583,8 +594,8 @@ func TestLockout_CountsWrongTOTPCodes_Cookie(t *testing.T) {
 	res := s.post(t, cl, "/api/auth/login", map[string]string{
 		"email": testEmail, "password": testPassword,
 	})
-	if res.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("MFA brute force went unthrottled: expected 429, got %d (%s)", res.StatusCode, drain(res))
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("MFA brute force went unthrottled: expected 401, got %d (%s)", res.StatusCode, drain(res))
 	}
 	res.Body.Close()
 }

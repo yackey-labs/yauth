@@ -167,13 +167,14 @@ func TestLockout_ThresholdAndCooldown(t *testing.T) {
 		res.Body.Close()
 	}
 
-	// 4th attempt — even with the correct password — must be blocked 429.
+	// 4th attempt — even with the correct password — must be refused, with
+	// the same 401 an unknown address gets.
 	res = postJSON(t, c, srv.URL+"/api/auth/login", map[string]string{
 		"email":    email,
 		"password": pw,
 	})
-	if res.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("post-threshold attempt: expected 429, got %d (%s)", res.StatusCode, drain(res))
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("post-threshold attempt: expected 401, got %d (%s)", res.StatusCode, drain(res))
 	}
 	res.Body.Close()
 
@@ -219,8 +220,8 @@ func TestUnlock_TokenClearsLock(t *testing.T) {
 		"email":    email,
 		"password": pw,
 	})
-	if res.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("expected lock 429, got %d", res.StatusCode)
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected the locked account to refuse the correct password with 401, got %d", res.StatusCode)
 	}
 	res.Body.Close()
 
@@ -347,8 +348,8 @@ func TestLockout_AutoUnlockFalseRequiresExplicitUnlock(t *testing.T) {
 	res = postJSON(t, c, srv.URL+"/api/auth/login", map[string]string{
 		"email": email, "password": pw,
 	})
-	if res.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("expected still-locked 429, got %d (%s)", res.StatusCode, drain(res))
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected still-locked 401, got %d (%s)", res.StatusCode, drain(res))
 	}
 	res.Body.Close()
 

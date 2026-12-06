@@ -140,6 +140,12 @@ type Config struct {
 	// service stay refused even when this is true. Set it for an RP that runs
 	// in the same cluster as yauth, or in development.
 	AllowPrivateBackchannelLogoutURI bool
+	// BackchannelLogoutHTTPClient, when set, delivers logout_tokens in place
+	// of the default guarded client, and is used as given: its proxy,
+	// redirect and address policy are the operator's. The default client
+	// dials directly and ignores HTTPS_PROXY, so a deployment whose egress
+	// must go through a proxy sets this.
+	BackchannelLogoutHTTPClient *http.Client
 	// BackchannelLogoutTimeout bounds each OIDC Back-Channel Logout delivery
 	// (the OP→RP logout_token POST). Default: 5s. Delivery is best-effort and
 	// asynchronous; this only caps how long a single attempt may hang.
@@ -241,7 +247,7 @@ func New(cfg Config) plugin.Plugin {
 		cfg:       cfg,
 		pending:   map[string]*pendingRequest{},
 		jwks:      map[string]*jwksEntry{},
-		bclClient: newBackchannelLogoutClient(cfg.AllowPrivateBackchannelLogoutURI),
+		bclClient: newBackchannelLogoutClient(cfg),
 	}
 }
 

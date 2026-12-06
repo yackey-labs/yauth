@@ -3,6 +3,7 @@ package oauth2server
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -85,7 +86,7 @@ func (p *oauth2Plugin) fanOutBackchannelLogout(host plugin.PluginHost, userID st
 		}
 		uri := *client.BackchannelLogoutURI
 		clientID := client.ClientID
-		go p.deliverLogoutToken(uri, clientID, token)
+		go p.deliverLogoutToken(host.Logger(), uri, clientID, token)
 	}
 }
 
@@ -136,15 +137,22 @@ func (p *oauth2Plugin) signLogoutToken(host plugin.PluginHost, audience, userID 
 // DCR included, so delivery goes through the shared egress guard: private and
 // loopback addresses only with AllowPrivateBackchannelLogoutURI, link-local
 // (the cloud metadata service) never, and no redirects, so a public endpoint
-// cannot bounce the POST somewhere internal. The per-delivery deadline is the
-// context in deliverLogoutToken.
-func newBackchannelLogoutClient(allowPrivate bool) *http.Client {
-	return safehttp.Client(allowPrivate, 0, 0)
+// cannot bounce the POST somewhere internal. The guard dials directly and
+// ignores proxy settings; an operator whose egress needs a proxy supplies
+// BackchannelLogoutHTTPClient and owns its policy. The per-delivery deadline
+// is the context in deliverLogoutToken.
+func newBackchannelLogoutClient(cfg Config) *http.Client {
+	if cfg.BackchannelLogoutHTTPClient != nil {
+		return cfg.BackchannelLogoutHTTPClient
+	}
+	return safehttp.Client(cfg.AllowPrivateBackchannelLogoutURI, 0, 0)
 }
 
 // deliverLogoutToken POSTs the logout_token to the RP's back-channel logout
-// endpoint as application/x-www-form-urlencoded (OIDC BCL §2.5). Best-effort.
-func (p *oauth2Plugin) deliverLogoutToken(endpoint, clientID, token string) {
+// endpoint as application/x-www-form-urlencoded (OIDC BCL §2.5). Best-effort:
+// a delivery that fails or is not answered 2xx is not retried, but it is
+// logged, because the RP keeps its session for the offboarded user.
+func (p *oauth2Plugin) deliverLogoutToken(logger *slog.Logger, endpoint, clientID, token string) {
 	ctx, cancel := context.WithTimeout(context.Background(), p.cfg.BackchannelLogoutTimeout)
 	defer cancel()
 
@@ -152,6 +160,7 @@ func (p *oauth2Plugin) deliverLogoutToken(endpoint, clientID, token string) {
 	form.Set("logout_token", token)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
+		logger.Warn("oauth2: back-channel logout not delivered", "client_id", clientID, "err", err)
 		if bclDeliveryHook != nil {
 			bclDeliveryHook(clientID, 0, err)
 		}
@@ -161,12 +170,16 @@ func (p *oauth2Plugin) deliverLogoutToken(endpoint, clientID, token string) {
 
 	resp, err := p.bclClient.Do(req)
 	if err != nil {
+		logger.Warn("oauth2: back-channel logout not delivered", "client_id", clientID, "err", err)
 		if bclDeliveryHook != nil {
 			bclDeliveryHook(clientID, 0, err)
 		}
 		return
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		logger.Warn("oauth2: back-channel logout refused by the client", "client_id", clientID, "status", resp.StatusCode)
+	}
 	if bclDeliveryHook != nil {
 		bclDeliveryHook(clientID, resp.StatusCode, nil)
 	}

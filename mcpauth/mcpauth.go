@@ -54,6 +54,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 
 	yauth "github.com/yackey-labs/yauth"
@@ -90,13 +91,14 @@ type Config struct {
 
 	// Scopes is the app's scope catalog: the single source of truth for which
 	// scopes this resource understands and what each one means. When set,
-	// Mount advertises the scope names in BOTH the protected-resource metadata
-	// (scopes_supported) and the proxied authorization-server metadata
-	// (scopes_supported is overridden, replacing yauth's generic
-	// openid/email/profile default). HTMLConsentHandler renders each scope's
-	// Description so the user sees plain language, not raw scope strings — and
-	// the same catalog, mirrored in TS, feeds the SPA ConsentScreen's
-	// scopeDescriptions. Different apps just pass a different catalog. Optional.
+	// Mount advertises the scope names alone in the protected-resource
+	// metadata (scopes_supported), and appends them to yauth's own
+	// scopes_supported (openid, email, profile, groups) in the proxied RFC
+	// 8414 and OIDC discovery documents, each scope listed once.
+	// HTMLConsentHandler renders each scope's Description so the user sees
+	// plain language, not raw scope strings — and the same catalog, mirrored
+	// in TS, feeds the SPA ConsentScreen's scopeDescriptions. Different apps
+	// just pass a different catalog. Optional.
 	Scopes []Scope
 
 	// ResourceName, when set, is echoed in the protected-resource metadata's
@@ -224,6 +226,12 @@ func protectedResource(cfg Config) http.HandlerFunc {
 // authorization_endpoint to the in-app consent route so browser-driven flows
 // (MCP clients AND OIDC relying parties) render the consent UI instead of
 // receiving yauth's raw JSON consent payload.
+//
+// The app's scope catalog is appended to yauth's scopes_supported rather than
+// replacing it: both documents describe yauth's authorization server, and an
+// OIDC relying party configured from the root issuer must still find openid,
+// email, profile and groups there. MCP clients choose scopes from the
+// protected-resource metadata, which lists the catalog alone.
 func wellKnownMetadata(yaRouter http.Handler, cfg Config, internalPath string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		status, _, body := proxyFetch(yaRouter, r, internalPath)
@@ -243,10 +251,15 @@ func wellKnownMetadata(yaRouter http.Handler, cfg Config, internalPath string) h
 			authz := cfg.originFor(r) + "/" + strings.TrimLeft(cfg.ConsentPath, "/")
 			doc["authorization_endpoint"], _ = json.Marshal(authz)
 		}
-		// Advertise the app's scope catalog in place of yauth's generic
-		// openid/email/profile default so clients request the right scopes.
 		if names := cfg.scopeNames(); len(names) > 0 {
-			doc["scopes_supported"], _ = json.Marshal(names)
+			var scopes []string
+			_ = json.Unmarshal(doc["scopes_supported"], &scopes)
+			for _, n := range names {
+				if !slices.Contains(scopes, n) {
+					scopes = append(scopes, n)
+				}
+			}
+			doc["scopes_supported"], _ = json.Marshal(scopes)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")

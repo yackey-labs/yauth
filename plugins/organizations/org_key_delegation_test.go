@@ -137,6 +137,25 @@ func TestOrgAdminPersonCanRevokeAKeyHoldingPermissionsTheAdminRoleLacks(t *testi
 	}
 }
 
+func TestOrgAdminPersonCannotMintAKeyWithARoleHoldingPermissionsTheAdminRoleLacks(t *testing.T) {
+	f := seedOrgFixture(t)
+	admin := seedIDORUser(t, f.repo, "admin-"+uuid.NewString()[:8]+"@acme.test")
+	seedMember(t, f.repo, f.orgID, admin.ID, auth.RoleAdmin)
+	base := "/organizations/" + f.orgID + "/api-keys"
+
+	srv := newServerFor(t, admin, f.repo)
+	if status, body := callStatus(t, http.MethodPost, srv.URL+base,
+		map[string]any{"name": "finance", "role": auth.RoleBillingAdmin}); status != http.StatusForbidden {
+		t.Errorf("admin minting a billing_admin key = %d, want 403; body=%s", status, body)
+	}
+
+	owner := newServerFor(t, f.owner, f.repo)
+	if status, body := callStatus(t, http.MethodPost, owner.URL+base,
+		map[string]any{"name": "finance", "role": auth.RoleBillingAdmin}); status != http.StatusCreated {
+		t.Errorf("owner minting a billing_admin key = %d, want 201; body=%s", status, body)
+	}
+}
+
 func TestOrgKeyCannotHandOnAnApplicationScopeItDoesNotHold(t *testing.T) {
 	f := seedOrgFixture(t)
 	base := "/organizations/" + f.orgID

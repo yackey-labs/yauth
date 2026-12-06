@@ -49,7 +49,9 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"strings"
 	"syscall"
 	"time"
 
@@ -139,7 +141,7 @@ var (
 // broadcast/reserved) because the original set let an AAAA record or a
 // 100.64.x.x target past the deny-by-default dial path on dual-stack hosts.
 func IsPrivateIP(addr string) bool {
-	ip := net.ParseIP(addr)
+	ip := parseIP(addr)
 	if ip == nil {
 		return false
 	}
@@ -174,22 +176,77 @@ func IsPrivateIP(addr string) bool {
 // Linux and exists only as a bypass.
 //
 // A NAT64 address is judged by the IPv4 address it embeds, since a NAT64
-// gateway connects to exactly that address.
+// gateway connects to exactly that address (see nat64ReachesAlwaysDenied).
 //
 // Note that this is applied only by Client — callers that use DialContext
 // directly (oauth2server's development escape hatch for a loopback jwks_uri)
 // keep their existing all-or-nothing meaning.
 func IsAlwaysDeniedIP(addr string) bool {
-	ip := net.ParseIP(addr)
+	ip := parseIP(addr)
 	if ip == nil {
 		return false
 	}
 	if v4 := ip.To4(); v4 != nil {
-		ip = v4
-	} else if nat64WellKnown.Contains(ip) || nat64LocalUse.Contains(ip) {
-		ip = ip[12:16]
+		return isAlwaysDeniedIPv4(v4)
 	}
-	return alwaysDeniedLinkLocal.Contains(ip) || alwaysDeniedUnspecified.Contains(ip) || ip.IsLinkLocalUnicast()
+	return ip.IsLinkLocalUnicast() || nat64ReachesAlwaysDenied(ip)
+}
+
+func isAlwaysDeniedIPv4(v4 net.IP) bool {
+	return alwaysDeniedLinkLocal.Contains(v4) || alwaysDeniedUnspecified.Contains(v4)
+}
+
+func isNAT64(ip net.IP) bool {
+	return nat64WellKnown.Contains(ip) || nat64LocalUse.Contains(ip)
+}
+
+// nat64ReachesAlwaysDenied reports whether the IPv4 address that the IPv6
+// address ip embeds under RFC 6052 is always denied.
+//
+// The well-known prefix is always a /96. The local-use /48 may be split into
+// gateway prefixes of /48, /56, /64 or /96, each placing the IPv4 address at a
+// different offset around the reserved byte 8, and the guard cannot know which
+// one the gateway uses, so it reads all of them. Any reading in the link-local
+// range is refused. The zero subnet and suffix bits of an ordinary address
+// read as 0.x.x.x in some other layout, so the unspecified range is refused
+// only when every reading falls in it.
+func nat64ReachesAlwaysDenied(ip net.IP) bool {
+	if nat64WellKnown.Contains(ip) {
+		return isAlwaysDeniedIPv4(ip[12:16])
+	}
+	if !nat64LocalUse.Contains(ip) {
+		return false
+	}
+	readings := []net.IP{
+		{ip[6], ip[7], ip[9], ip[10]},   // /48
+		{ip[7], ip[9], ip[10], ip[11]},  // /56
+		{ip[9], ip[10], ip[11], ip[12]}, // /64
+		ip[12:16],                       // /96
+	}
+	everyReadingUnspecified := true
+	for _, v4 := range readings {
+		if alwaysDeniedLinkLocal.Contains(v4) {
+			return true
+		}
+		everyReadingUnspecified = everyReadingUnspecified && alwaysDeniedUnspecified.Contains(v4)
+	}
+	return everyReadingUnspecified
+}
+
+// parseIP parses an IP literal, ignoring any zone ("fe80::1%eth0",
+// "169.254.169.254%lo"): the zone only selects the interface, so the address
+// alone decides where the connection goes. Go's resolver hands a zoned literal
+// back unchanged, and turns a zoned IPv4-mapped literal into a zoned IPv4 one,
+// which neither net.ParseIP nor netip.ParseAddr accepts.
+func parseIP(addr string) net.IP {
+	if i := strings.IndexByte(addr, '%'); i >= 0 {
+		addr = addr[:i]
+	}
+	a, err := netip.ParseAddr(addr)
+	if err != nil {
+		return nil
+	}
+	return net.IP(a.AsSlice())
 }
 
 // DialContext returns a DialContext function that rejects connections to
@@ -273,18 +330,7 @@ func Client(allowPrivate bool, timeout time.Duration, maxRedirects int) *http.Cl
 		// resolution with the address actually being connected to, so it is
 		// rebinding-proof for the same reason DialContext is.
 		nd := defaultDialer()
-		nd.Control = func(_, address string, _ syscall.RawConn) error {
-			host, _, err := net.SplitHostPort(address)
-			if err != nil {
-				host = address
-			}
-			if IsAlwaysDeniedIP(host) {
-				return fmt.Errorf("safehttp: refusing to connect to link-local address %s "+
-					"(the cloud metadata service is never a valid destination, even with "+
-					"private destinations allowed)", host)
-			}
-			return nil
-		}
+		nd.Control = refuseAlwaysDeniedAddress
 		transport.DialContext = nd.DialContext
 	} else {
 		transport = Transport()
@@ -304,6 +350,30 @@ func Client(allowPrivate bool, timeout time.Duration, maxRedirects int) *http.Cl
 			return nil
 		},
 	}
+}
+
+// refuseAlwaysDeniedAddress is the net.Dialer Control hook that enforces the
+// IsAlwaysDeniedIP floor on the address actually being connected to.
+func refuseAlwaysDeniedAddress(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		host = address
+	}
+	if IsAlwaysDeniedIP(host) {
+		return fmt.Errorf("safehttp: refusing to connect to %s: %s, which is never a valid "+
+			"destination, even with private destinations allowed", host, alwaysDeniedReason(host))
+	}
+	return nil
+}
+
+// alwaysDeniedReason says what an address refused by IsAlwaysDeniedIP is.
+func alwaysDeniedReason(addr string) string {
+	if ip := parseIP(addr); ip != nil && ip.To4() == nil && isNAT64(ip) {
+		return "it is a NAT64 address that a gateway translates to a link-local or unspecified " +
+			"IPv4 address, such as the cloud instance metadata service at 169.254.169.254"
+	}
+	return "it is a link-local or unspecified address, such as the cloud instance metadata " +
+		"service at 169.254.169.254"
 }
 
 // ValidateDestinationURL is the create-time check for a caller-supplied
@@ -345,13 +415,12 @@ func ValidateDestinationHost(host string, allowPrivate bool) error {
 }
 
 func validateHostLiteral(host string, allowPrivate bool) error {
-	if net.ParseIP(host) == nil {
+	if parseIP(host) == nil {
 		// A hostname: resolved (and re-checked) at dial time.
 		return nil
 	}
 	if IsAlwaysDeniedIP(host) {
-		return fmt.Errorf("%s is a link-local address (the cloud instance metadata service); "+
-			"it is never a valid destination", host)
+		return fmt.Errorf("%s is never a valid destination: %s", host, alwaysDeniedReason(host))
 	}
 	if !allowPrivate && IsPrivateIP(host) {
 		return fmt.Errorf("%s is a private or loopback address; set allow_private_destinations "+

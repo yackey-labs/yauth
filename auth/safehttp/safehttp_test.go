@@ -190,7 +190,11 @@ func TestIsPrivateIP_RefusesSpecialUseRanges(t *testing.T) {
 		if !IsPrivateIP(addr) {
 			t.Errorf("%s: IsPrivateIP(%q) = false, want true", name, addr)
 		}
-		if err := ValidateDestinationURL("http://["+addr+"]/", false); strings.Contains(addr, ":") && err == nil {
+		host := addr
+		if strings.Contains(addr, ":") {
+			host = "[" + addr + "]"
+		}
+		if err := ValidateDestinationURL("http://"+host+"/", false); err == nil {
 			t.Errorf("%s: ValidateDestinationURL accepted literal %s", name, addr)
 		}
 	}
@@ -237,5 +241,65 @@ func TestIsAlwaysDeniedIP_SeesMetadataThroughNAT64(t *testing.T) {
 		if IsAlwaysDeniedIP(addr) {
 			t.Errorf("IsAlwaysDeniedIP(%q) = true, want false: NAT64 of a non-metadata IPv4 is for allow-private to decide", addr)
 		}
+	}
+}
+
+// TestIsAlwaysDeniedIP_SeesMetadataThroughEveryLocalUseNAT64Layout pins the
+// floor for a local-use NAT64 prefix shorter than /96: RFC 6052 places the
+// IPv4 address at a different offset for each prefix length, and the guard
+// cannot know which one the gateway was configured with.
+func TestIsAlwaysDeniedIP_SeesMetadataThroughEveryLocalUseNAT64Layout(t *testing.T) {
+	for layout, addr := range map[string]string{
+		"/48": "64:ff9b:1:a9fe:a9:fe00:808:808",
+		"/56": "64:ff9b:1:a9:fe:a9fe:808:808",
+		"/64": "64:ff9b:1:0:a9:fea9:fe00:808",
+		"/96": "64:ff9b:1::a9fe:a9fe",
+	} {
+		if !IsAlwaysDeniedIP(addr) {
+			t.Errorf("%s layout: IsAlwaysDeniedIP(%q) = false, want true", layout, addr)
+		}
+		if err := ValidateDestinationURL("http://["+addr+"]/", true); err == nil {
+			t.Errorf("%s layout: ValidateDestinationURL(%q, allowPrivate=true) accepted the metadata service", layout, addr)
+		}
+	}
+	for _, addr := range []string{
+		"64:ff9b:1::a00:1",
+		"64:ff9b:1:1::808:808",
+		"64:ff9b:1:ffff::a00:1",
+		"64:ff9b:1:808:8:800::",
+		"64:ff9b:1:8:8:808::",
+		"64:ff9b:1:0:8:808:800:0",
+	} {
+		if IsAlwaysDeniedIP(addr) {
+			t.Errorf("IsAlwaysDeniedIP(%q) = true, want false: an ordinary local-use NAT64 address is for allow-private to decide", addr)
+		}
+	}
+}
+
+// TestIsAlwaysDeniedIP_RefusesLocalUseNAT64UnspecifiedOnlyWhenEveryLayoutAgrees
+// pins the unspecified floor for the local-use prefix: the zero subnet and
+// suffix bits of an ordinary address read as 0.x.x.x in some other layout, so
+// only an address that reads as 0.0.0.0/8 in every layout is refused.
+func TestIsAlwaysDeniedIP_RefusesLocalUseNAT64UnspecifiedOnlyWhenEveryLayoutAgrees(t *testing.T) {
+	for _, addr := range []string{"64:ff9b:1::", "64:ff9b:1::1", "64:ff9b:1:0:0:1::"} {
+		if !IsAlwaysDeniedIP(addr) {
+			t.Errorf("IsAlwaysDeniedIP(%q) = false, want true: every layout reads it as 0.0.0.0/8", addr)
+		}
+	}
+	if IsAlwaysDeniedIP("64:ff9b:1:808:8:800::") {
+		t.Error("an ordinary /48-layout address is refused because its /96 reading is 0.0.0.0")
+	}
+}
+
+func TestValidateDestinationURL_NamesNAT64RefusalAccurately(t *testing.T) {
+	err := ValidateDestinationURL("http://[64:ff9b::a9fe:a9fe]/", true)
+	if err == nil {
+		t.Fatal("NAT64 spelling of the metadata service accepted with private destinations allowed")
+	}
+	if strings.Contains(err.Error(), "is a link-local address") {
+		t.Errorf("a NAT64 address is reported as link-local: %v", err)
+	}
+	if !strings.Contains(err.Error(), "NAT64") {
+		t.Errorf("refusal does not say the address is NAT64: %v", err)
 	}
 }

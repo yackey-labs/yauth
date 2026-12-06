@@ -369,7 +369,7 @@ func startsWith(s, prefix string) bool {
 // checkSyslogDestination refuses a syslog host the deployment has not opted
 // into. It mirrors auth/safehttp's dial-time policy: every resolved address is
 // checked (so DNS rebinding cannot slip past a name-only check), the
-// link-local metadata range is refused even when private egress is allowed,
+// safehttp.IsAlwaysDeniedIP floor holds even when private egress is allowed,
 // and a hostname is only judged by what it actually resolves to.
 func checkSyslogDestination(ctx context.Context, host string, allowPrivate bool) error {
 	resolved, err := net.DefaultResolver.LookupHost(ctx, host)
@@ -378,8 +378,8 @@ func checkSyslogDestination(ctx context.Context, host string, allowPrivate bool)
 	}
 	for _, ip := range resolved {
 		if safehttp.IsAlwaysDeniedIP(ip) {
-			return fmt.Errorf("auditexport: syslog host %q resolves to link-local address %s; "+
-				"refusing to connect", host, ip)
+			return fmt.Errorf("auditexport: syslog host %q resolves to %s, which is never a valid "+
+				"destination (link-local, unspecified, or NAT64 for either); refusing to connect", host, ip)
 		}
 		if !allowPrivate && safehttp.IsPrivateIP(ip) {
 			return fmt.Errorf("auditexport: syslog host %q resolves to non-public address %s; "+

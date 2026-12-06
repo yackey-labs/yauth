@@ -157,3 +157,12 @@ func TestScimKeyOfAnOrgWhoseVerifiedDomainCoversTheAddressStillManagesTheClaimed
 		t.Fatalf("status = %d; an org that verified the address's own domain keeps its say over the account", resp.StatusCode)
 	}
 }
+
+func TestScimLookupOfAnAccountOutsideTheOrgAnswersAsIfItDidNotExist(t *testing.T) {
+	app := newTestApp(t)
+	outsider := decodeJSON(t, app.do(t, "GET", userPath(app.orgA.orgID, app.orgB.adminID), app.orgA.apiKey, nil))
+	missing := decodeJSON(t, app.do(t, "GET", userPath(app.orgA.orgID, uuid.NewString()), app.orgA.apiKey, nil))
+	if outsider["status"] != missing["status"] || outsider["detail"] != missing["detail"] {
+		t.Fatalf("another org's account (%v) reads differently from no account (%v)", outsider, missing)
+	}
+}

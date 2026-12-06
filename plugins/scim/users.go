@@ -841,12 +841,12 @@ func requireUserInOrg(ctx context.Context, host plugin.PluginHost, orgID, userID
 	u, err := host.Repo().GetUserByID(ctx, userID)
 	if err != nil {
 		if errors.Is(err, yautherr.ErrNotFound) {
-			return nil, "", NotFound("user not found")
+			return nil, "", NotFound("user not in this org")
 		}
 		return nil, "", repoToScim(err)
 	}
 	if u == nil {
-		return nil, "", NotFound("user not found")
+		return nil, "", NotFound("user not in this org")
 	}
 	m, err := orgMembership(ctx, host, orgID, u)
 	if err != nil {

@@ -20,9 +20,9 @@ describe("ConsentScreen", () => {
 		expect(wrapper.find("[data-testid='consent-client-host']").exists()).toBe(false);
 	});
 
-	it("warns when the client only redirects to localhost", () => {
+	it("warns when the code goes to localhost", () => {
 		const wrapper = mount(ConsentScreen, {
-			props: { ...base, clientName: "Desktop Tool", loopbackRedirectsOnly: true },
+			props: { ...base, clientName: "Desktop Tool", loopbackRedirect: true },
 		});
 		expect(wrapper.find("[data-testid='consent-loopback-warning']").exists()).toBe(true);
 	});

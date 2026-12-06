@@ -922,23 +922,6 @@ func clientIDHost(clientID string) string {
 	return u.Host
 }
 
-// loopbackRedirectsOnly reports whether every redirect URI a client lists is on
-// the loopback interface. Any local program can listen there, so a consent
-// screen should say the name is unverified.
-func loopbackRedirectsOnly(c *domain.OAuth2Client) bool {
-	uris := decodeScopes(c.RedirectURIs)
-	if len(uris) == 0 {
-		return false
-	}
-	for _, raw := range uris {
-		u, err := url.Parse(raw)
-		if err != nil || !isLoopbackHost(u.Hostname()) {
-			return false
-		}
-	}
-	return true
-}
-
 // loopbackRedirectMatches reports whether candidate is registered differing
 // only in port, on a loopback host (§4.2, RFC 8252 §7.3): native apps bind an
 // ephemeral port.

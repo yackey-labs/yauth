@@ -214,9 +214,9 @@ What happens:
   `/oauth/device/code`, `/oauth/revoke`, `/oauth/introspect`) never fetch an
   unseen URL; they answer `invalid_client`.
 - The consent payload says where the client came from: `client.source`,
-  `client.host` (the document's host) and `client.loopback_redirects_only`. The
+  `client.host` (the document's host) and `client.loopback_redirect`. The
   Vue `ConsentScreen` and `mcpauth.HTMLConsentHandler` show the host, label the
-  client "Self-published", and warn when it only redirects to localhost.
+  client "Self-published", and warn when the code is about to go to localhost.
 - The document's `client_id` must equal the URL exactly. A document with a
   `client_secret`, a shared-secret auth method (`client_secret_basic`,
   `client_secret_post`, `client_secret_jwt`), private key material, no

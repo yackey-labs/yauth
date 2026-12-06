@@ -99,14 +99,14 @@ func TestHTMLConsent_SelfPublishedClientShowsItsHost(t *testing.T) {
 	}
 }
 
-func TestHTMLConsent_WarnsWhenClientOnlyRedirectsToLocalhost(t *testing.T) {
+func TestHTMLConsent_WarnsWhenTheCodeGoesToLocalhost(t *testing.T) {
 	page := renderConsentFor(t, publishedDocument{
 		"client_name":   "Desktop Tool",
 		"redirect_uris": []string{"http://127.0.0.1/callback"},
 	}, "http://127.0.0.1:49152/callback")
 
 	if !strings.Contains(page, "localhost") || !strings.Contains(page, "cannot be verified") {
-		t.Fatal("consent page does not warn about a localhost-only client")
+		t.Fatal("consent page does not warn that the code goes to localhost")
 	}
 }
 

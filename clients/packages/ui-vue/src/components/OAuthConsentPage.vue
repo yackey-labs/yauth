@@ -31,7 +31,7 @@ interface ConsentPayload {
 		source?: string;
 		/** Host a self-published client is published from. */
 		host?: string;
-		loopback_redirects_only?: boolean;
+		loopback_redirect?: boolean;
 	};
 	scopes?: string[];
 	csrf_token: string;
@@ -109,7 +109,7 @@ onMounted(async () => {
 		:client-id="clientIdOf(payload)"
 		:client-name="clientNameOf(payload)"
 		:client-host="clientHostOf(payload)"
-		:loopback-redirects-only="payload.client?.loopback_redirects_only === true"
+		:loopback-redirect="payload.client?.loopback_redirect === true"
 		:scopes="scopesOf(payload)"
 		:scope-descriptions="scopeDescriptions"
 		:request-id="payload.request_id"

@@ -297,8 +297,8 @@ func TestMetadataDocumentClient_ConsentShowsNameHostAndSource(t *testing.T) {
 			t.Errorf("consent client %s = %v, want %v", k, client[k], v)
 		}
 	}
-	if client["loopback_redirects_only"] == true {
-		t.Error("a client with an https redirect was flagged as loopback-only")
+	if client["loopback_redirect"] == true {
+		t.Error("a request with an https redirect was flagged as going to localhost")
 	}
 }
 
@@ -336,7 +336,7 @@ func TestMetadataDocumentClient_CodeFlowAndRefreshWork(t *testing.T) {
 func TestMetadataDocumentClient_LoopbackRedirectMayUseAnyPortAndIsFlagged(t *testing.T) {
 	h := newCIMDHarness(t, nil)
 	doc := appDocument()
-	doc["redirect_uris"] = []string{"http://127.0.0.1/callback"}
+	doc["redirect_uris"] = []string{appRedirect, "http://127.0.0.1/callback"}
 	h.docs.serveDocument(appClientID, doc, "")
 	_, cookie := h.seedUser(t, "alice@idp.test", "user")
 
@@ -345,8 +345,13 @@ func TestMetadataDocumentClient_LoopbackRedirectMayUseAnyPortAndIsFlagged(t *tes
 		t.Fatalf("authorize with an ephemeral loopback port: %d %v", status, body)
 	}
 	client, _ := body["client"].(map[string]any)
-	if client["loopback_redirects_only"] != true {
-		t.Fatalf("loopback-only client not flagged: %v", client)
+	if client["loopback_redirect"] != true {
+		t.Fatalf("a request sending the code to localhost was not flagged, though the client also lists an https redirect: %v", client)
+	}
+
+	_, body, _ = h.authorize(t, cookie, appClientID, appRedirect)
+	if client, _ := body["client"].(map[string]any); client["loopback_redirect"] == true {
+		t.Fatalf("a request sending the code to the https redirect was flagged: %v", client)
 	}
 
 	status, body, _ = h.authorize(t, cookie, appClientID, "http://127.0.0.1:53412/elsewhere")
@@ -1327,6 +1332,24 @@ func TestMetadataDocumentClient_ConsentRefusesARedirectTheDocumentDropped(t *tes
 	status, redirect := h.answerConsent(t, cookie, requestID, csrf, true)
 	if status == http.StatusOK || redirect != "" {
 		t.Fatalf("consent sent the code to a redirect the document no longer lists: %d %q", status, redirect)
+	}
+}
+
+func TestMetadataDocumentClient_ConsentDenialIsNotSentToARedirectTheDocumentDropped(t *testing.T) {
+	h := newCIMDHarness(t, nil)
+	h.docs.serveDocument(appClientID, appDocument(), "")
+	_, cookie := h.seedUser(t, "alice@idp.test", "user")
+	requestID, csrf := h.pendingConsent(t, cookie, appClientID, appRedirect, "openid")
+
+	moved := appDocument()
+	moved["redirect_uris"] = []string{"https://app.example.com/new-callback"}
+	h.docs.serveDocument(appClientID, moved, "")
+	h.expireDocument(t, appClientID, time.Second)
+	h.authorize(t, cookie, appClientID, "https://app.example.com/new-callback")
+
+	status, redirect := h.answerConsent(t, cookie, requestID, csrf, false)
+	if status == http.StatusOK || redirect != "" {
+		t.Fatalf("the denial sent the browser to a redirect the document no longer lists: %d %q", status, redirect)
 	}
 }
 

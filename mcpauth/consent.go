@@ -87,11 +87,11 @@ func HTMLConsentHandler(ya *yauth.YAuth, cfg ConsentConfig) http.HandlerFunc {
 
 		var payload struct {
 			Client struct {
-				ID                    string  `json:"id"`
-				Name                  *string `json:"name,omitempty"`
-				Source                string  `json:"source"`
-				Host                  string  `json:"host"`
-				LoopbackRedirectsOnly bool    `json:"loopback_redirects_only"`
+				ID               string  `json:"id"`
+				Name             *string `json:"name,omitempty"`
+				Source           string  `json:"source"`
+				Host             string  `json:"host"`
+				LoopbackRedirect bool    `json:"loopback_redirect"`
 			} `json:"client"`
 			Scopes    []string `json:"scopes"`
 			CSRFToken string   `json:"csrf_token"`
@@ -122,7 +122,7 @@ func HTMLConsentHandler(ya *yauth.YAuth, cfg ConsentConfig) http.HandlerFunc {
 			// A self-published client named itself; show where it is
 			// published so the user can judge the name.
 			"PublishedBy":  publishedBy(payload.Client.Source, payload.Client.Host),
-			"LoopbackOnly": payload.Client.LoopbackRedirectsOnly,
+			"LoopbackOnly": payload.Client.LoopbackRedirect,
 			"Scopes":       rows,
 			"CSRFToken":    payload.CSRFToken,
 			"RequestID":    payload.RequestID,

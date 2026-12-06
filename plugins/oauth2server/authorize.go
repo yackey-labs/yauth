@@ -64,25 +64,25 @@ type consentClient struct {
 	Host string `json:"host,omitempty"`
 	// RedirectHost is the host the browser will be sent to with the code.
 	RedirectHost string `json:"redirect_host,omitempty"`
-	// LoopbackRedirectsOnly is true when every redirect URI the client lists
-	// is on localhost. Any program on the user's machine can listen there, so
-	// a consent screen should warn that the name cannot be verified.
-	LoopbackRedirectsOnly bool `json:"loopback_redirects_only,omitempty"`
+	// LoopbackRedirect is true when this request sends the code to
+	// localhost. Any program on the user's machine can listen there, so a
+	// consent screen should warn that the name cannot be verified.
+	LoopbackRedirect bool `json:"loopback_redirect,omitempty"`
 }
 
 // newConsentClient describes client for the consent screen.
 func newConsentClient(client *domain.OAuth2Client, redirectURI string) consentClient {
 	cc := consentClient{
-		ID:                    client.ClientID,
-		Name:                  client.ClientName,
-		Source:                clientSource(client),
-		LoopbackRedirectsOnly: loopbackRedirectsOnly(client),
+		ID:     client.ClientID,
+		Name:   client.ClientName,
+		Source: clientSource(client),
 	}
 	if client.ClientIDMetadataDocument {
 		cc.Host = clientIDHost(client.ClientID)
 	}
 	if u, err := url.Parse(redirectURI); err == nil {
 		cc.RedirectHost = u.Host
+		cc.LoopbackRedirect = isLoopbackHost(u.Hostname())
 	}
 	return cc
 }
@@ -300,18 +300,14 @@ func (p *oauth2Plugin) handleConsent(host plugin.PluginHost) func(context.Contex
 			return nil, huma.Error400BadRequest("user mismatch")
 		}
 
-		if !req.Approved {
-			redirect := p.buildErrorRedirect(pending.RedirectURI, "access_denied", "user denied consent", pending.State)
-			return &consentOutput{Body: authorizeRedirect{RedirectURL: redirect}}, nil
-		}
-
 		client, err := p.lookupClient(ctx, host, pending.ClientID, lookupStored, au.User.ID)
 		if err != nil {
 			return nil, huma.Error400BadRequest("client not found")
 		}
 		// The prompt may have sat open while an admin banned the client or
 		// removed the user from its assigned group; /authorize's answer is
-		// stale by then, so both are asked again before a code exists. A
+		// stale by then, so both are asked again before a code exists or the
+		// browser is sent back with a denial. A
 		// banned client gets no redirect at all, as at /authorize: the
 		// browser is not sent anywhere the client controls.
 		if client.BannedAt != nil {
@@ -321,6 +317,10 @@ func (p *oauth2Plugin) handleConsent(host plugin.PluginHost) func(context.Contex
 		// re-fetched metadata document); a URI it no longer lists gets no code.
 		if !redirectURIAllowed(client, pending.RedirectURI) {
 			return nil, huma.Error400BadRequest("redirect_uri is no longer registered for this client")
+		}
+		if !req.Approved {
+			redirect := p.buildErrorRedirect(pending.RedirectURI, "access_denied", "user denied consent", pending.State)
+			return &consentOutput{Body: authorizeRedirect{RedirectURL: redirect}}, nil
 		}
 		if client.EnforceGroupAssignment {
 			allowed, gerr := host.Repo().UserInAssignedGroup(ctx, client.ClientID, au.User.ID)

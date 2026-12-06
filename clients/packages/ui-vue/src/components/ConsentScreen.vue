@@ -14,12 +14,12 @@ const props = defineProps<{
 	 */
 	clientHost?: string;
 	/**
-	 * True when every redirect URI the client lists is on localhost (the
-	 * payload's `client.loopback_redirects_only`). Any program on the user's
+	 * True when this request sends the code to localhost (the payload's
+	 * `client.loopback_redirect`). Any program on the user's
 	 * machine can listen there, so the screen warns that the name cannot be
 	 * verified.
 	 */
-	loopbackRedirectsOnly?: boolean;
+	loopbackRedirect?: boolean;
 	/** Scope identifiers the client requested (from the consent payload). */
 	scopes?: string[];
 	/**
@@ -113,7 +113,7 @@ const handleDecision = async (approved: boolean) => {
 		</div>
 
 		<div
-			v-if="loopbackRedirectsOnly"
+			v-if="loopbackRedirect"
 			class="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm"
 			data-testid="consent-loopback-warning"
 		>

@@ -74,12 +74,10 @@ func (r *mfaStoreFaults) SetChallenge(ctx context.Context, key, value string, tt
 }
 
 // erroringListener is a custom plugin's observer that fails on one event
-// type once armed. completedOnly narrows it to the login.succeeded that
-// finishes a second-factor challenge.
+// type once armed.
 type erroringListener struct {
-	on            events.EventType
-	completedOnly bool
-	armed         atomic.Bool
+	on    events.EventType
+	armed atomic.Bool
 }
 
 func (l *erroringListener) Name() string { return "test-erroring-listener" }
@@ -89,7 +87,7 @@ func (l *erroringListener) Routes(host plugin.PluginHost, _ plugin.Router, _ hum
 }
 
 func (l *erroringListener) Handle(_ context.Context, ev events.AuthEvent) (events.Decision, error) {
-	if !l.armed.Load() || ev.Type != l.on || (l.completedOnly && !ev.MFAVerified()) {
+	if !l.armed.Load() || ev.Type != l.on {
 		return events.Continue(), nil
 	}
 	return events.Continue(), errBackend
@@ -326,26 +324,29 @@ func TestSignIn_ListenerErrorOnAttempt_RefusesAndIssuesNothing(t *testing.T) {
 }
 
 // TestSignIn_ListenerErrorOnSecondFactorCompletion_RefusesAndIssuesNothing
-// covers the second leg: completing a challenge emits its own
-// login.succeeded, and an error there must not mint the session or tokens.
+// covers the second leg: completing a challenge emits its own login.attempt
+// (the lockout gate) and login.succeeded, and an error on either must not
+// mint the session or tokens.
 func TestSignIn_ListenerErrorOnSecondFactorCompletion_RefusesAndIssuesNothing(t *testing.T) {
 	legs := map[string]string{"/login": "/mfa/verify", "/token": "/token/mfa"}
 	for first, second := range legs {
-		t.Run(second, func(t *testing.T) {
-			listener := &erroringListener{on: events.EventLoginSucceeded, completedOnly: true}
-			env := newFailClosedEnv(t, listener)
-			secret := env.enrolTOTP(t)
-			pending := env.pendingChallenge(t, first)
+		for _, on := range []events.EventType{events.EventLoginAttempt, events.EventLoginSucceeded} {
+			t.Run(strings.TrimPrefix(second, "/")+"/"+string(on), func(t *testing.T) {
+				listener := &erroringListener{on: on}
+				env := newFailClosedEnv(t, listener)
+				secret := env.enrolTOTP(t)
+				pending := env.pendingChallenge(t, first)
 
-			listener.armed.Store(true)
-			code, err := totp.GenerateCode(secret, time.Now())
-			if err != nil {
-				t.Fatalf("totp code: %v", err)
-			}
-			before := env.sessionCount(t)
-			res, body := env.post(t, nil, second, map[string]string{"pending_session_id": pending, "code": code})
-			assertRefusedIssuingNothing(t, env, before, res, body)
-		})
+				listener.armed.Store(true)
+				code, err := totp.GenerateCode(secret, time.Now())
+				if err != nil {
+					t.Fatalf("totp code: %v", err)
+				}
+				before := env.sessionCount(t)
+				res, body := env.post(t, nil, second, map[string]string{"pending_session_id": pending, "code": code})
+				assertRefusedIssuingNothing(t, env, before, res, body)
+			})
+		}
 	}
 }
 

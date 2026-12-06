@@ -184,3 +184,24 @@ func TestOrgKeyWithoutAPermissionListKeepsItsReads(t *testing.T) {
 		}
 	}
 }
+
+func TestNarrowedOrgKeyCannotAssignACustomRole(t *testing.T) {
+	f := seedOrgFixture(t)
+	base := "/organizations/" + f.orgID
+
+	narrowed := newTestServerWithSharedRepoAndPrincipal(t, orgKeyCaller(f, auth.RoleAdmin, []string{"members:invite", "members:change_role"}), f.repo)
+	if status, body := callStatus(t, http.MethodPost, narrowed.URL+base+"/invitations",
+		map[string]any{"email": "auditor@elsewhere.test", "role": "auditor"}); status != http.StatusForbidden {
+		t.Errorf("narrowed key inviting a custom role = %d, want 403; body=%s", status, body)
+	}
+	if status, body := callStatus(t, http.MethodPost, narrowed.URL+base+"/members/"+f.member.ID+"/role",
+		map[string]any{"role": "auditor"}); status != http.StatusForbidden {
+		t.Errorf("narrowed key giving a member a custom role = %d, want 403; body=%s", status, body)
+	}
+
+	full := newTestServerWithSharedRepoAndPrincipal(t, orgKeyCaller(f, auth.RoleAdmin, nil), f.repo)
+	if status, body := callStatus(t, http.MethodPost, full.URL+base+"/invitations",
+		map[string]any{"email": "auditor@elsewhere.test", "role": "auditor"}); status != http.StatusCreated {
+		t.Errorf("unnarrowed admin key inviting a custom role = %d, want 201; body=%s", status, body)
+	}
+}

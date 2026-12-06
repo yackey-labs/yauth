@@ -158,6 +158,28 @@ func KeySatisfiesRole(role string, scopes []string, required string) bool {
 	return true
 }
 
+// PermissionMissingForRole returns the first permission, in List order, that
+// role confers and grants lacks; "" means grants covers the role. An org API
+// key may hand out a role (an invitation, a role change, a domain's auto-join
+// role, an SSO connection's JIT role) only when this returns "", because
+// handing out a role is minting its holder.
+//
+// yauth knows only the built-in catalogue. A custom role's permissions are the
+// application's, so a grant covers one only when it covers the whole admin
+// catalogue: the widest grant a key can hold short of owner.
+func PermissionMissingForRole(grants PermissionSet, role string) Permission {
+	conferred := DefaultPermissions(role)
+	if !IsBuiltinRole(role) {
+		conferred = DefaultPermissions(RoleAdmin)
+	}
+	for _, p := range conferred.List() {
+		if !grants.Has(p) {
+			return p
+		}
+	}
+	return ""
+}
+
 // KeyIsUnrestricted reports whether a key carries NEITHER a role NOR a scope
 // list — i.e. an operator stated no intent about its authority at all.
 //

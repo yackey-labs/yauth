@@ -244,19 +244,17 @@ func keyHasPermissionList(scopes []string) bool {
 }
 
 // requireRoleWithinKeyGrant refuses an org API key that would hand out role
-// when the role carries a built-in permission the key itself does not hold.
-// Inviting, enrolling or re-roling someone as admin is minting an admin, so a
-// key narrowed to members:invite must not be able to do it. People are not
-// held to this: an admin may assign billing_admin, whose billing permissions
-// the admin role lacks, as before.
+// when the role confers a permission the key itself does not hold (see
+// auth.PermissionMissingForRole). Inviting, enrolling or re-roling someone as
+// admin is minting an admin, so a key narrowed to members:invite must not be
+// able to do it. People are not held to this: an admin may assign
+// billing_admin, whose billing permissions the admin role lacks, as before.
 func requireRoleWithinKeyGrant(au *domain.AuthUser, grants auth.PermissionSet, role string) error {
 	if !au.Principal.IsServiceAccount() {
 		return nil
 	}
-	for p := range auth.DefaultPermissions(role) {
-		if !grants.Has(p) {
-			return huma.Error403Forbidden("an API key cannot assign the " + role + " role: it grants " + string(p) + ", which the key does not hold")
-		}
+	if missing := auth.PermissionMissingForRole(grants, role); missing != "" {
+		return huma.Error403Forbidden("an API key cannot assign the " + role + " role: it needs " + string(missing) + ", which the key does not hold")
 	}
 	return nil
 }

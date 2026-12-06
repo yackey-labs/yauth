@@ -74,3 +74,25 @@ func TestUserScopedKeyScopesDroppedAtResolution(t *testing.T) {
 		t.Fatalf("roleless/scopeless grant must be empty, got %v", got.List())
 	}
 }
+
+func TestPermissionMissingForRole(t *testing.T) {
+	admin := DefaultPermissions(RoleAdmin)
+	for _, tc := range []struct {
+		name   string
+		grants PermissionSet
+		role   string
+		want   Permission
+	}{
+		{name: "admin grant covers member", grants: admin, role: RoleMember},
+		{name: "admin grant lacks billing_admin's billing:cancel", grants: admin, role: RoleBillingAdmin, want: PermBillingCancel},
+		{name: "invite-only grant lacks admin", grants: NewPermissionSet(PermMembersInvite), role: RoleAdmin, want: PermBillingView},
+		{name: "admin grant covers a custom role", grants: admin, role: "auditor"},
+		{name: "narrowed grant cannot cover a custom role", grants: NewPermissionSet(PermMembersInvite, PermMembersView), role: "auditor", want: PermBillingView},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := PermissionMissingForRole(tc.grants, tc.role); got != tc.want {
+				t.Fatalf("PermissionMissingForRole = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

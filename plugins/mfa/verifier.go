@@ -3,6 +3,7 @@ package mfa
 import (
 	"context"
 
+	"github.com/yackey-labs/yauth/domain"
 	"github.com/yackey-labs/yauth/plugin"
 	"github.com/yackey-labs/yauth/repo"
 )
@@ -29,23 +30,23 @@ type challengeVerifier struct {
 // the one place both completion paths pass through, so MFA brute force is
 // counted by lockout whether the challenge came from the cookie login or
 // from /token, and a future caller cannot forget to report it.
-func (v *challengeVerifier) VerifyPendingChallenge(ctx context.Context, pendingSessionID, code string) (string, bool, error) {
-	userID, found, err := v.p.consumePendingSession(ctx, v.repo, pendingSessionID)
+func (v *challengeVerifier) VerifyPendingChallenge(ctx context.Context, pendingSessionID, code string) (*domain.User, bool, error) {
+	u, found, err := v.p.consumePendingSession(ctx, v.repo, pendingSessionID)
 	if err != nil {
-		return "", false, err
+		return nil, false, err
 	}
 	if !found {
-		return "", false, nil
+		return nil, false, nil
 	}
-	ok, err := v.p.verifyCode(ctx, v.repo, v.host.Logger(), userID, code)
+	ok, err := v.p.verifyCode(ctx, v.repo, v.host.Logger(), u.ID, code)
 	if err != nil {
-		return "", false, err
+		return nil, false, err
 	}
 	if !ok {
-		emitMFAFailed(ctx, v.host, userID)
-		return "", false, nil
+		emitMFAFailed(ctx, v.host, u.ID)
+		return nil, false, nil
 	}
-	return userID, true, nil
+	return u, true, nil
 }
 
 // VerifyUserCode implements plugin.UserFactorVerifier: the step-up half of

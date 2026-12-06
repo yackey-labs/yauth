@@ -141,6 +141,7 @@ type tokenBody struct {
 	ExpiresIn        int    `json:"expires_in"`
 	RequireMfa       bool   `json:"require_mfa"`
 	PendingSessionID string `json:"pending_session_id"`
+	Detail           string `json:"detail"`
 }
 
 func decode(t *testing.T, res *http.Response) tokenBody {

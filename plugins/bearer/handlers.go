@@ -270,7 +270,7 @@ func (p *bearerPlugin) registerToken(host plugin.PluginHost, api huma.API, prefi
 			}}, nil
 		}
 
-		resp, err := p.issueFor(ctx, host, user, req.Org)
+		resp, err := p.issueFor(ctx, host, user, req.Org, "invalid email or password")
 		if err != nil {
 			return nil, err
 		}
@@ -345,7 +345,7 @@ func (p *bearerPlugin) registerTokenMFA(host plugin.PluginHost, api huma.API, pr
 			return nil, huma.Error400BadRequest("mfa is not enabled")
 		}
 
-		userID, ok, err := verifier.VerifyPendingChallenge(ctx, pendingSessionID, code)
+		user, ok, err := verifier.VerifyPendingChallenge(ctx, pendingSessionID, code)
 		if err != nil {
 			return nil, huma.Error500InternalServerError("unable to verify mfa challenge")
 		}
@@ -373,22 +373,16 @@ func (p *bearerPlugin) registerTokenMFA(host plugin.PluginHost, api huma.API, pr
 		// above, so a blocked exchange buys the caller no extra guesses.
 		if dec, _ := host.Emit(ctx, events.AuthEvent{
 			Type:      events.EventLoginAttempt,
-			UserID:    &userID,
+			UserID:    &user.ID,
 			IPAddress: callerIP(ctx),
 			Method:    strPtr(loginMethod),
 		}); dec.Kind == events.DecisionKindBlock {
 			return nil, huma.NewError(decBlockStatus(dec), decBlockMessage(dec))
 		}
 
-		// Re-run the account gates: the challenge is valid for minutes, and
-		// the state that passed at /token time may not hold any more.
-		user, err := host.Repo().GetUserByID(ctx, userID)
-		if err != nil {
-			if errors.Is(err, yautherr.ErrNotFound) {
-				return nil, huma.Error401Unauthorized("invalid mfa code or pending session")
-			}
-			return nil, huma.Error500InternalServerError("unable to look up user")
-		}
+		// Re-run the account gates on the account as the verifier read it:
+		// the challenge is valid for minutes, and the state that passed at
+		// /token time may not hold any more.
 		if user.Banned {
 			return nil, huma.Error403Forbidden("account suspended")
 		}
@@ -433,7 +427,7 @@ func (p *bearerPlugin) registerTokenMFA(host plugin.PluginHost, api huma.API, pr
 			return nil, huma.Error403Forbidden("request blocked")
 		}
 
-		resp, err := p.issueFor(ctx, host, user, in.Body.Org)
+		resp, err := p.issueFor(ctx, host, user, in.Body.Org, "invalid mfa code or pending session")
 		if err != nil {
 			return nil, err
 		}
@@ -448,7 +442,11 @@ func (p *bearerPlugin) registerTokenMFA(host plugin.PluginHost, api huma.API, pr
 // yauth #44: when the caller requests a specific org, verify active
 // membership and use that org's id + role as JWT claims. Otherwise fall back
 // to the default auto-select behaviour.
-func (p *bearerPlugin) issueFor(ctx context.Context, host plugin.PluginHost, user *domain.User, org string) (tokenResponse, error) {
+//
+// refusal is the 401 message for a sign-in withdrawn because the account was
+// claimed by its mailbox owner meanwhile: the same answer the leg gives for a
+// wrong credential, so the two stay indistinguishable.
+func (p *bearerPlugin) issueFor(ctx context.Context, host plugin.PluginHost, user *domain.User, org, refusal string) (tokenResponse, error) {
 	var active activeOrgClaims
 	if org != "" {
 		m, err := host.Repo().GetMembershipByOrgUser(ctx, org, user.ID)
@@ -467,7 +465,7 @@ func (p *bearerPlugin) issueFor(ctx context.Context, host plugin.PluginHost, use
 
 	resp, err := p.mintTokensWithClaims(ctx, host, user, uuid.NewString(), active)
 	if errors.Is(err, auth.ErrClaimedDuringSignIn) {
-		return tokenResponse{}, huma.Error401Unauthorized("invalid email or password")
+		return tokenResponse{}, huma.Error401Unauthorized(refusal)
 	}
 	if err != nil {
 		return tokenResponse{}, huma.Error500InternalServerError("unable to mint tokens")

@@ -19,7 +19,7 @@ func TestTokenMFA_RefusesAnAccountThatIsNoLongerVerified(t *testing.T) {
 	fr.users[user.ID] = u
 	mustPassword(t, fr, user.ID, "pw")
 	h.host.RegisterEventGate(requireMfaOn("pending-abc"))
-	h.host.RegisterMFAVerifier(&stubVerifier{userID: user.ID, pending: "pending-abc", code: "123456"})
+	h.host.RegisterMFAVerifier(&stubVerifier{users: fr, userID: user.ID, pending: "pending-abc", code: "123456"})
 
 	resp := h.do(t, "POST", "/token", `{"email":"alice@example.com","password":"pw"}`, nil)
 	pending := decodeIssue(t, resp.Body.Bytes()).PendingSessionID

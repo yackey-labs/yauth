@@ -3,11 +3,14 @@ package bearer_test
 import (
 	"context"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/pquerna/otp/totp"
 
 	yauth "github.com/yackey-labs/yauth"
 	"github.com/yackey-labs/yauth/auth"
@@ -152,6 +155,82 @@ func TestRefresh_RotationRunningWhileATakeoverClaimGetsNoTokens(t *testing.T) {
 	}
 	if res.StatusCode != http.StatusUnauthorized {
 		t.Errorf("/token/refresh = %d %s, want 401", res.StatusCode, body)
+	}
+	r.assertLateRefreshTokensRevoked(t)
+}
+
+func (r *claimMidSignIn) GetTOTPByUserID(ctx context.Context, userID string, verified *bool) (*domain.TOTPSecret, error) {
+	r.claimAt(ctx, "GetTOTPByUserID")
+	return r.Repo.GetTOTPByUserID(ctx, userID, verified)
+}
+
+// openTOTPChallenge enrols a TOTP on the account while its address is
+// verified, as an account enrolled before second factors required that could
+// have, puts the address back to unproved, and opens a /token challenge.
+// It returns the pending session id and the TOTP secret.
+func openTOTPChallenge(t *testing.T, s *stack, r *claimMidSignIn) (string, string) {
+	t.Helper()
+	ctx := context.Background()
+	verified, unverified := true, false
+	if _, err := r.Repo.UpdateUser(ctx, r.userID, domain.UpdateUser{EmailVerified: &verified}); err != nil {
+		t.Fatal(err)
+	}
+	jar, _ := cookiejar.New(nil)
+	s.cookies = &http.Client{Jar: jar}
+	res := s.post(t, s.cookies, "/api/auth/login", map[string]string{"email": testEmail, "password": testPassword})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("login: %d (%s)", res.StatusCode, drain(res))
+	}
+	res.Body.Close()
+	secret := s.enrolTOTP(t)
+	if _, err := r.Repo.UpdateUser(ctx, r.userID, domain.UpdateUser{EmailVerified: &unverified}); err != nil {
+		t.Fatal(err)
+	}
+	res = s.post(t, &http.Client{}, "/api/auth/token", map[string]string{"email": testEmail, "password": testPassword})
+	first := decode(t, res)
+	if !first.RequireMfa || first.PendingSessionID == "" {
+		t.Fatalf("expected an MFA challenge, got %+v", first)
+	}
+	return first.PendingSessionID, secret
+}
+
+func completeTokenMFA(t *testing.T, s *stack, pending, secret string) (*http.Response, tokenBody) {
+	t.Helper()
+	code, err := totp.GenerateCode(secret, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := s.post(t, &http.Client{}, "/api/auth/token/mfa", map[string]string{"pending_session_id": pending, "code": code})
+	return res, decode(t, res)
+}
+
+func TestTokenMFA_ChallengeOpenedBeforeATakeoverClaimGetsNoTokens(t *testing.T) {
+	s, r := newClaimRaceStack(t, newMFAPlugin(t))
+	pending, secret := openTOTPChallenge(t, s, r)
+	r.at = "now"
+	r.claimAt(context.Background(), "now")
+
+	res, body := completeTokenMFA(t, s, pending, secret)
+	if res.StatusCode != http.StatusUnauthorized || body.AccessToken != "" {
+		t.Errorf("/token/mfa = %d %+v, want 401 and no tokens", res.StatusCode, body)
+	}
+	r.assertLateRefreshTokensRevoked(t)
+}
+
+func TestTokenMFA_ClaimLandingWhileTheCodeIsCheckedGetsNoTokens(t *testing.T) {
+	s, r := newClaimRaceStack(t, newMFAPlugin(t))
+	pending, secret := openTOTPChallenge(t, s, r)
+	r.at = "GetTOTPByUserID"
+
+	res, body := completeTokenMFA(t, s, pending, secret)
+	if !r.claimed {
+		t.Fatal("the claim never ran inside the sign-in")
+	}
+	if res.StatusCode != http.StatusUnauthorized || body.AccessToken != "" {
+		t.Errorf("/token/mfa = %d %+v, want 401 and no tokens", res.StatusCode, body)
+	}
+	if !strings.Contains(body.Detail, "invalid mfa code or pending session") {
+		t.Errorf("/token/mfa refused with %q, want the answer it gives a wrong code", body.Detail)
 	}
 	r.assertLateRefreshTokensRevoked(t)
 }

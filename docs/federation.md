@@ -355,10 +355,16 @@ pipe it into a DELETE.
    SSO connection cannot sign the account in and its SCIM key can neither see
    nor change it. The claim takes up to a second longer than its writes, so
    that no token issued to the owner afterwards shares a second with it.
-   A sign-in that checked the old password, passkey, second factor or refresh
-   token before the claim removed it, or an OAuth/SSO sign-in whose link the
+   A sign-in that checked the old password, passkey or refresh token before
+   the claim removed it, or an OAuth/SSO sign-in whose link the
    claim removed, is refused if it finishes while the claim runs: the session
    or tokens it stored are withdrawn, along with any membership it created.
+   An MFA challenge (`pending_session_id`) opened before the claim cannot be
+   completed after it, even with a valid code, at `/mfa/verify` or
+   `/token/mfa`. A password change that checked the old password before the
+   claim leaves no password behind: the new one is written only over the one
+   it checked, so it is refused once the claim has removed that, and a claim
+   that starts after the write removes it.
    The verification link is weaker evidence that someone else registered the
    account, so it removes only passkeys, links and API keys: the password,
    sessions, tokens, consents, second factors and memberships stay, and so do

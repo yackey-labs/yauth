@@ -609,7 +609,7 @@ func (p *scimPlugin) handleCreateUser(host plugin.PluginHost) http.HandlerFunc {
 		// SCIM active maps to the global lifecycle (instant lockout on
 		// de-provision), not only the org membership status above.
 		active := payload.Active == nil || *payload.Active
-		if err := applyScimActiveLifecycle(ctx, host, u, active, now); err != nil {
+		if err := applyScimActiveLifecycle(ctx, host, orgID, u, active, now); err != nil {
 			writeScimError(w, repoToScim(err))
 			return
 		}
@@ -984,7 +984,7 @@ func (p *scimPlugin) handlePutUser(host plugin.PluginHost) http.HandlerFunc {
 		// SCIM active drives the global lifecycle (instant lockout on
 		// de-provision), in addition to the org membership status above.
 		active := payload.Active == nil || *payload.Active
-		if err := applyScimActiveLifecycle(ctx, host, user, active, now); err != nil {
+		if err := applyScimActiveLifecycle(ctx, host, orgID, user, active, now); err != nil {
 			writeScimError(w, repoToScim(err))
 			return
 		}
@@ -1219,7 +1219,7 @@ func (p *scimPlugin) handlePatchUser(host plugin.PluginHost) http.HandlerFunc {
 				return
 			}
 			// Mirror active onto the global lifecycle (instant lockout).
-			if err := applyScimActiveLifecycle(ctx, host, user, *newActive, now); err != nil {
+			if err := applyScimActiveLifecycle(ctx, host, orgID, user, *newActive, now); err != nil {
 				writeScimError(w, repoToScim(err))
 				return
 			}
@@ -1286,8 +1286,8 @@ func (p *scimPlugin) handleDeleteUser(host plugin.PluginHost) http.HandlerFunc {
 		// Group membership ⊆ org membership — the invariant this plugin
 		// asserts in addMemberIfOrgMember, now held on the way out too. Group
 		// rows have no FK to cascade from and the reads that grant access
-		// (UserInAssignedGroup, ListGroupNamesForUser) never join
-		// memberships, so before this the deprovisioned user kept their
+		// (UserInAssignedGroup, ListGroupNamesForUser) cannot see a deleted
+		// membership, so before this the deprovisioned user kept their
 		// enforce_group_assignment app access and their groups claim. That is
 		// live authority, not a stale projection: DELETE deliberately does
 		// NOT set suspended_at (see below), so the account can still
@@ -1325,7 +1325,13 @@ const scimSuspendReason = "SCIM deprovisioned"
 // suspended_at) and trip the kill switch — terminate every session and revoke
 // every refresh token. active:true reverses it, but ONLY for SCIM-originated
 // suspensions — an admin's manual offboard is never silently undone by a
-// routine SCIM sync.
+// routine SCIM sync — and only once no org still has the user's membership
+// suspended. Callers write orgID's membership status first, so a sync from one
+// org cannot undo another org's de-provisioning.
+//
+// active:false also removes the user from orgID's groups, as DELETE does, so
+// that org's group-gated apps and groups claim stop granting them anything
+// even after the account is reactivated; the IdP has to re-push them.
 //
 // CROSS-TENANT SEMANTICS — read this before touching this function. The
 // suspension above is GLOBAL (yauth_users.suspended_at gates every login,
@@ -1346,9 +1352,13 @@ const scimSuspendReason = "SCIM deprovisioned"
 // It is idempotent: a no-op when the user is already in the requested state.
 // Errors from the kill-switch calls are intentionally ignored (best-effort
 // cleanup); only the UpdateUser write is surfaced.
-func applyScimActiveLifecycle(ctx context.Context, host plugin.PluginHost, u *domain.User, active bool, now time.Time) error {
+func applyScimActiveLifecycle(ctx context.Context, host plugin.PluginHost, orgID string, u *domain.User, active bool, now time.Time) error {
 	repo := host.Repo()
 	if !active {
+		if err := auth.RevokeOrgGroupMemberships(ctx, repo, orgID, u.ID); err != nil {
+			host.Logger().Error("scim: failed to revoke group memberships on deactivation",
+				"org_id", orgID, "user_id", u.ID, "error", err)
+		}
 		if u.SuspendedAt == nil {
 			reason := scimSuspendReason
 			nowPtr := &now
@@ -1381,6 +1391,13 @@ func applyScimActiveLifecycle(ctx context.Context, host plugin.PluginHost, u *do
 		// An operator must reactivate via the admin API on purpose.
 		return nil
 	}
+	stillSuspended, err := hasSuspendedMembership(ctx, repo, u.ID)
+	if err != nil {
+		return err
+	}
+	if stillSuspended {
+		return nil
+	}
 	var nilT *time.Time
 	var nilS *string
 	if _, err := repo.UpdateUser(ctx, u.ID, domain.UpdateUser{
@@ -1399,4 +1416,21 @@ func applyScimActiveLifecycle(ctx context.Context, host plugin.PluginHost, u *do
 		Type: events.EventUserUnsuspended, UserID: &uid, Timestamp: now,
 	})
 	return nil
+}
+
+type membershipsByUserLister interface {
+	ListMembershipsByUser(ctx context.Context, userID string) ([]*domain.Membership, error)
+}
+
+func hasSuspendedMembership(ctx context.Context, r membershipsByUserLister, userID string) (bool, error) {
+	ms, err := r.ListMembershipsByUser(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	for _, m := range ms {
+		if m != nil && m.Status == domain.MembershipSuspended {
+			return true, nil
+		}
+	}
+	return false, nil
 }

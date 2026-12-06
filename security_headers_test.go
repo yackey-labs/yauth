@@ -47,6 +47,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -134,9 +135,10 @@ func TestRouter_SetsSecurityHeadersOnEveryResponseFamily(t *testing.T) {
 
 // TestEndSession_StillLogsOutWithHeaders is the positive control for the
 // sharpest row above: adding headers must not disturb what end_session is for.
-// It must still delete the session row and still send the clearing Set-Cookie,
-// and its HTML body must still render (a CSP chosen for this page must not be
-// so tight the page stops working).
+// A signed-in user with no id_token_hint is asked first, so this walks both
+// pages: the confirmation must render, be unframable and let its form post
+// back; the confirmed POST must still delete the session row, send the
+// clearing Set-Cookie and render the logged-out page.
 func TestEndSession_StillLogsOutWithHeaders(t *testing.T) {
 	h := securityHeaderHarness(t, nil)
 
@@ -153,21 +155,43 @@ func TestEndSession_StillLogsOutWithHeaders(t *testing.T) {
 		t.Fatalf("session not resolvable before end_session: %v", err)
 	}
 
-	req, err := http.NewRequest(http.MethodGet, h.url+"/api/auth/oauth/end_session", nil)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
+	endSession := func(method, form string) (*http.Response, string) {
+		t.Helper()
+		req, err := http.NewRequest(method, h.url+"/api/auth/oauth/end_session", strings.NewReader(form))
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		if method == http.MethodPost {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		req.AddCookie(&http.Cookie{Name: h.cookieNm, Value: cookie.Value})
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("end_session: %v", err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("end_session %s: status = %d, want 200 (body %q)", method, resp.StatusCode, truncBody(body))
+		}
+		if resp.Header.Get("X-Frame-Options") == "" &&
+			!strings.Contains(resp.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+			t.Errorf("end_session %s is framable: X-Frame-Options=%q CSP=%q", method,
+				resp.Header.Get("X-Frame-Options"), resp.Header.Get("Content-Security-Policy"))
+		}
+		return resp, string(body)
 	}
-	req.AddCookie(&http.Cookie{Name: h.cookieNm, Value: cookie.Value})
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("end_session: %v", err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("end_session: status = %d, want 200 (body %q)", resp.StatusCode, truncBody(body))
+	resp, page := endSession(http.MethodGet, "")
+	m := regexp.MustCompile(`name="confirm" value="([0-9a-f]+)"`).FindStringSubmatch(page)
+	if m == nil {
+		t.Fatalf("end_session did not render the sign-out confirmation: %q", truncBody([]byte(page)))
 	}
+	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "form-action 'self'") {
+		t.Fatalf("confirmation page CSP %q would stop its own form from posting", csp)
+	}
+
+	resp, body := endSession(http.MethodPost, "confirm="+m[1])
 	// The session row is gone.
 	if _, err := h.repo.GetSessionByTokenHash(context.Background(), auth.HashToken(cookie.Value)); err == nil {
 		t.Fatalf("session still resolvable after end_session — logout was broken")
@@ -183,15 +207,8 @@ func TestEndSession_StillLogsOutWithHeaders(t *testing.T) {
 		t.Fatalf("end_session sent no clearing Set-Cookie for %q: %v", h.cookieNm, resp.Cookies())
 	}
 	// The page still renders.
-	if !strings.Contains(string(body), "You have been logged out") {
-		t.Fatalf("end_session body no longer renders the logged-out page: %q", truncBody(body))
-	}
-
-	// And it carries the anti-clickjacking headers.
-	if resp.Header.Get("X-Frame-Options") == "" &&
-		!strings.Contains(resp.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
-		t.Errorf("end_session is framable: X-Frame-Options=%q CSP=%q",
-			resp.Header.Get("X-Frame-Options"), resp.Header.Get("Content-Security-Policy"))
+	if !strings.Contains(body, "You have been logged out") {
+		t.Fatalf("end_session body no longer renders the logged-out page: %q", truncBody([]byte(body)))
 	}
 }
 

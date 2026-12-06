@@ -31,7 +31,8 @@ func TestBackchannelLogout_OnAdminSuspend(t *testing.T) {
 
 	ya, err := yauth.New(r, yauth.NewDefaultConfig()).
 		WithJWTSecret([]byte("test-only-jwt-secret-please-change-32b")).
-		WithPlugin(oauth2server.New(oauth2server.Config{Issuer: "http://idp.test", BasePath: "/api/auth"})).
+		// The mock RP listens on loopback, which delivery refuses by default.
+		WithPlugin(oauth2server.New(oauth2server.Config{Issuer: "http://idp.test", BasePath: "/api/auth", AllowPrivateBackchannelLogoutURI: true})).
 		WithPlugin(admin.New()).
 		Build()
 	if err != nil {

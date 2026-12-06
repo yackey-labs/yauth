@@ -322,6 +322,12 @@ type AuthorizationCodeRepository interface {
 	// Returns nil if not found / expired / already used.
 	ConsumeAuthorizationCode(ctx context.Context, codeHash string) (*domain.AuthorizationCode, error)
 	MarkAuthorizationCodeUsed(ctx context.Context, id string) error
+	// GetUsedAuthorizationCodeByHash returns a code only once it has been
+	// spent, expired or not; an unknown or still-unused code is
+	// yautherr.ErrNotFound. The token endpoint calls it when a code fails to
+	// consume, to tell a replay (RFC 6749 §4.1.2: revoke what the code
+	// minted) from a code that never existed.
+	GetUsedAuthorizationCodeByHash(ctx context.Context, codeHash string) (*domain.AuthorizationCode, error)
 }
 
 // ConsentRepository covers user-grant consent records for OAuth2 clients.

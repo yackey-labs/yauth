@@ -47,7 +47,8 @@ func TestBackchannelLogout_TokenCarriesExp(t *testing.T) {
 
 	ya, err := yauth.New(r, yauth.NewDefaultConfig()).
 		WithJWTSecret(secret).
-		WithPlugin(oauth2server.New(oauth2server.Config{Issuer: "http://idp.test", BasePath: "/api/auth"})).
+		// The mock RP listens on loopback, which delivery refuses by default.
+		WithPlugin(oauth2server.New(oauth2server.Config{Issuer: "http://idp.test", BasePath: "/api/auth", AllowPrivateBackchannelLogoutURI: true})).
 		WithPlugin(admin.New()).
 		Build()
 	if err != nil {

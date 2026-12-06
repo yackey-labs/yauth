@@ -261,13 +261,31 @@ func (p *oauth2Plugin) handleConsent(host plugin.PluginHost) func(context.Contex
 		}
 
 		if !req.Approved {
-			redirect := buildErrorRedirect(pending.RedirectURI, "access_denied", "user denied consent", pending.State)
+			redirect := p.buildErrorRedirect(pending.RedirectURI, "access_denied", "user denied consent", pending.State)
 			return &consentOutput{Body: authorizeRedirect{RedirectURL: redirect}}, nil
 		}
 
 		client, err := host.Repo().GetOAuth2ClientByClientID(ctx, pending.ClientID)
 		if err != nil {
 			return nil, huma.Error400BadRequest("client not found")
+		}
+		// The prompt may have sat open while an admin banned the client or
+		// removed the user from its assigned group; /authorize's answer is
+		// stale by then, so both are asked again before a code exists. A
+		// banned client gets no redirect at all, as at /authorize: the
+		// browser is not sent anywhere the client controls.
+		if client.BannedAt != nil {
+			return nil, huma.Error400BadRequest("client is banned")
+		}
+		if client.EnforceGroupAssignment {
+			allowed, gerr := host.Repo().UserInAssignedGroup(ctx, client.ClientID, au.User.ID)
+			if gerr != nil {
+				return nil, huma.Error500InternalServerError("group assignment check failed")
+			}
+			if !allowed {
+				redirect := p.buildErrorRedirect(pending.RedirectURI, "access_denied", "user is not assigned to this application", pending.State)
+				return &consentOutput{Body: authorizeRedirect{RedirectURL: redirect}}, nil
+			}
 		}
 
 		// Persist consent so subsequent /authorize calls skip the prompt.
@@ -282,7 +300,8 @@ func (p *oauth2Plugin) handleConsent(host plugin.PluginHost) func(context.Contex
 }
 
 // mintAuthCode generates a single-use authorization code, persists it,
-// and returns the raw code and a redirect URL with code+state appended.
+// and returns the raw code and a redirect URL with code, state and iss
+// appended.
 func (p *oauth2Plugin) mintAuthCode(
 	ctx context.Context,
 	host plugin.PluginHost,
@@ -339,12 +358,16 @@ func (p *oauth2Plugin) mintAuthCode(
 	if state != "" {
 		q.Set("state", state)
 	}
+	q.Set("iss", p.cfg.Issuer)
 	u.RawQuery = q.Encode()
 	return rawCode, u.String(), nil
 }
 
 // buildErrorRedirect constructs an RFC 6749 §4.1.2.1 error redirect URL.
-func buildErrorRedirect(redirectURI, code, desc, state string) string {
+// Like a success response it names the issuer (RFC 9207), so a client talking
+// to several authorization servers can tell which one is answering and a
+// mix-up attack cannot pass one server's response off as another's.
+func (p *oauth2Plugin) buildErrorRedirect(redirectURI, code, desc, state string) string {
 	u, err := url.Parse(redirectURI)
 	if err != nil {
 		return redirectURI
@@ -357,6 +380,7 @@ func buildErrorRedirect(redirectURI, code, desc, state string) string {
 	if state != "" {
 		q.Set("state", state)
 	}
+	q.Set("iss", p.cfg.Issuer)
 	u.RawQuery = q.Encode()
 	return u.String()
 }

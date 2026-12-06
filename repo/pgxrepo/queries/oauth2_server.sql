@@ -43,6 +43,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12);
 -- name: GetAuthorizationCodeByHash :one
 SELECT * FROM yauth_authorization_codes WHERE code_hash = $1 AND used = false LIMIT 1;
 
+-- name: GetUsedAuthorizationCodeByHash :one
+SELECT * FROM yauth_authorization_codes WHERE code_hash = $1 AND used = true LIMIT 1;
+
 -- name: MarkAuthorizationCodeUsed :execrows
 UPDATE yauth_authorization_codes SET used = true WHERE id = $1 AND used = false;
 

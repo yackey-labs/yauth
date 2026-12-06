@@ -314,6 +314,21 @@ func (r *Repo) ConsumeAuthorizationCode(ctx context.Context, codeHash string) (*
 	return cloneAuthorizationCode(a), nil
 }
 
+func (r *Repo) GetUsedAuthorizationCodeByHash(ctx context.Context, codeHash string) (*domain.AuthorizationCode, error) {
+	_ = ensureCtx(ctx)
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	id, ok := r.authCodeHashIdx[codeHash]
+	if !ok {
+		return nil, yautherr.ErrNotFound
+	}
+	a := r.authCodes[id]
+	if !a.Used {
+		return nil, yautherr.ErrNotFound
+	}
+	return cloneAuthorizationCode(a), nil
+}
+
 func (r *Repo) MarkAuthorizationCodeUsed(ctx context.Context, id string) error {
 	_ = ensureCtx(ctx)
 	r.mu.Lock()

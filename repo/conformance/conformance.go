@@ -1814,6 +1814,34 @@ var authorizationCodeCases = []testCase{
 			t.Fatalf("expected (nil, ErrNotFound); got (%+v, %v)", got, err)
 		}
 	}},
+	{"get_used_by_hash_finds_only_spent_codes", func(t *testing.T, r repo.Repository) {
+		mustCreateUser(t, r, "u1", "alice@example.com")
+		now := nowUTC()
+		_ = r.CreateOAuth2Client(ctx(), domain.NewOAuth2Client{
+			ID: "c1", ClientID: "cli",
+			RedirectURIs: json.RawMessage(`[]`), GrantTypes: json.RawMessage(`[]`), Scopes: json.RawMessage(`[]`),
+			CreatedAt: now,
+		})
+		_ = r.CreateAuthorizationCode(ctx(), domain.NewAuthorizationCode{
+			ID: "ac1", CodeHash: "ch", ClientID: "cli", UserID: "u1",
+			Scopes: json.RawMessage(`[]`), RedirectURI: "http://x",
+			CodeChallenge: "cc", CodeChallengeMethod: "S256",
+			ExpiresAt: now.Add(time.Hour), CreatedAt: now,
+		})
+		if got, err := r.GetUsedAuthorizationCodeByHash(ctx(), "ch"); got != nil || !errors.Is(err, yautherr.ErrNotFound) {
+			t.Fatalf("unused code: expected (nil, ErrNotFound); got (%+v, %v)", got, err)
+		}
+		if got, err := r.GetUsedAuthorizationCodeByHash(ctx(), "unknown"); got != nil || !errors.Is(err, yautherr.ErrNotFound) {
+			t.Fatalf("unknown code: expected (nil, ErrNotFound); got (%+v, %v)", got, err)
+		}
+		if _, err := r.ConsumeAuthorizationCode(ctx(), "ch"); err != nil {
+			t.Fatalf("consume: %v", err)
+		}
+		got, err := r.GetUsedAuthorizationCodeByHash(ctx(), "ch")
+		if err != nil || got == nil || got.ID != "ac1" || !got.Used {
+			t.Fatalf("spent code: expected ac1 marked used; got (%+v, %v)", got, err)
+		}
+	}},
 }
 
 // ----- consents -----

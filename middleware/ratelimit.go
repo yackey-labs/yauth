@@ -67,6 +67,21 @@ func writeRateLimitProblem(w http.ResponseWriter, retryAfter int) {
 	})
 }
 
+// WriteRateLimited answers 429 exactly as the RateLimit middleware does, for
+// a handler that enforces a budget of its own (one keyed by something only
+// the handler knows, such as the signed-in user): X-RateLimit-* headers,
+// Retry-After in whole seconds (at least 1), and the problem+json body.
+func WriteRateLimited(w http.ResponseWriter, max int, retryAfter time.Duration) {
+	retry := int(retryAfter.Seconds())
+	if retry < 1 {
+		retry = 1
+	}
+	w.Header().Set("X-RateLimit-Limit", strconv.Itoa(max))
+	w.Header().Set("X-RateLimit-Remaining", "0")
+	w.Header().Set("Retry-After", strconv.Itoa(retry))
+	writeRateLimitProblem(w, retry)
+}
+
 // rateLimitWarns throttles the fail-open WARN below to one line per limiter
 // name per minute. A dead rate-limit backend fails EVERY request, so an
 // unthrottled Warn would bury the log (and the disk) at request rate during
@@ -149,14 +164,7 @@ func RateLimit(r repo.RateLimitRepository, name string, max int, window time.Dur
 				return
 			}
 			if !res.Allowed {
-				retry := int(res.RetryAfter.Seconds())
-				if retry < 1 {
-					retry = 1
-				}
-				w.Header().Set("X-RateLimit-Limit", strconv.Itoa(max))
-				w.Header().Set("X-RateLimit-Remaining", "0")
-				w.Header().Set("Retry-After", strconv.Itoa(retry))
-				writeRateLimitProblem(w, retry)
+				WriteRateLimited(w, max, res.RetryAfter)
 				return
 			}
 			w.Header().Set("X-RateLimit-Limit", strconv.Itoa(max))

@@ -161,16 +161,14 @@ func (p *oauth2Plugin) grantAuthCode(host plugin.PluginHost, w http.ResponseWrit
 	}
 
 	repo := host.Repo()
-	stored, err2 := repo.ConsumeAuthorizationCode(r.Context(), auth.HashToken(f.Code))
-	if err2 != nil {
-		if errors.Is(err2, yautherr.ErrNotFound) {
-			writeOAuthError(w, "invalid_grant", "authorization code is invalid or already used")
-			return
-		}
+	codeHash := auth.HashToken(f.Code)
+	stored, err2 := repo.ConsumeAuthorizationCode(r.Context(), codeHash)
+	if err2 != nil && !errors.Is(err2, yautherr.ErrNotFound) {
 		writeOAuthError(w, "server_error", "authorization code lookup failed")
 		return
 	}
 	if stored == nil {
+		p.revokeWhatSpentCodeMinted(r.Context(), host, codeHash, client.ClientID)
 		writeOAuthError(w, "invalid_grant", "authorization code is invalid or already used")
 		return
 	}
@@ -204,10 +202,30 @@ func (p *oauth2Plugin) grantAuthCode(host plugin.PluginHost, w http.ResponseWrit
 		return
 	}
 
+	// The assignment gate is re-asked here because consent may have been
+	// given before an admin removed the user from the application's group;
+	// the code would otherwise outlive the removal by its whole TTL.
+	if client.EnforceGroupAssignment {
+		allowed, gerr := repo.UserInAssignedGroup(r.Context(), client.ClientID, user.ID)
+		if gerr != nil {
+			writeOAuthError(w, "server_error", "group assignment check failed")
+			return
+		}
+		if !allowed {
+			writeOAuthError(w, "invalid_grant", "user is not assigned to this application")
+			return
+		}
+	}
+
 	scopes := decodeScopes(stored.Scopes)
-	resp, err3 := p.mintTokens(r.Context(), host, client, user, scopes, stored.Nonce)
+	resp, err3 := p.mintTokens(r.Context(), host, client, user, scopes, stored.Nonce, stored.ID)
 	if err3 != nil {
 		writeOAuthError(w, "server_error", err3.Error())
+		return
+	}
+	if replayedMeanwhile, _ := repo.IsTokenRevoked(r.Context(), stored.ID); replayedMeanwhile {
+		_, _ = repo.RevokeRefreshTokenFamily(r.Context(), stored.ID)
+		writeOAuthError(w, "invalid_grant", "authorization code is invalid or already used")
 		return
 	}
 	// Mark the client used so the stale-client sweep keeps it alive.
@@ -378,7 +396,7 @@ func (p *oauth2Plugin) grantRefreshToken(host plugin.PluginHost, w http.Response
 	// request: RFC 6749 §6 lets a client ask for less on one exchange without
 	// forfeiting the rest of what the user consented to. Only the access
 	// token and id_token are narrowed.
-	resp, err3 := p.mintTokensWithFamily(r.Context(), host, client, user, stored.UserID, scopes, granted, nil, stored.FamilyID, true)
+	resp, err3 := p.mintTokensWithFamily(r.Context(), host, client, user, stored.UserID, scopes, granted, nil, stored.FamilyID, "", true)
 	if err3 != nil {
 		writeOAuthError(w, "server_error", err3.Error())
 		return
@@ -430,7 +448,7 @@ func (p *oauth2Plugin) grantClientCredentials(host plugin.PluginHost, w http.Res
 		writeOAuthError(w, "invalid_scope", "requested scope exceeds the scopes registered for this client")
 		return
 	}
-	access, err2 := p.signAccessToken(host, client.ClientID, client.ClientID, scopes)
+	access, err2 := p.signAccessToken(host, client.ClientID, client.ClientID, "", scopes)
 	if err2 != nil {
 		writeOAuthError(w, "server_error", err2.Error())
 		return
@@ -443,8 +461,12 @@ func (p *oauth2Plugin) grantClientCredentials(host plugin.PluginHost, w http.Res
 	})
 }
 
-// mintTokens issues access + refresh + (optional) id_token and persists
-// the refresh row under a fresh family.
+// mintTokens issues access + refresh + (optional) id_token for a grant being
+// redeemed for the first time. grantID is the id of the authorization-code or
+// device-code row: it becomes the refresh family's id and the access token's
+// jti, so whatever the grant minted can be found again from the grant alone.
+// That is what lets a replayed authorization code revoke its tokens (see
+// revokeWhatSpentCodeMinted) without the code row having to record them.
 func (p *oauth2Plugin) mintTokens(
 	ctx context.Context,
 	host plugin.PluginHost,
@@ -452,9 +474,33 @@ func (p *oauth2Plugin) mintTokens(
 	user *domain.User,
 	scopes []string,
 	nonce *string,
+	grantID string,
 ) (*tokenResponse, error) {
-	familyID := uuid.NewString()
-	return p.mintTokensWithFamily(ctx, host, client, user, user.ID, scopes, scopes, nonce, familyID, false)
+	return p.mintTokensWithFamily(ctx, host, client, user, user.ID, scopes, scopes, nonce, grantID, grantID, false)
+}
+
+// revokeWhatSpentCodeMinted answers a replayed authorization code (RFC 6749
+// §4.1.2, RFC 9700 §4.5): when the code was already spent, the refresh family
+// and the access token it minted are revoked, on the assumption that one of
+// the two parties presenting it is an attacker. A code that never existed, or
+// that expired unused, finds nothing and writes nothing. Nor does a code
+// presented by a client other than the one it was issued to: that client
+// could never have redeemed it, and must not be able to revoke another
+// client's tokens with a leaked spent code.
+//
+// A replay can race the first exchange and land before that exchange has
+// inserted its refresh token. The order of the two writes here, jti first and
+// family second, is what closes that gap together with the first exchange
+// checking the jti after its insert (grantAuthCode): either the check sees the
+// revoked jti and the exchange revokes its own family, or the check ran before
+// the jti write, so the insert did too and the family revocation catches it.
+func (p *oauth2Plugin) revokeWhatSpentCodeMinted(ctx context.Context, host plugin.PluginHost, codeHash, presentingClientID string) {
+	spent, err := host.Repo().GetUsedAuthorizationCodeByHash(ctx, codeHash)
+	if err != nil || spent == nil || spent.ClientID != presentingClientID {
+		return
+	}
+	_ = host.Repo().RevokeToken(ctx, spent.ID, p.cfg.AccessTTL)
+	_, _ = host.Repo().RevokeRefreshTokenFamily(ctx, spent.ID)
 }
 
 // grantedScopes answers "what did the resource owner actually grant this
@@ -494,7 +540,8 @@ func (p *oauth2Plugin) grantedScopes(ctx context.Context, host plugin.PluginHost
 // mintTokensWithFamily is the shared issuance path for both
 // authorization_code (fresh family) and refresh_token rotation
 // (existing family). When user is nil, the access token sub is set to
-// fallbackSubject and no id_token is emitted.
+// fallbackSubject and no id_token is emitted. An empty accessJTI gives the
+// access token a random jti.
 //
 // scopes drives the access token and the id_token; grant is what gets
 // recorded on the refresh-token row as the resource owner's grant, and is the
@@ -511,6 +558,7 @@ func (p *oauth2Plugin) mintTokensWithFamily(
 	grant []string,
 	nonce *string,
 	familyID string,
+	accessJTI string,
 	rotation bool,
 ) (*tokenResponse, error) {
 	subject := fallbackSubject
@@ -518,7 +566,7 @@ func (p *oauth2Plugin) mintTokensWithFamily(
 		subject = user.ID
 	}
 
-	access, err := p.signAccessToken(host, subject, client.ClientID, scopes)
+	access, err := p.signAccessToken(host, subject, client.ClientID, accessJTI, scopes)
 	if err != nil {
 		return nil, err
 	}
@@ -565,7 +613,7 @@ func (p *oauth2Plugin) mintTokensWithFamily(
 		// Per-app roles resolved for THIS client (direct + via groups). The
 		// token's aud is this client, so the roles are inherently app-scoped.
 		roles, _ := host.Repo().ResolveUserRolesForClient(ctx, client.ClientID, user.ID)
-		idToken, err := p.signIDToken(host, client.ClientID, user, nonce, groups, roles)
+		idToken, err := p.signIDToken(host, client.ClientID, user, scopes, nonce, groups, roles)
 		if err != nil {
 			return nil, err
 		}
@@ -577,8 +625,12 @@ func (p *oauth2Plugin) mintTokensWithFamily(
 }
 
 // signAccessToken builds and signs an access JWT with the configured
-// signer (asymmetric if asymjwt is loaded; HS256 fallback otherwise).
-func (p *oauth2Plugin) signAccessToken(host plugin.PluginHost, subject, audience string, scopes []string) (string, error) {
+// signer (asymmetric if asymjwt is loaded; HS256 fallback otherwise). An
+// empty jti is replaced with a random one.
+func (p *oauth2Plugin) signAccessToken(host plugin.PluginHost, subject, audience, jti string, scopes []string) (string, error) {
+	if jti == "" {
+		jti = uuid.NewString()
+	}
 	now := time.Now().UTC()
 	claims := map[string]any{
 		"iss": p.cfg.Issuer,
@@ -586,7 +638,7 @@ func (p *oauth2Plugin) signAccessToken(host plugin.PluginHost, subject, audience
 		"aud": audience,
 		"exp": now.Add(p.cfg.AccessTTL).Unix(),
 		"iat": now.Unix(),
-		"jti": uuid.NewString(),
+		"jti": jti,
 		// token_use marks this JWT as an OAuth2 access token so resolvers can
 		// accept it for API auth while rejecting id_tokens and DCR
 		// registration-access tokens — all three are signed by the same
@@ -611,18 +663,25 @@ func (p *oauth2Plugin) signAccessToken(host plugin.PluginHost, subject, audience
 // is the original raw nonce supplied at /authorize (not its hash) and
 // is included in the id_token claims so relying parties can echo-check
 // it.
-func (p *oauth2Plugin) signIDToken(host plugin.PluginHost, audience string, user *domain.User, nonce *string, groups, roles []string) (string, error) {
+//
+// The identity claims follow the granted scopes exactly as /userinfo does
+// (OIDC Core §5.4): email and email_verified need `email`, name needs
+// `profile`. A client granted only `openid` learns the subject and nothing
+// else about the person.
+func (p *oauth2Plugin) signIDToken(host plugin.PluginHost, audience string, user *domain.User, scopes []string, nonce *string, groups, roles []string) (string, error) {
 	now := time.Now().UTC()
 	claims := map[string]any{
-		"iss":            p.cfg.Issuer,
-		"sub":            user.ID,
-		"aud":            audience,
-		"exp":            now.Add(p.cfg.AccessTTL).Unix(),
-		"iat":            now.Unix(),
-		"email":          user.Email,
-		"email_verified": user.EmailVerified,
+		"iss": p.cfg.Issuer,
+		"sub": user.ID,
+		"aud": audience,
+		"exp": now.Add(p.cfg.AccessTTL).Unix(),
+		"iat": now.Unix(),
 	}
-	if user.DisplayName != nil {
+	if hasScope(scopes, "email") {
+		claims["email"] = user.Email
+		claims["email_verified"] = user.EmailVerified
+	}
+	if hasScope(scopes, "profile") && user.DisplayName != nil {
 		claims["name"] = *user.DisplayName
 	}
 	if nonce != nil && *nonce != "" {

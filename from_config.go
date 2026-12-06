@@ -762,23 +762,24 @@ func addAuthPlugins(builder *YAuthBuilder, cfg *yauthcfg.Config, mailer Mailer, 
 
 	if p.OAuth2Server.Enabled {
 		builder = builder.WithPlugin(oauth2server.New(oauth2server.Config{
-			Issuer:                      idpIssuer,
-			BasePath:                    idpBasePath,
-			AccessTTL:                   p.OAuth2Server.AccessTTL,
-			RefreshTTL:                  p.OAuth2Server.RefreshTTL,
-			AuthCodeTTL:                 p.OAuth2Server.AuthorizationCodeTTL,
-			DeviceCodeTTL:               p.OAuth2Server.DeviceCodeTTL,
-			DevicePollInterval:          p.OAuth2Server.DevicePollInterval,
-			VerificationURI:             p.OAuth2Server.VerificationURI,
-			ConsentRequired:             p.OAuth2Server.ConsentRequired,
-			DCREnabled:                  p.OAuth2Server.DCREnabled,
-			DCRRequireAdminForLoopback:  p.OAuth2Server.DCRRequireAdminForLoopback,
-			DCRAllowConfidentialClients: p.OAuth2Server.DCRAllowConfidentialClients,
-			DCRTrustedIssuers:           p.OAuth2Server.DCRTrustedIssuers,
-			AllowPrivateNetworkJWKSURI:  p.OAuth2Server.AllowPrivateNetworkJWKSURI,
-			BackchannelLogoutTimeout:    p.OAuth2Server.BackchannelLogoutTimeout,
-			DCRStaleClientTTL:           p.OAuth2Server.DCRStaleClientTTL,
-			DCRStaleSweepInterval:       p.OAuth2Server.DCRStaleSweepInterval,
+			Issuer:                           idpIssuer,
+			BasePath:                         idpBasePath,
+			AccessTTL:                        p.OAuth2Server.AccessTTL,
+			RefreshTTL:                       p.OAuth2Server.RefreshTTL,
+			AuthCodeTTL:                      p.OAuth2Server.AuthorizationCodeTTL,
+			DeviceCodeTTL:                    p.OAuth2Server.DeviceCodeTTL,
+			DevicePollInterval:               p.OAuth2Server.DevicePollInterval,
+			VerificationURI:                  p.OAuth2Server.VerificationURI,
+			ConsentRequired:                  p.OAuth2Server.ConsentRequired,
+			DCREnabled:                       p.OAuth2Server.DCREnabled,
+			DCRRequireAdminForLoopback:       p.OAuth2Server.DCRRequireAdminForLoopback,
+			DCRAllowConfidentialClients:      p.OAuth2Server.DCRAllowConfidentialClients,
+			DCRTrustedIssuers:                p.OAuth2Server.DCRTrustedIssuers,
+			AllowPrivateNetworkJWKSURI:       p.OAuth2Server.AllowPrivateNetworkJWKSURI,
+			BackchannelLogoutTimeout:         p.OAuth2Server.BackchannelLogoutTimeout,
+			AllowPrivateBackchannelLogoutURI: p.OAuth2Server.AllowPrivateBackchannelLogoutURI,
+			DCRStaleClientTTL:                p.OAuth2Server.DCRStaleClientTTL,
+			DCRStaleSweepInterval:            p.OAuth2Server.DCRStaleSweepInterval,
 		}))
 	}
 
@@ -983,6 +984,7 @@ func configToYAuthConfig(c *yauthcfg.Config) YAuthConfig {
 	overrideRule(&out.RateLimit.MFAVerify, c.RateLimit.MFAVerify)
 	overrideRule(&out.RateLimit.OAuthToken, c.RateLimit.OAuthToken)
 	overrideRule(&out.RateLimit.OAuthIntrospect, c.RateLimit.OAuthIntrospect)
+	overrideRule(&out.RateLimit.OAuthDeviceVerify, c.RateLimit.OAuthDeviceVerify)
 	return out
 }
 

@@ -401,6 +401,9 @@ func (f *fakeRepo) ConsumeAuthorizationCode(_ context.Context, _ string) (*domai
 func (f *fakeRepo) MarkAuthorizationCodeUsed(_ context.Context, _ string) error {
 	return yautherr.ErrNotFound
 }
+func (f *fakeRepo) GetUsedAuthorizationCodeByHash(_ context.Context, _ string) (*domain.AuthorizationCode, error) {
+	return nil, yautherr.ErrNotFound
+}
 
 // --- Consent ---
 

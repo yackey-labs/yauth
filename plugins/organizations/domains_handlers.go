@@ -137,6 +137,21 @@ func releaseExpiredClaim(ctx context.Context, host plugin.PluginHost, orgID, nam
 	return nil
 }
 
+// requireKeyMayAutoJoin refuses an org API key that would let people join
+// through a domain without the authority to invite them. Auto-join admits
+// anyone who signs up with an address at the domain, at the domain's role and
+// without an invitation, so for a key it takes members:invite and a role
+// inside the key's grant. People are held only to the route's own gate.
+func requireKeyMayAutoJoin(au *domain.AuthUser, grants auth.PermissionSet, role string) error {
+	if !au.Principal.IsServiceAccount() {
+		return nil
+	}
+	if !grants.Has(auth.PermMembersInvite) {
+		return huma.Error403Forbidden("an API key needs members:invite to let people join through a domain")
+	}
+	return requireRoleWithinKeyGrant(au, grants, role)
+}
+
 // generateDomainVerificationToken returns a fresh high-entropy token to
 // publish in the DNS TXT record. URL-safe base64 keeps it copy-pasteable
 // without quoting concerns when admins paste into the DNS console.
@@ -233,7 +248,7 @@ func (p *orgsPlugin) registerCreateOrgDomain(host plugin.PluginHost, api huma.AP
 			return nil, huma.Error400BadRequest("default_role_on_auto_join cannot be owner; use transfer-ownership")
 		}
 		if autoJoin {
-			if err := requireRoleWithinKeyGrant(au, caller.grants, role); err != nil {
+			if err := requireKeyMayAutoJoin(au, caller.grants, role); err != nil {
 				return nil, err
 			}
 		}
@@ -348,13 +363,20 @@ func (p *orgsPlugin) registerVerifyOrgDomain(host plugin.PluginHost, api huma.AP
 			return nil, err
 		}
 		orgID := in.ID
-		if _, err := requireOrgPermission(ctx, host, orgID, au, auth.PermSettingsWrite); err != nil {
+		caller, err := requireOrgPermission(ctx, host, orgID, au, auth.PermSettingsWrite)
+		if err != nil {
 			return nil, err
 		}
 		domainID := in.DID
 		d, err := resolveDomainForOrg(ctx, host, orgID, domainID)
 		if err != nil {
 			return nil, err
+		}
+		// Verifying is what switches on a claim's auto-join settings.
+		if d.AutoJoinOnSignup {
+			if err := requireKeyMayAutoJoin(au, caller.grants, d.DefaultRoleOnAutoJoin); err != nil {
+				return nil, err
+			}
 		}
 		now := time.Now().UTC()
 		if claimExpired(d, now) {
@@ -478,18 +500,17 @@ func (p *orgsPlugin) registerPatchOrgDomain(host plugin.PluginHost, api huma.API
 				return nil, huma.Error400BadRequest("default_role_on_auto_join cannot be owner; use transfer-ownership")
 			}
 		}
-		if req.AutoJoinOnSignup != nil || req.DefaultRoleOnAutoJoin != nil {
-			autoJoin, role := current.AutoJoinOnSignup, current.DefaultRoleOnAutoJoin
-			if req.AutoJoinOnSignup != nil {
-				autoJoin = *req.AutoJoinOnSignup
-			}
-			if req.DefaultRoleOnAutoJoin != nil {
-				role = *req.DefaultRoleOnAutoJoin
-			}
-			if autoJoin {
-				if err := requireRoleWithinKeyGrant(au, caller.grants, role); err != nil {
-					return nil, err
-				}
+		autoJoin, role := current.AutoJoinOnSignup, current.DefaultRoleOnAutoJoin
+		if req.AutoJoinOnSignup != nil {
+			autoJoin = *req.AutoJoinOnSignup
+		}
+		if req.DefaultRoleOnAutoJoin != nil {
+			role = *req.DefaultRoleOnAutoJoin
+		}
+		changesWhoJoins := req.AutoJoinOnSignup != nil || req.DefaultRoleOnAutoJoin != nil || req.RequireEmailVerified != nil
+		if autoJoin && changesWhoJoins {
+			if err := requireKeyMayAutoJoin(au, caller.grants, role); err != nil {
+				return nil, err
 			}
 		}
 		changes := domain.UpdateOrganizationDomain{

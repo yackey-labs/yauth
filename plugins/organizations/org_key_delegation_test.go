@@ -205,3 +205,44 @@ func TestNarrowedOrgKeyCannotAssignACustomRole(t *testing.T) {
 		t.Errorf("unnarrowed admin key inviting a custom role = %d, want 201; body=%s", status, body)
 	}
 }
+
+func TestOrgKeyNeedsMembersInviteToLetPeopleJoinThroughADomain(t *testing.T) {
+	f := seedOrgFixture(t)
+	base := "/organizations/" + f.orgID
+	settingsOnly := newTestServerWithSharedRepoAndPrincipal(t, orgKeyCaller(f, auth.RoleAdmin, []string{"members:view", "settings:read", "settings:write"}), f.repo)
+
+	if status, body := callStatus(t, http.MethodPost, settingsOnly.URL+base+"/domains",
+		map[string]any{"domain": "auto-" + uuid.NewString()[:8] + ".test", "auto_join_on_signup": true, "default_role_on_auto_join": auth.RoleViewer}); status != http.StatusForbidden {
+		t.Errorf("settings-only key claiming an auto-join domain = %d, want 403; body=%s", status, body)
+	}
+	if status, body := callStatus(t, http.MethodPatch, settingsOnly.URL+base+"/domains/"+f.domainID,
+		map[string]any{"auto_join_on_signup": true}); status != http.StatusForbidden {
+		t.Errorf("settings-only key turning on auto-join = %d, want 403; body=%s", status, body)
+	}
+	if status, body := callStatus(t, http.MethodPatch, settingsOnly.URL+base+"/domains/"+f.domainID,
+		map[string]any{"require_email_verified": false}); status != http.StatusOK {
+		t.Errorf("settings-only key editing a domain without auto-join = %d, want 200; body=%s", status, body)
+	}
+
+	on, adminRole := true, auth.RoleAdmin
+	if _, err := f.repo.UpdateOrganizationDomain(t.Context(), f.domainID, domain.UpdateOrganizationDomain{
+		AutoJoinOnSignup: &on, DefaultRoleOnAutoJoin: &adminRole, RequireEmailVerified: &on,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := callStatus(t, http.MethodPost, settingsOnly.URL+base+"/domains/"+f.domainID+"/verify", nil); status != http.StatusForbidden {
+		t.Errorf("settings-only key verifying a claim that auto-joins as admin = %d, want 403; body=%s", status, body)
+	}
+	if d, err := f.repo.GetOrganizationDomainByID(t.Context(), f.domainID); err != nil || d.Status != domain.DomainPending {
+		t.Errorf("claim after a refused verify = %+v (%v), want still pending", d, err)
+	}
+
+	inviter := newTestServerWithSharedRepoAndPrincipal(t, orgKeyCaller(f, auth.RoleAdmin, []string{"members:invite", "settings:read", "settings:write"}), f.repo)
+	if status, body := callStatus(t, http.MethodPatch, inviter.URL+base+"/domains/"+f.domainID,
+		map[string]any{"require_email_verified": false}); status != http.StatusForbidden {
+		t.Errorf("key loosening sign-up checks on a domain that auto-joins as admin = %d, want 403; body=%s", status, body)
+	}
+	if d, err := f.repo.GetOrganizationDomainByID(t.Context(), f.domainID); err != nil || !d.RequireEmailVerified {
+		t.Errorf("require_email_verified after a refused PATCH = %+v (%v), want true", d, err)
+	}
+}

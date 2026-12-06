@@ -29,8 +29,9 @@ import (
 // Without one, or with a hint that does not verify, the user is shown a
 // confirmation page and signed out only when they submit it (§3: the OP
 // "SHOULD ask the End-User whether to log out"). A hint naming a different
-// user than the one signed in is refused outright. With no session there is
-// nothing to protect and the request proceeds as before.
+// user than the one signed in is refused outright. A hint counts only when
+// it is an id_token from this issuer (isOwnIDToken). With no session there is
+// nothing to protect: the request proceeds, but leaves cookies alone.
 //
 // Security: a post_logout_redirect_uri is honored ONLY when it exactly matches
 // one registered for the client identified by id_token_hint (its aud) or the
@@ -56,6 +57,9 @@ func (p *oauth2Plugin) handleEndSession(host plugin.PluginHost) http.HandlerFunc
 		hintValid := true
 		if idTokenHint != "" {
 			claims, err := verifyIDTokenHint(host, idTokenHint)
+			if err == nil && !p.isOwnIDToken(claims) {
+				err = errors.New("id_token_hint is not an id_token from this issuer")
+			}
 			if err != nil {
 				// A bad hint MUST NOT be trusted to authorize a redirect.
 				hintValid = false
@@ -75,7 +79,12 @@ func (p *oauth2Plugin) handleEndSession(host plugin.PluginHost) http.HandlerFunc
 		}
 		var session *domain.Session
 		if rawSession != "" {
-			session, _ = host.Repo().GetSessionByTokenHash(r.Context(), auth.HashToken(rawSession))
+			var err error
+			session, err = host.Repo().GetSessionByTokenHash(r.Context(), auth.HashToken(rawSession))
+			if err != nil && !errors.Is(err, yautherr.ErrNotFound) {
+				writeOAuthError(w, "server_error", "session lookup failed")
+				return
+			}
 		}
 		if session != nil {
 			switch {
@@ -95,10 +104,15 @@ func (p *oauth2Plugin) handleEndSession(host plugin.PluginHost) http.HandlerFunc
 		// RP-Initiated Logout only — we do NOT fan out Back-Channel Logout here
 		// (a sub-only logout_token would kill the user's other devices); BCL is
 		// reserved for offboarding (suspend/ban/SCIM-deprovision).
+		// The cookie is cleared only when the browser sent it. A cross-site
+		// request that arrived without it (SameSite kept it back) must not
+		// delete it either: browsers apply Set-Cookie on a top-level
+		// navigation whatever its SameSite, so clearing it here would sign
+		// the user out without the confirmation above.
 		if rawSession != "" {
 			_, _ = host.Repo().DeleteSession(r.Context(), auth.HashToken(rawSession))
+			http.SetCookie(w, auth.ClearSessionCookie(endSessionCookieOptions(host, r)))
 		}
-		http.SetCookie(w, auth.ClearSessionCookie(endSessionCookieOptions(host, r)))
 
 		if redirectErr != nil {
 			writeOAuthError(w, redirectErr.code, redirectErr.desc)
@@ -294,6 +308,26 @@ func verifyIDTokenHint(host plugin.PluginHost, raw string) (jwt.MapClaims, error
 		return nil, errors.New("id_token_hint not valid")
 	}
 	return claims, nil
+}
+
+// isOwnIDToken reports whether verified hint claims are those of an id_token
+// this server issued (signIDToken). Access tokens, logout tokens and the
+// other JWTs signed with the same key name the user in sub too, so a valid
+// signature alone does not make a token an id_token_hint: it must carry this
+// issuer, a single audience, and neither the token_use marker every other
+// token carries nor a logout token's events claim.
+func (p *oauth2Plugin) isOwnIDToken(claims jwt.MapClaims) bool {
+	if iss, _ := claims["iss"].(string); iss != p.cfg.Issuer {
+		return false
+	}
+	if aud, _ := claims["aud"].(string); aud == "" {
+		return false
+	}
+	if _, ok := claims["token_use"]; ok {
+		return false
+	}
+	_, isLogoutToken := claims["events"]
+	return !isLogoutToken
 }
 
 // signerPublicKey extracts the raw public key (e.g. *rsa.PublicKey) from the

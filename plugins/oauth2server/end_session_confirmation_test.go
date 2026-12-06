@@ -159,3 +159,45 @@ func TestEndSession_WithoutSessionNeedsNoConfirmation(t *testing.T) {
 		t.Fatalf("no session: got %d %s, want the logged-out page", status, body)
 	}
 }
+
+func TestEndSession_RequestWithoutTheCookieLeavesTheCookieAlone(t *testing.T) {
+	h := newHarness(t)
+	userID, _ := h.seedUser(t, "alice@idp.test", "user")
+
+	// What a cross-site auto-submitted form delivers under SameSite=Lax (POST)
+	// or Strict (GET): the request, without the session cookie.
+	for _, method := range []string{http.MethodPost, http.MethodGet} {
+		target := h.srv.URL + "/api/auth/oauth/end_session"
+		req, _ := http.NewRequest(method, target, strings.NewReader(""))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", "https://evil.example")
+		res, err := noRedirectClient().Do(req)
+		if err != nil {
+			t.Fatalf("%s end_session: %v", method, err)
+		}
+		res.Body.Close()
+		if sc := res.Header.Values("Set-Cookie"); len(sc) != 0 {
+			t.Fatalf("%s without the session cookie answered Set-Cookie %q; the browser would drop its session unconfirmed", method, sc)
+		}
+	}
+	if !h.userHasSession(t, userID) {
+		t.Fatal("session ended by a request that never carried it")
+	}
+}
+
+func TestEndSession_AccessTokenIsNotAnIDTokenHint(t *testing.T) {
+	h := newHarness(t)
+	_, adminCookie := h.seedUser(t, "admin@idp.test", "admin")
+	userID, userCookie := h.seedUser(t, "alice@idp.test", "user")
+	const redirect = "https://app.example/cb"
+	cid, secret := h.confidentialClient(t, adminCookie, redirect, `["openid"]`)
+	_, minted := h.codeFlow(t, userCookie, cid, secret, redirect)
+
+	status, body, _ := h.endSession(t, http.MethodGet, url.Values{"id_token_hint": {minted.access}}, userCookie)
+	if status != http.StatusOK || !confirmField.MatchString(body) {
+		t.Fatalf("access token as id_token_hint: got %d, want the confirmation page", status)
+	}
+	if !h.userHasSession(t, userID) {
+		t.Fatal("an access token passed as id_token_hint signed the user out without confirming")
+	}
+}

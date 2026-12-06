@@ -1,14 +1,30 @@
 -- name: CreateOAuth2Client :exec
-INSERT INTO yauth_oauth2_clients (id, client_id, client_secret_hash, redirect_uris, client_name, grant_types, scopes, is_public, created_at, token_endpoint_auth_method, public_key_pem, jwks_uri, banned_at, banned_reason, post_logout_redirect_uris, backchannel_logout_uri, backchannel_logout_session_required, dynamically_registered, initiate_login_uri, client_uri, logo_uri, enforce_group_assignment)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22);
+INSERT INTO yauth_oauth2_clients (id, client_id, client_secret_hash, redirect_uris, client_name, grant_types, scopes, is_public, created_at, token_endpoint_auth_method, public_key_pem, jwks_uri, banned_at, banned_reason, post_logout_redirect_uris, backchannel_logout_uri, backchannel_logout_session_required, dynamically_registered, initiate_login_uri, client_uri, logo_uri, enforce_group_assignment, launch_metadata_vetted)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23);
 
 -- name: TouchOAuth2ClientLastUsed :execrows
 UPDATE yauth_oauth2_clients SET last_used_at = $2 WHERE client_id = $1;
 
 -- name: SetOAuth2ClientLaunchMetadata :execrows
 UPDATE yauth_oauth2_clients
-SET initiate_login_uri = $2, client_uri = $3, logo_uri = $4
+SET initiate_login_uri = $2, client_uri = $3, logo_uri = $4, launch_metadata_vetted = TRUE
 WHERE client_id = $1;
+
+-- name: SetOAuth2ClientRedirectURIsAndScopes :execrows
+UPDATE yauth_oauth2_clients
+SET redirect_uris = COALESCE(sqlc.narg('redirect_uris'), redirect_uris),
+    scopes = COALESCE(sqlc.narg('scopes'), scopes)
+WHERE client_id = sqlc.arg('client_id');
+
+-- name: SetOAuth2ClientName :execrows
+UPDATE yauth_oauth2_clients
+SET client_name = sqlc.narg('client_name')
+WHERE client_id = sqlc.arg('client_id') AND NOT client_id_metadata_document;
+
+-- name: RotateOAuth2ClientSecret :execrows
+UPDATE yauth_oauth2_clients
+SET client_secret_hash = sqlc.arg('client_secret_hash')
+WHERE client_id = sqlc.arg('client_id') AND NOT is_public AND NOT client_id_metadata_document;
 
 -- name: SetOAuth2ClientLogout :execrows
 UPDATE yauth_oauth2_clients

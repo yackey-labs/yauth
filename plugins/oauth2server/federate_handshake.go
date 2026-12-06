@@ -194,6 +194,7 @@ func (p *oauth2Plugin) handleFederateApprove(host plugin.PluginHost) http.Handle
 			IsPublic:                false,
 			TokenEndpointAuthMethod: &method,
 			DynamicallyRegistered:   true,
+			LaunchMetadataVetted:    true,
 			CreatedAt:               now,
 		}
 		if ts.InitiateLoginURI != "" {

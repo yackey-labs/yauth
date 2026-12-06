@@ -44,6 +44,7 @@ func (r *Repo) CreateOAuth2Client(ctx context.Context, input domain.NewOAuth2Cli
 		InitiateLoginURI:                 input.InitiateLoginURI,
 		ClientURI:                        input.ClientURI,
 		LogoURI:                          input.LogoURI,
+		LaunchMetadataVetted:             input.LaunchMetadataVetted,
 	}
 	if len(input.PostLogoutRedirectURIs) > 0 {
 		c.PostLogoutRedirectURIs = append([]byte(nil), input.PostLogoutRedirectURIs...)
@@ -174,6 +175,59 @@ func (r *Repo) SetOAuth2ClientLaunchMetadata(ctx context.Context, clientID strin
 	c.InitiateLoginURI = strPtrCopy(initiateLoginURI)
 	c.ClientURI = strPtrCopy(clientURI)
 	c.LogoURI = strPtrCopy(logoURI)
+	c.LaunchMetadataVetted = true
+	return true, nil
+}
+
+func (r *Repo) SetOAuth2ClientRedirectURIsAndScopes(ctx context.Context, clientID string, redirectURIs, scopes json.RawMessage) (bool, error) {
+	_ = ensureCtx(ctx)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id, ok := r.oauth2ClientIDIdx[clientID]
+	if !ok {
+		return false, nil
+	}
+	c := r.oauth2Clients[id]
+	if redirectURIs != nil {
+		c.RedirectURIs = append(json.RawMessage(nil), redirectURIs...)
+	}
+	if scopes != nil {
+		c.Scopes = append(json.RawMessage(nil), scopes...)
+	}
+	return true, nil
+}
+
+func (r *Repo) SetOAuth2ClientName(ctx context.Context, clientID string, name *string) (bool, error) {
+	_ = ensureCtx(ctx)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id, ok := r.oauth2ClientIDIdx[clientID]
+	if !ok || r.oauth2Clients[id].ClientIDMetadataDocument {
+		return false, nil
+	}
+	if name == nil {
+		r.oauth2Clients[id].ClientName = nil
+	} else {
+		v := *name
+		r.oauth2Clients[id].ClientName = &v
+	}
+	return true, nil
+}
+
+func (r *Repo) RotateOAuth2ClientSecret(ctx context.Context, clientID, secretHash string) (bool, error) {
+	_ = ensureCtx(ctx)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id, ok := r.oauth2ClientIDIdx[clientID]
+	if !ok {
+		return false, nil
+	}
+	c := r.oauth2Clients[id]
+	if c.IsPublic || c.ClientIDMetadataDocument {
+		return false, nil
+	}
+	h := secretHash
+	c.ClientSecretHash = &h
 	return true, nil
 }
 

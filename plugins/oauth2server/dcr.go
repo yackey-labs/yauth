@@ -181,16 +181,6 @@ func (p *oauth2Plugin) handleDCRRegister(host plugin.PluginHost, prefix string) 
 			scopes = splitScopes(*req.Scope)
 		}
 
-		// RFC 7591 / OIDC launcher metadata: parse + validate the optional
-		// client_uri, logo_uri and initiate_login_uri. initiate_login_uri must
-		// be https; the other two must be absolute URLs. Empty values are
-		// treated as unset.
-		initiateLoginURI, clientURI, logoURI, metaReason := normalizeLaunchMetadata(req.InitiateLoginURI, req.ClientURI, req.LogoURI)
-		if metaReason != "" {
-			writeDCRError(w, http.StatusBadRequest, "invalid_client_metadata", metaReason)
-			return
-		}
-
 		isPublic := authMethod == "none"
 
 		// Registration policy (see Config.DCREnabled): a public client whose
@@ -207,7 +197,9 @@ func (p *oauth2Plugin) handleDCRRegister(host plugin.PluginHost, prefix string) 
 		userDelegated := onlyUserDelegatedGrants(grantTypes)
 		anonymousAllowed := isPublic && allLoopback && userDelegated && !p.cfg.DCRRequireAdminForLoopback
 		trustedAllowed := trusted != nil && (userDelegated || trusted.GrantTypes != nil)
+		vetted := trusted != nil
 		if !anonymousAllowed && !trustedAllowed {
+			vetted = true
 			au, err := host.Middleware().ResolveAdmin(r)
 			if err != nil {
 				if errors.Is(err, yautherr.ErrForbidden) {
@@ -246,6 +238,25 @@ func (p *oauth2Plugin) handleDCRRegister(host plugin.PluginHost, prefix string) 
 			// escape hatches from the response.
 			if host.Middleware().RefuseCrossSiteWrite(r, au) {
 				writeDCRError(w, http.StatusForbidden, "access_denied", middleware.CrossSiteWriteDetail)
+				return
+			}
+		} else if !vetted {
+			vetted = adminIsRegistering(r, host)
+		}
+
+		// RFC 7591 / OIDC launcher metadata: client_uri, logo_uri and
+		// initiate_login_uri put a link, an image and a launch target in front
+		// of other users, so only a registration someone vouched for (an admin
+		// or a trusted statement) keeps them. An anonymous registration drops
+		// them unread rather than refusing, since MCP clients send them as a
+		// matter of course. A vetted value must be valid: initiate_login_uri
+		// https, the other two absolute http(s) URLs; empty means unset.
+		var initiateLoginURI, clientURI, logoURI *string
+		if vetted {
+			var metaReason string
+			initiateLoginURI, clientURI, logoURI, metaReason = normalizeLaunchMetadata(req.InitiateLoginURI, req.ClientURI, req.LogoURI)
+			if metaReason != "" {
+				writeDCRError(w, http.StatusBadRequest, "invalid_client_metadata", metaReason)
 				return
 			}
 		}
@@ -298,6 +309,7 @@ func (p *oauth2Plugin) handleDCRRegister(host plugin.PluginHost, prefix string) 
 			InitiateLoginURI:      initiateLoginURI,
 			ClientURI:             clientURI,
 			LogoURI:               logoURI,
+			LaunchMetadataVetted:  vetted,
 		}
 		if err := host.Repo().CreateOAuth2Client(r.Context(), newClient); err != nil {
 			writeDCRError(w, http.StatusInternalServerError, "server_error", "create client: "+sanitizeErr(err)) // nosemgrep: go.lang.security.injection.tainted-sql-string.tainted-sql-string
@@ -348,6 +360,18 @@ func (p *oauth2Plugin) handleDCRRegister(host plugin.PluginHost, prefix string) 
 		}
 		writeJSON(w, http.StatusCreated, resp)
 	}
+}
+
+// adminIsRegistering reports whether a registration that needs no credential
+// was nonetheless made by an admin who could have made one that does: the
+// same checks the admin-gated path applies, answered quietly instead of
+// refusing.
+func adminIsRegistering(r *http.Request, host plugin.PluginHost) bool {
+	au, err := host.Middleware().ResolveAdmin(r)
+	if err != nil {
+		return false
+	}
+	return !middleware.MustRotatePassword(au) && !host.Middleware().RefuseCrossSiteWrite(r, au)
 }
 
 // derefString returns the pointed-to string, or "" when p is nil.
@@ -455,8 +479,8 @@ var dangerousRedirectSchemes = map[string]bool{
 // This is the ONE copy of the policy. It used to be inlined in the dynamic-
 // registration loop and existed nowhere else, so every other door onto the same
 // columns stored whatever it was handed: POST /oauth2/clients (redirect_uris
-// and post_logout_redirect_uris), PATCH /oauth2/clients/{id}
-// (post_logout_redirect_uris) and POST /federate/approve, which writes a remote
+// and post_logout_redirect_uris), PATCH /oauth2/clients/{id} (redirect_uris
+// and post_logout_redirect_uris) and POST /federate/approve, which writes a remote
 // peer's redirect_uris verbatim. A `javascript:` entry stored through any of
 // them reaches the consent SPA's `location = redirect_url` assignment with a
 // live authorization code attached — script execution in the IdP's own origin
@@ -558,6 +582,38 @@ func initiateLoginURIReason(raw string) string {
 		return "initiate_login_uri must be an https URL with a host"
 	}
 	return ""
+}
+
+// normalizeBackchannelLogoutURI trims an admin-supplied backchannel_logout_uri.
+// nil stays nil, and an empty value becomes nil (no back-channel logout). Any
+// other value must be an https URL, or http to a loopback host, with no
+// fragment (OIDC Back-Channel Logout 1.0 §2.2) and no userinfo, since the
+// endpoint is called without credentials of its own; otherwise a reason is
+// returned. Delivery separately refuses private addresses unless the operator
+// allows them.
+func normalizeBackchannelLogoutURI(raw *string) (*string, string) {
+	if raw == nil {
+		return nil, ""
+	}
+	s := strings.TrimSpace(sanitizeURL(*raw))
+	if s == "" {
+		return nil, ""
+	}
+	const rule = "backchannel_logout_uri must be an https URL, or http to a loopback host, without a fragment or userinfo"
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" || u.User != nil || strings.Contains(s, "#") {
+		return nil, rule
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+	case "http":
+		if !isLoopbackHost(strings.ToLower(u.Hostname())) {
+			return nil, rule
+		}
+	default:
+		return nil, rule
+	}
+	return &s, ""
 }
 
 // normalizeLaunchMetadata sanitizes and validates the three launcher metadata

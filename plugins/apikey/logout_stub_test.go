@@ -23,6 +23,18 @@ func (*fakeRepo) SetOAuth2ClientLaunchMetadata(context.Context, string, *string,
 	return false, nil
 }
 
+func (*fakeRepo) SetOAuth2ClientRedirectURIsAndScopes(context.Context, string, json.RawMessage, json.RawMessage) (bool, error) {
+	return false, nil
+}
+
+func (*fakeRepo) SetOAuth2ClientName(context.Context, string, *string) (bool, error) {
+	return false, nil
+}
+
+func (*fakeRepo) RotateOAuth2ClientSecret(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
 func (*fakeRepo) ListOAuth2ClientsWithBackchannelLogoutURI(context.Context) ([]*domain.OAuth2Client, error) {
 	return nil, nil
 }

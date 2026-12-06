@@ -45,12 +45,17 @@ type clientJSON struct {
 	ClientURI        *string `json:"client_uri,omitempty"`
 	LogoURI          *string `json:"logo_uri,omitempty"`
 
-	// Source says how the client came to exist: "registered" (admin API,
-	// dynamic registration, federation) or "metadata_document" (its
-	// client_id is a URL serving its own metadata). A metadata document
-	// client's name, redirect URIs, grants, scopes and keys come from that
-	// document and cannot be edited here.
-	Source string `json:"source" enum:"registered,metadata_document"`
+	// Source says how the client came to exist: "registered" (the admin
+	// API), "dynamic_registration" (POST /oauth/register, anonymous, by an
+	// admin or backed by a trusted software statement, or a federation
+	// handshake) or "metadata_document" (its client_id is a URL serving its
+	// own metadata). A metadata document client's name, redirect URIs,
+	// grants, scopes and keys come from that document and cannot be edited
+	// here.
+	Source string `json:"source" enum:"registered,dynamic_registration,metadata_document"`
+	// LastUsedAt is roughly when the client last obtained a token, by any
+	// grant; it is recorded at most once a minute. Absent when never used.
+	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
 	// MetadataFetchedAt and MetadataExpiresAt say when a metadata document
 	// client's document was last read and when it will be read again.
 	MetadataFetchedAt *time.Time `json:"metadata_fetched_at,omitempty"`
@@ -78,7 +83,7 @@ type createClientRequest struct {
 	EnforceGroupAssignment  bool     `json:"enforce_group_assignment,omitempty"`
 
 	PostLogoutRedirectURIs           []string `json:"post_logout_redirect_uris,omitempty"`
-	BackchannelLogoutURI             *string  `json:"backchannel_logout_uri,omitempty"`
+	BackchannelLogoutURI             *string  `json:"backchannel_logout_uri,omitempty" doc:"OIDC Back-Channel Logout endpoint: an https URL, or http to a loopback host, without a fragment."`
 	BackchannelLogoutSessionRequired bool     `json:"backchannel_logout_session_required,omitempty"`
 
 	// App-launcher metadata (OIDC / RFC 7591). All optional. initiate_login_uri
@@ -101,14 +106,17 @@ type createClientResponse struct {
 }
 
 // createClientOutput wraps createClientResponse; DefaultStatus drives the 201.
+// The body can carry a client secret, so it is never cached.
 type createClientOutput struct {
-	Body createClientResponse
+	CacheControl string `header:"Cache-Control"`
+	Body         createClientResponse
 }
 
 // patchClientRequest is the body for PATCH /oauth2/clients/{id}. Pointer
 // fields are absent when not changing; an explicit Banned=false unbans. It is a
 // native huma typed Body (additionalProperties:false → 422 on unknown fields).
 type patchClientRequest struct {
+	Name                   *string `json:"name,omitempty" doc:"Renames the client. Surrounding space is trimmed and an empty string clears the name; at most 200 characters, with no control characters. A metadata document client's name comes from its document and cannot be changed here."`
 	Banned                 *bool   `json:"banned,omitempty"`
 	BannedReason           *string `json:"banned_reason,omitempty"`
 	PublicKeyPEM           *string `json:"public_key_pem,omitempty"`
@@ -117,7 +125,7 @@ type patchClientRequest struct {
 	// OIDC logout config. Any non-nil field triggers a logout-config update
 	// (merged with the client's current values for the fields left nil).
 	PostLogoutRedirectURIs           *[]string `json:"post_logout_redirect_uris,omitempty"`
-	BackchannelLogoutURI             *string   `json:"backchannel_logout_uri,omitempty"`
+	BackchannelLogoutURI             *string   `json:"backchannel_logout_uri,omitempty" doc:"OIDC Back-Channel Logout endpoint: an https URL, or http to a loopback host, without a fragment. An empty string turns back-channel logout off."`
 	BackchannelLogoutSessionRequired *bool     `json:"backchannel_logout_session_required,omitempty"`
 
 	// App-launcher metadata (OIDC / RFC 7591). Any non-nil field triggers a
@@ -126,6 +134,9 @@ type patchClientRequest struct {
 	InitiateLoginURI *string `json:"initiate_login_uri,omitempty"`
 	ClientURI        *string `json:"client_uri,omitempty"`
 	LogoURI          *string `json:"logo_uri,omitempty"`
+
+	RedirectURIs *[]string `json:"redirect_uris,omitempty" doc:"Replaces the client's registered redirect URIs. Each must pass the rules registration applies: an absolute URI using https, http to a loopback host, or a native-app custom scheme, never a script scheme such as javascript:. Cannot be empty for a client that may use the authorization_code grant. Authorization codes and consent prompts issued for a removed URI are refused."`
+	Scopes       *[]string `json:"scopes,omitempty" doc:"Replaces the client's registered scopes: the ceiling for every later authorize, token and refresh request. Each entry is one token without whitespace; the list cannot be empty, since a client with no registered scopes may request any scope. A refresh that names no scope is narrowed to these."`
 
 	_ struct{} `json:"-" additionalProperties:"false"`
 }
@@ -169,6 +180,7 @@ func toClientJSON(c domain.OAuth2Client) clientJSON {
 		LogoURI:          c.LogoURI,
 
 		Source:            clientSource(&c),
+		LastUsedAt:        c.LastUsedAt,
 		MetadataFetchedAt: c.MetadataFetchedAt,
 		MetadataExpiresAt: c.MetadataExpiresAt,
 	}
@@ -194,14 +206,15 @@ func isMetadataDocumentClient(ctx context.Context, host plugin.PluginHost, clien
 // the fields the document does not set (logout URIs, initiate_login_uri,
 // logo_uri) stay editable.
 func errMetadataDocumentClientEdit() error {
-	return huma.Error409Conflict("this client's client_uri and keys come from its metadata document and cannot be edited here")
+	return huma.Error409Conflict("this client's name, redirect_uris, scopes, client_uri and keys come from its metadata document and cannot be edited here")
 }
 
 // editsDocumentDerivedFields reports whether req changes a field a metadata
 // document client's document decides. A public_key_pem would also take
 // precedence over the document's keys.
 func (req patchClientRequest) editsDocumentDerivedFields() bool {
-	return req.PublicKeyPEM != nil || req.ClientURI != nil
+	return req.PublicKeyPEM != nil || req.ClientURI != nil || req.Name != nil ||
+		req.RedirectURIs != nil || req.Scopes != nil
 }
 
 // handleCreateClient registers a new OAuth2 client. For confidential
@@ -244,9 +257,9 @@ func (p *oauth2Plugin) handleCreateClient(host plugin.PluginHost) func(context.C
 		if !req.IsPublic && req.TokenEndpointAuthMethod != nil && *req.TokenEndpointAuthMethod == "none" {
 			return nil, huma.Error400BadRequest(`token_endpoint_auth_method "none" is only for public clients; set is_public or choose a secret-based method`)
 		}
-		if req.BackchannelLogoutURI != nil {
-			s := sanitizeURL(*req.BackchannelLogoutURI)
-			req.BackchannelLogoutURI = &s
+		backchannelLogoutURI, bclReason := normalizeBackchannelLogoutURI(req.BackchannelLogoutURI)
+		if bclReason != "" {
+			return nil, huma.Error400BadRequest(bclReason)
 		}
 
 		// Validate the optional launcher metadata: initiate_login_uri must be
@@ -292,11 +305,12 @@ func (p *oauth2Plugin) handleCreateClient(host plugin.PluginHost) func(context.C
 			EnforceGroupAssignment:  req.EnforceGroupAssignment,
 
 			PostLogoutRedirectURIs:           rawJSON(req.PostLogoutRedirectURIs),
-			BackchannelLogoutURI:             req.BackchannelLogoutURI,
+			BackchannelLogoutURI:             backchannelLogoutURI,
 			BackchannelLogoutSessionRequired: req.BackchannelLogoutSessionRequired,
 			InitiateLoginURI:                 initiateLoginURI,
 			ClientURI:                        clientURI,
 			LogoURI:                          logoURI,
+			LaunchMetadataVetted:             true,
 		}
 		if err := host.Repo().CreateOAuth2Client(ctx, newClient); err != nil {
 			return nil, huma.Error500InternalServerError("create client: " + sanitizeErr(err))
@@ -305,7 +319,7 @@ func (p *oauth2Plugin) handleCreateClient(host plugin.PluginHost) func(context.C
 		if err != nil {
 			return nil, huma.Error500InternalServerError("lookup created client: " + sanitizeErr(err))
 		}
-		return &createClientOutput{Body: createClientResponse{
+		return &createClientOutput{CacheControl: "no-store", Body: createClientResponse{
 			Client:       toClientJSON(*stored),
 			ClientSecret: rawSecret,
 		}}, nil
@@ -354,8 +368,11 @@ func (p *oauth2Plugin) handleListClients(host plugin.PluginHost) http.HandlerFun
 	}
 }
 
-// handlePatchClient supports two operations: ban/unban and
-// public-key rotation (for private_key_jwt-authenticated clients).
+// handlePatchClient applies an admin's partial update to a client: ban/unban,
+// public-key rotation (for private_key_jwt-authenticated clients), group
+// assignment enforcement, logout and launch metadata, its name, and the
+// registered redirect_uris and scopes. A field left out of the body is
+// unchanged.
 //
 // Native huma handler: typed Body (additionalProperties:false → 422 on
 // unknown/malformed JSON). Business errors keep their legacy status —
@@ -379,14 +396,23 @@ func (p *oauth2Plugin) handlePatchClient(host plugin.PluginHost) func(context.Co
 
 		// Validate the redirect targets BEFORE any repo write: this handler
 		// applies several independent mutations in sequence, and a 400 raised
-		// halfway through would leave the earlier ones committed. PATCH cannot
-		// rewrite redirect_uris (patchClientRequest has no such field, and must
-		// not grow one), so post_logout_redirect_uris — which handleEndSession
-		// 302s the browser to — is the whole exposure here.
+		// halfway through would leave the earlier ones committed.
 		if req.PostLogoutRedirectURIs != nil {
 			if reason := redirectURIsReason(*req.PostLogoutRedirectURIs); reason != "" {
 				return nil, huma.Error400BadRequest(reason)
 			}
+		}
+		backchannelLogoutURI, bclReason := normalizeBackchannelLogoutURI(req.BackchannelLogoutURI)
+		if bclReason != "" {
+			return nil, huma.Error400BadRequest(bclReason)
+		}
+		edit, err := planRegistrationEdit(ctx, host, id, req.Name, req.RedirectURIs, req.Scopes)
+		if err != nil {
+			return nil, err
+		}
+		launch, err := planLaunchMetadataEdit(ctx, host, id, req.InitiateLoginURI, req.ClientURI, req.LogoURI)
+		if err != nil {
+			return nil, err
 		}
 
 		if req.Banned != nil {
@@ -430,12 +456,7 @@ func (p *oauth2Plugin) handlePatchClient(host plugin.PluginHost) func(context.Co
 			}
 			bclURI := cur.BackchannelLogoutURI
 			if req.BackchannelLogoutURI != nil {
-				s := sanitizeURL(*req.BackchannelLogoutURI)
-				if s == "" {
-					bclURI = nil // explicit empty string clears back-channel logout
-				} else {
-					bclURI = &s
-				}
+				bclURI = backchannelLogoutURI // nil when the request sent "" to clear it
 			}
 			sessReq := cur.BackchannelLogoutSessionRequired
 			if req.BackchannelLogoutSessionRequired != nil {
@@ -445,37 +466,16 @@ func (p *oauth2Plugin) handlePatchClient(host plugin.PluginHost) func(context.Co
 				return nil, huma.Error500InternalServerError(err.Error())
 			}
 		}
-		if req.InitiateLoginURI != nil || req.ClientURI != nil || req.LogoURI != nil {
-			// Merge against current values for the launcher fields not provided.
-			// A provided empty string clears the field; a non-empty value is
-			// validated (initiate_login_uri must be https; client_uri/logo_uri
-			// must be absolute URLs).
-			cur, err := host.Repo().GetOAuth2ClientByClientID(ctx, id)
-			if err != nil {
-				if errors.Is(err, yautherr.ErrNotFound) {
-					return nil, huma.Error400BadRequest("client not found")
-				}
+		if launch != nil {
+			if _, err := host.Repo().SetOAuth2ClientLaunchMetadata(ctx, id, launch.initiateLoginURI, launch.clientURI, launch.logoURI); err != nil {
 				return nil, huma.Error500InternalServerError(err.Error())
 			}
-			initiate := cur.InitiateLoginURI
-			if req.InitiateLoginURI != nil {
-				initiate = req.InitiateLoginURI
+		}
+		if edit != nil {
+			if err := applyRegistrationEdit(ctx, host, id, edit); err != nil {
+				return nil, err
 			}
-			clientURI := cur.ClientURI
-			if req.ClientURI != nil {
-				clientURI = req.ClientURI
-			}
-			logoURI := cur.LogoURI
-			if req.LogoURI != nil {
-				logoURI = req.LogoURI
-			}
-			nInitiate, nClient, nLogo, metaReason := normalizeLaunchMetadata(initiate, clientURI, logoURI)
-			if metaReason != "" {
-				return nil, huma.Error400BadRequest(metaReason)
-			}
-			if _, err := host.Repo().SetOAuth2ClientLaunchMetadata(ctx, id, nInitiate, nClient, nLogo); err != nil {
-				return nil, huma.Error500InternalServerError(err.Error())
-			}
+			writeClientAudit(ctx, host, "oauth2.client.updated", id, edit.audit)
 		}
 		c, err := host.Repo().GetOAuth2ClientByClientID(ctx, id)
 		if err != nil {
@@ -483,6 +483,52 @@ func (p *oauth2Plugin) handlePatchClient(host plugin.PluginHost) func(context.Co
 		}
 		return &clientOutput{Body: toClientJSON(*c)}, nil
 	}
+}
+
+// launchMetadata is a client's launcher links as they will be saved.
+type launchMetadata struct {
+	initiateLoginURI, clientURI, logoURI *string
+}
+
+// planLaunchMetadataEdit merges the launcher fields a PATCH sent with the
+// client's current values and validates the result, before anything is
+// written: an empty string clears a field, initiate_login_uri must be https,
+// and client_uri and logo_uri absolute URLs. It returns nil when the body
+// sent none of the three.
+//
+// Saving marks all three vetted, so a field the PATCH left out keeps its
+// current value only when that value was already vetted. On a client whose
+// launch metadata nobody vouched for, the fields the admin did not send are
+// cleared rather than vouched for unseen.
+func planLaunchMetadataEdit(ctx context.Context, host plugin.PluginHost, id string, initiateLoginURI, clientURI, logoURI *string) (*launchMetadata, error) {
+	if initiateLoginURI == nil && clientURI == nil && logoURI == nil {
+		return nil, nil
+	}
+	cur, err := host.Repo().GetOAuth2ClientByClientID(ctx, id)
+	if err != nil {
+		if errors.Is(err, yautherr.ErrNotFound) {
+			return nil, huma.Error400BadRequest("client not found")
+		}
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
+	keepOrSent := func(sent, stored *string) *string {
+		if sent != nil {
+			return sent
+		}
+		if cur.LaunchMetadataVetted {
+			return stored
+		}
+		return nil
+	}
+	nInitiate, nClient, nLogo, reason := normalizeLaunchMetadata(
+		keepOrSent(initiateLoginURI, cur.InitiateLoginURI),
+		keepOrSent(clientURI, cur.ClientURI),
+		keepOrSent(logoURI, cur.LogoURI),
+	)
+	if reason != "" {
+		return nil, huma.Error400BadRequest(reason)
+	}
+	return &launchMetadata{initiateLoginURI: nInitiate, clientURI: nClient, logoURI: nLogo}, nil
 }
 
 // banRequest is the body for POST /oauth2/clients/{id}/ban.
@@ -605,11 +651,82 @@ func (p *oauth2Plugin) handleRotatePublicKey(host plugin.PluginHost) http.Handle
 	}
 }
 
+// rotateSecretInput is the request for POST /oauth2/clients/{id}/rotate-secret.
+type rotateSecretInput struct {
+	ID string `path:"id"`
+}
+
+// handleRotateClientSecret gives a confidential client a new secret and
+// returns it, once, in the same {client, client_secret} shape as create. The
+// old secret stops authenticating as soon as the new hash is written. Tokens
+// already issued are left alone; a refresh still needs the new secret.
+//
+// A public client has no secret, a metadata document client authenticates
+// as its document says, and a private_key_jwt client never presents its
+// secret, so all three are refused with 409 and nothing changes.
+func (p *oauth2Plugin) handleRotateClientSecret(host plugin.PluginHost) func(context.Context, *rotateSecretInput) (*createClientOutput, error) {
+	return func(ctx context.Context, in *rotateSecretInput) (*createClientOutput, error) {
+		cur, err := host.Repo().GetOAuth2ClientByClientID(ctx, in.ID)
+		switch {
+		case errors.Is(err, yautherr.ErrNotFound):
+			return nil, huma.Error404NotFound("client not found")
+		case err != nil:
+			return nil, huma.Error500InternalServerError("client lookup failed")
+		}
+		if reason := secretRotationRefusal(cur); reason != "" {
+			return nil, huma.Error409Conflict(reason)
+		}
+
+		secret, err := randomHex(24)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		hash, err := auth.HashPassword(secret)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		rotated, err := host.Repo().RotateOAuth2ClientSecret(ctx, in.ID, hash)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(sanitizeErr(err))
+		}
+		if !rotated {
+			return nil, huma.Error409Conflict("this client has no secret to rotate")
+		}
+		writeClientAudit(ctx, host, "oauth2.client.secret_rotated", in.ID, nil)
+
+		updated, err := host.Repo().GetOAuth2ClientByClientID(ctx, in.ID)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("lookup rotated client: " + sanitizeErr(err))
+		}
+		return &createClientOutput{CacheControl: "no-store", Body: createClientResponse{Client: toClientJSON(*updated), ClientSecret: &secret}}, nil
+	}
+}
+
+// secretRotationRefusal says why c has no secret an admin can rotate, or ""
+// when it has one.
+func secretRotationRefusal(c *domain.OAuth2Client) string {
+	switch {
+	case c.ClientIDMetadataDocument:
+		return "this client authenticates as its metadata document says and has no secret to rotate"
+	case c.IsPublic:
+		return "a public client has no secret to rotate"
+	case c.TokenEndpointAuthMethod != nil && *c.TokenEndpointAuthMethod == "private_key_jwt":
+		return "this client authenticates with private_key_jwt; rotate its public key instead"
+	}
+	return ""
+}
+
 // logClientAuditEvent records an OAuth2 client admin event. extra is
 // merged into the audit metadata alongside admin_id and client_id.
 func logClientAuditEvent(r *http.Request, host plugin.PluginHost, eventType, clientID string, extra map[string]any) {
+	writeClientAudit(r.Context(), host, eventType, clientID, extra)
+}
+
+// writeClientAudit is logClientAuditEvent for handlers that hold a context
+// rather than the request.
+func writeClientAudit(ctx context.Context, host plugin.PluginHost, eventType, clientID string, extra map[string]any) {
 	meta := map[string]any{"client_id": clientID}
-	if au, ok := middleware.AuthUserFromContext(r.Context()); ok && au != nil {
+	if au, ok := middleware.AuthUserFromContext(ctx); ok && au != nil {
 		meta["admin_id"] = au.User.ID
 	}
 	for k, v := range extra {
@@ -620,7 +737,7 @@ func logClientAuditEvent(r *http.Request, host plugin.PluginHost, eventType, cli
 	// public-key swaps are exactly the rows a SIEM is watching for, and
 	// writing straight to the repo skipped the recorder hook that feeds
 	// audit export.
-	_ = plugin.WriteAudit(r.Context(), host, domain.NewAuditLog{
+	_ = plugin.WriteAudit(ctx, host, domain.NewAuditLog{
 		ID:        uuid.NewString(),
 		EventType: eventType,
 		Metadata:  raw,

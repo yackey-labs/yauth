@@ -224,3 +224,13 @@ func TestVerifyHMACSignature_RefusesEmptySecret(t *testing.T) {
 		t.Fatalf("a wrong-key signature must still be ErrSignatureMismatch, got %v", err)
 	}
 }
+
+func TestCheckSyslogDestination_DoesNotCallNAT64RefusalLinkLocal(t *testing.T) {
+	err := checkSyslogDestination(context.Background(), "64:ff9b::a9fe:a9fe", true)
+	if err == nil {
+		t.Fatal("syslog host spelled as NAT64 of the metadata service accepted with private destinations allowed")
+	}
+	if strings.Contains(err.Error(), "link-local address") {
+		t.Errorf("a NAT64 address is reported as a link-local address: %v", err)
+	}
+}

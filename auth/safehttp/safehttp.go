@@ -51,6 +51,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strings"
 	"syscall"
 	"time"
 
@@ -205,42 +206,47 @@ func isNAT64(ip net.IP) bool {
 // The well-known prefix is always a /96. The local-use /48 may be split into
 // gateway prefixes of /48, /56, /64 or /96, each placing the IPv4 address at a
 // different offset around the reserved byte 8, and the guard cannot know which
-// one the gateway uses, so it reads all of them. Only the /96 reading is held
-// to the whole floor: in the shorter readings the zero subnet bits of an
-// ordinary /96 address read as 0.x.x.x, so those are checked for the metadata
-// range alone.
+// one the gateway uses, so it reads all of them. Any reading in the link-local
+// range is refused. The zero subnet and suffix bits of an ordinary address
+// read as 0.x.x.x in some other layout, so the unspecified range is refused
+// only when every reading falls in it.
 func nat64ReachesAlwaysDenied(ip net.IP) bool {
-	switch {
-	case nat64WellKnown.Contains(ip):
+	if nat64WellKnown.Contains(ip) {
 		return isAlwaysDeniedIPv4(ip[12:16])
-	case nat64LocalUse.Contains(ip):
-		if isAlwaysDeniedIPv4(ip[12:16]) {
+	}
+	if !nat64LocalUse.Contains(ip) {
+		return false
+	}
+	readings := []net.IP{
+		{ip[6], ip[7], ip[9], ip[10]},   // /48
+		{ip[7], ip[9], ip[10], ip[11]},  // /56
+		{ip[9], ip[10], ip[11], ip[12]}, // /64
+		ip[12:16],                       // /96
+	}
+	everyReadingUnspecified := true
+	for _, v4 := range readings {
+		if alwaysDeniedLinkLocal.Contains(v4) {
 			return true
 		}
-		for _, v4 := range []net.IP{
-			{ip[6], ip[7], ip[9], ip[10]},   // /48
-			{ip[7], ip[9], ip[10], ip[11]},  // /56
-			{ip[9], ip[10], ip[11], ip[12]}, // /64
-		} {
-			if alwaysDeniedLinkLocal.Contains(v4) {
-				return true
-			}
-		}
+		everyReadingUnspecified = everyReadingUnspecified && alwaysDeniedUnspecified.Contains(v4)
 	}
-	return false
+	return everyReadingUnspecified
 }
 
-// parseIP parses an IP literal, accepting an IPv6 zone ("fe80::1%eth0") and
-// dropping it: the zone only selects the interface, so the address alone
-// decides where the connection goes. Go's resolver hands a zoned literal back
-// unchanged, and net.ParseIP refuses zones, so without this a zoned spelling
-// of any address read as "not an IP" and passed every check.
+// parseIP parses an IP literal, ignoring any zone ("fe80::1%eth0",
+// "169.254.169.254%lo"): the zone only selects the interface, so the address
+// alone decides where the connection goes. Go's resolver hands a zoned literal
+// back unchanged, and turns a zoned IPv4-mapped literal into a zoned IPv4 one,
+// which neither net.ParseIP nor netip.ParseAddr accepts.
 func parseIP(addr string) net.IP {
+	if i := strings.IndexByte(addr, '%'); i >= 0 {
+		addr = addr[:i]
+	}
 	a, err := netip.ParseAddr(addr)
 	if err != nil {
 		return nil
 	}
-	return net.IP(a.WithZone("").AsSlice())
+	return net.IP(a.AsSlice())
 }
 
 // DialContext returns a DialContext function that rejects connections to
@@ -364,9 +370,10 @@ func refuseAlwaysDeniedAddress(_, address string, _ syscall.RawConn) error {
 func alwaysDeniedReason(addr string) string {
 	if ip := parseIP(addr); ip != nil && ip.To4() == nil && isNAT64(ip) {
 		return "it is a NAT64 address that a gateway translates to a link-local or unspecified " +
-			"IPv4 address (the cloud instance metadata service)"
+			"IPv4 address, such as the cloud instance metadata service at 169.254.169.254"
 	}
-	return "it is a link-local or unspecified address (the cloud instance metadata service)"
+	return "it is a link-local or unspecified address, such as the cloud instance metadata " +
+		"service at 169.254.169.254"
 }
 
 // ValidateDestinationURL is the create-time check for a caller-supplied

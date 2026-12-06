@@ -262,10 +262,32 @@ func TestIsAlwaysDeniedIP_SeesMetadataThroughEveryLocalUseNAT64Layout(t *testing
 			t.Errorf("%s layout: ValidateDestinationURL(%q, allowPrivate=true) accepted the metadata service", layout, addr)
 		}
 	}
-	for _, addr := range []string{"64:ff9b:1::a00:1", "64:ff9b:1:1::808:808", "64:ff9b:1:ffff::a00:1"} {
+	for _, addr := range []string{
+		"64:ff9b:1::a00:1",
+		"64:ff9b:1:1::808:808",
+		"64:ff9b:1:ffff::a00:1",
+		"64:ff9b:1:808:8:800::",
+		"64:ff9b:1:8:8:808::",
+		"64:ff9b:1:0:8:808:800:0",
+	} {
 		if IsAlwaysDeniedIP(addr) {
 			t.Errorf("IsAlwaysDeniedIP(%q) = true, want false: an ordinary local-use NAT64 address is for allow-private to decide", addr)
 		}
+	}
+}
+
+// TestIsAlwaysDeniedIP_RefusesLocalUseNAT64UnspecifiedOnlyWhenEveryLayoutAgrees
+// pins the unspecified floor for the local-use prefix: the zero subnet and
+// suffix bits of an ordinary address read as 0.x.x.x in some other layout, so
+// only an address that reads as 0.0.0.0/8 in every layout is refused.
+func TestIsAlwaysDeniedIP_RefusesLocalUseNAT64UnspecifiedOnlyWhenEveryLayoutAgrees(t *testing.T) {
+	for _, addr := range []string{"64:ff9b:1::", "64:ff9b:1::1", "64:ff9b:1:0:0:1::"} {
+		if !IsAlwaysDeniedIP(addr) {
+			t.Errorf("IsAlwaysDeniedIP(%q) = false, want true: every layout reads it as 0.0.0.0/8", addr)
+		}
+	}
+	if IsAlwaysDeniedIP("64:ff9b:1:808:8:800::") {
+		t.Error("an ordinary /48-layout address is refused because its /96 reading is 0.0.0.0")
 	}
 }
 

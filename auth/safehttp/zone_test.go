@@ -105,15 +105,60 @@ func TestRefuseAlwaysDeniedAddress_SeesThroughZone(t *testing.T) {
 	}
 }
 
+func TestRefuseAlwaysDeniedAddress_SeesThroughZoneOnMappedIPv4(t *testing.T) {
+	for _, address := range []string{"169.254.169.254%lo:80", "0.0.0.0%lo:80", "169.254.169.254%eth0:443"} {
+		if err := refuseAlwaysDeniedAddress("tcp4", address, nil); err == nil {
+			t.Errorf("connection to %s allowed with private destinations allowed", address)
+		}
+	}
+	if err := refuseAlwaysDeniedAddress("tcp4", "10.0.0.1%lo:80", nil); err != nil {
+		t.Errorf("connection to a zoned private IPv4 address refused: %v", err)
+	}
+}
+
+func TestIsAlwaysDeniedIP_JudgesZonedIPv4AsItsAddress(t *testing.T) {
+	for _, addr := range []string{"169.254.169.254%lo", "0.0.0.0%lo"} {
+		if !IsAlwaysDeniedIP(addr) {
+			t.Errorf("IsAlwaysDeniedIP(%q) = false, want true", addr)
+		}
+	}
+	if !IsPrivateIP("127.0.0.1%lo") {
+		t.Error(`IsPrivateIP("127.0.0.1%lo") = false, want true`)
+	}
+}
+
+func assertRefusedByGuard(t *testing.T, c *http.Client, rawURL string) {
+	t.Helper()
+	resp, err := c.Get(rawURL)
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatalf("request to %s succeeded with status %d", rawURL, resp.StatusCode)
+	}
+	if !strings.Contains(err.Error(), "safehttp:") {
+		t.Errorf("request to %s was not refused by the guard: %v", rawURL, err)
+	}
+}
+
+func TestClientAllowingPrivate_RefusesZonedMappedMetadataAddress(t *testing.T) {
+	c := Client(true, 3*time.Second, 3)
+	assertRefusedByGuard(t, c, "http://[::ffff:169.254.169.254%25lo]/latest/meta-data/")
+	assertRefusedByGuard(t, c, "http://[::ffff:0.0.0.0%25lo]/")
+}
+
+func TestClientAllowingPrivate_RefusesRedirectToZonedMappedMetadataAddress(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://[::ffff:169.254.169.254%25lo]/latest/meta-data/", http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+	assertRefusedByGuard(t, Client(true, 3*time.Second, 3), srv.URL)
+}
+
 // listenOnIPv6Loopback serves a sentinel body on [::1], skipping when the host
 // has no IPv6 loopback, so a refusal in the caller is the guard's and not a
 // failed connect.
 func listenOnIPv6Loopback(t *testing.T) string {
 	t.Helper()
-	ln, err := net.Listen("tcp6", "[::1]:0")
-	if err != nil {
-		t.Skipf("no IPv6 loopback on this host: %v", err)
-	}
+	ln := requireIPv6Loopback(t)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("internal-only"))
 	}))
@@ -124,6 +169,15 @@ func listenOnIPv6Loopback(t *testing.T) string {
 	return port
 }
 
+func requireIPv6Loopback(t *testing.T) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("no IPv6 loopback on this host: %v", err)
+	}
+	return ln
+}
+
 func TestClient_RefusesZonedLoopbackDestination(t *testing.T) {
 	port := listenOnIPv6Loopback(t)
 	direct := &http.Client{Transport: directTransport(), Timeout: 3 * time.Second}
@@ -132,26 +186,10 @@ func TestClient_RefusesZonedLoopbackDestination(t *testing.T) {
 	} else {
 		_ = resp.Body.Close()
 	}
-	c := Client(false, 3*time.Second, 0)
-	resp, err := c.Get("http://[::1%25lo]:" + port + "/")
-	if err == nil {
-		_ = resp.Body.Close()
-		t.Fatalf("zoned loopback request succeeded with status %d", resp.StatusCode)
-	}
-	if !strings.Contains(err.Error(), "safehttp:") {
-		t.Errorf("zoned loopback request was not refused by the guard: %v", err)
-	}
+	assertRefusedByGuard(t, Client(false, 3*time.Second, 0), "http://[::1%25lo]:"+port+"/")
 }
 
 func TestClientAllowingPrivate_RefusesZonedLinkLocalDestination(t *testing.T) {
-	listenOnIPv6Loopback(t)
-	c := Client(true, 3*time.Second, 0)
-	resp, err := c.Get("http://[fe80::1%25lo]/")
-	if err == nil {
-		_ = resp.Body.Close()
-		t.Fatalf("zoned link-local request succeeded with status %d", resp.StatusCode)
-	}
-	if !strings.Contains(err.Error(), "safehttp:") {
-		t.Errorf("zoned link-local request was not refused by the guard: %v", err)
-	}
+	_ = requireIPv6Loopback(t).Close()
+	assertRefusedByGuard(t, Client(true, 3*time.Second, 0), "http://[fe80::1%25lo]/")
 }

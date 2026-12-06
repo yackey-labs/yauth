@@ -15,22 +15,15 @@
 // "what may this key do inside its org", so both controls are applied in one
 // place and every gate can share it.
 //
-// KNOWN GAPS, deliberately left for follow-up rather than fixed by stretching
+// Every org-scoped gate in the library applies both: plugins/organizations
+// gates each route on a catalogue permission through
+// middleware.MembershipGrants, while the SSO admin routes and
+// middleware.RequireOrgRole require the full admin role through
+// KeySatisfiesRole.
+//
+// KNOWN GAP, deliberately left for follow-up rather than fixed by stretching
 // this primitive:
 //
-//   - ROLE GATES ARE UNNARROWED. middleware.RequireOrgRole, and the
-//     requireOrgAdmin helper the organizations plugin is built on, compare
-//     roles, not permissions, so a key at role=admin scoped to
-//     ["members:view"] still passes them. Closing that means mapping each
-//     org route to a permission and gating on that instead — a change to
-//     plugins/organizations (and middleware, which owns RequireOrgRole),
-//     not to this file. This package now offers KeySatisfiesRole, the
-//     narrowest signature-compatible narrowing check (role + scopes +
-//     required role → bool), for any gate that CAN see the scope list;
-//     until middleware/org routes adopt it (or move to RequireOrgPermission
-//     per route), the gap stands. A test below pins the divergence:
-//     RoleAtLeast(admin, admin) is true while KeySatisfiesRole(admin,
-//     ["members:view"], admin) is false.
 //   - USER-SCOPED KEY SCOPES ARE STILL UNENFORCED. A user-scoped API key
 //     (plugins/apikey, X-Api-Key) resolves to a USER principal with no org
 //     binding, so there is no org permission set to narrow; its scopes would
@@ -126,10 +119,7 @@ func KeyHasAllPermissions(role string, scopes []string, perms ...Permission) boo
 
 // KeySatisfiesRole reports whether an org-scoped API key with the given
 // role and scope list satisfies a role gate requiring `required` — the
-// narrowest signature-compatible narrowing of middleware.RequireOrgRole
-// for callers that CAN see the key's scope list (RequireOrgRole itself,
-// which reads only the membership role, is out of this package and still
-// unnarrowed; see the KNOWN GAPS note above).
+// check middleware.RequireOrgRole applies to a service account.
 //
 // Semantics (fail closed):
 //   - The key's role must be at least `required` under RoleAtLeast.
@@ -167,6 +157,28 @@ func KeySatisfiesRole(role string, scopes []string, required string) bool {
 		}
 	}
 	return true
+}
+
+// PermissionMissingForRole returns the first permission, in List order, that
+// role confers and grants lacks; "" means grants covers the role. An org API
+// key may hand out a role (an invitation, a role change, a domain's auto-join
+// role, an SSO connection's JIT role) only when this returns "", because
+// handing out a role is minting its holder.
+//
+// yauth knows only the built-in catalogue. A custom role's permissions are the
+// application's, so a grant covers one only when it covers the whole admin
+// catalogue: the widest grant a key can hold short of owner.
+func PermissionMissingForRole(grants PermissionSet, role string) Permission {
+	conferred := DefaultPermissions(role)
+	if !IsBuiltinRole(role) {
+		conferred = DefaultPermissions(RoleAdmin)
+	}
+	for _, p := range conferred.List() {
+		if !grants.Has(p) {
+			return p
+		}
+	}
+	return ""
 }
 
 // KeyIsUnrestricted reports whether a key carries NEITHER a role NOR a scope

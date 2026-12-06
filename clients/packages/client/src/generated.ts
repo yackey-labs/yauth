@@ -4637,8 +4637,8 @@ export const getOrganizationsAddMemberUrl = (id: string,) => {
 }
 
 /**
- * Directly enrolls an existing user as a member — no invitation round-trip. Caller must be an org admin/owner or an install-wide admin. Unless the caller is an install-wide admin, the organization must hold a VERIFIED domain covering the target's email address (or the deployment must set plugins.organizations.allow_direct_member_enrollment); otherwise 403 — use POST /organizations/{id}/invitations, which the target consents to. Idempotent: enrolling an existing member returns 200 with the current membership untouched (role is NOT changed; use the role endpoint).
- * @summary Add a user to an organization (admin, idempotent)
+ * Directly enrolls an existing user as a member — no invitation round-trip. Caller must hold members:invite in the organization or be an install-wide admin. Unless the caller is an install-wide admin, the organization must hold a VERIFIED domain covering the target's email address (or the deployment must set plugins.organizations.allow_direct_member_enrollment); otherwise 403 — use POST /organizations/{id}/invitations, which the target consents to. Idempotent: enrolling an existing member returns 200 with the current membership untouched (role is NOT changed; use the role endpoint).
+ * @summary Add a user to an organization (idempotent)
  */
 export const organizationsAddMember = async (id: string,
     addMemberRequest: AddMemberRequest, options?: Parameters<typeof customFetch>[1]): Promise<MembershipJSON> => {

@@ -74,7 +74,7 @@ type orgUserInput struct {
 
 // --- POST /organizations/{id}/members/{user_id}/role ---
 //
-// Admin-or-higher only. Cannot change the role of an owner (must
+// Requires members:change_role. Cannot change the role of an owner (must
 // transfer ownership first) and cannot set role=owner from this
 // endpoint (also use transfer-ownership). All other built-in or
 // custom role strings are accepted.
@@ -100,8 +100,8 @@ func (p *orgsPlugin) registerChangeMemberRole(host plugin.PluginHost, api huma.A
 		if orgID == "" || targetUserID == "" {
 			return nil, huma.Error400BadRequest("org id and user id are required")
 		}
-		// Caller must be admin-or-higher in the org.
-		if _, err := requireOrgAdmin(ctx, host, orgID, au); err != nil {
+		caller, err := requireOrgPermission(ctx, host, orgID, au, auth.PermMembersChangeRole)
+		if err != nil {
 			return nil, err
 		}
 		req := in.Body
@@ -110,6 +110,9 @@ func (p *orgsPlugin) registerChangeMemberRole(host plugin.PluginHost, api huma.A
 		}
 		if req.Role == auth.RoleOwner {
 			return nil, huma.Error400BadRequest("use POST /organizations/{id}/transfer-ownership to promote an owner")
+		}
+		if err := requireRoleWithinKeyGrant(au, caller.grants, req.Role); err != nil {
+			return nil, err
 		}
 
 		// Look up the target membership.
@@ -289,7 +292,7 @@ func (p *orgsPlugin) registerListPermissions(host plugin.PluginHost, api huma.AP
 		if err != nil {
 			return nil, err
 		}
-		perms := auth.DefaultPermissions(m.Role).List()
+		perms := middleware.MembershipGrants(au, m).List()
 		out := make([]string, 0, len(perms))
 		for _, perm := range perms {
 			out = append(out, string(perm))
@@ -304,7 +307,7 @@ func (p *orgsPlugin) registerListPermissions(host plugin.PluginHost, api huma.AP
 
 // --- DELETE /organizations/{id}/members/{user_id} ---
 //
-// Admin-or-higher only. Removes the target member from the org. The
+// Requires members:remove. Removes the target member from the org. The
 // owner can never be removed via this endpoint — transfer-ownership
 // first, then the previous owner may be removed.
 func (p *orgsPlugin) registerRemoveMember(host plugin.PluginHost, api huma.API, mw *middleware.Middleware, prefix string) {
@@ -329,7 +332,7 @@ func (p *orgsPlugin) registerRemoveMember(host plugin.PluginHost, api huma.API, 
 		if orgID == "" || targetUserID == "" {
 			return nil, huma.Error400BadRequest("org id and user id are required")
 		}
-		if _, err := requireOrgAdmin(ctx, host, orgID, au); err != nil {
+		if _, err := requireOrgPermission(ctx, host, orgID, au, auth.PermMembersRemove); err != nil {
 			return nil, err
 		}
 		target, err := host.Repo().GetMembershipByOrgUser(ctx, orgID, targetUserID)
@@ -366,7 +369,7 @@ func (p *orgsPlugin) registerRemoveMember(host plugin.PluginHost, api huma.API, 
 		// (the same user may be a member of other orgs, and a refresh token
 		// carries a ClientID that may belong to another org's client), so
 		// killing them here would let any org admin sign a user out of every
-		// other tenant. It is not needed either — requireOrgAdmin,
+		// other tenant. It is not needed either — requireOrgPermission,
 		// middleware.EffectiveOrgMembership and auth.ResolveActiveOrg all
 		// re-derive org authority from the membership row on every request,
 		// so the removal bites on the ex-member's very next call.

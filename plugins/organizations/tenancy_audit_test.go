@@ -116,8 +116,8 @@ func TestOrgLifecycle_IsAudited(t *testing.T) {
 		t.Errorf("TRANSFERRING OWNERSHIP OF A TENANT wrote no audit row (saw: %v)", orgAuditTypes(rows))
 	}
 
-	// --- delete the org ---------------------------------------------------
-	res = doJSON(t, http.MethodDelete, srv.URL+"/organizations/"+org.ID, nil)
+	// --- delete the org (only the owner may, and ownership just moved) ------
+	res = doJSON(t, http.MethodDelete, newServerFor(t, other, r).URL+"/organizations/"+org.ID, nil)
 	if res.StatusCode != http.StatusNoContent {
 		t.Fatalf("delete org: %d", res.StatusCode)
 	}

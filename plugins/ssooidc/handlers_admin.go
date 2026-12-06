@@ -81,10 +81,64 @@ func requireOrgAdmin(ctx context.Context, host plugin.PluginHost, orgID string) 
 			return nil, huma.Error500InternalServerError("membership lookup failed")
 		}
 	}
-	if !auth.RoleAtLeast(m.Role, auth.RoleAdmin) {
+	// An SSO connection decides who signs in to the org, can bind existing
+	// members and hands out roles on JIT, which is close to owner authority.
+	// So it takes the full admin role: a person at admin or above, a key
+	// whose permission list still covers everything admin grants.
+	if !middleware.MembershipSatisfiesRole(au, m, auth.RoleAdmin) {
 		return nil, huma.Error403Forbidden("organization admin role required")
 	}
 	return m, nil
+}
+
+// requireRolesWithinKeyGrant refuses an org API key that would configure a
+// connection to hand out a role (default_role_on_jit or a group_to_role
+// target) wider than the key's own grant, the same rule invitations and role
+// changes apply. People are not held to it.
+func requireRolesWithinKeyGrant(ctx context.Context, m *domain.Membership, defaultRole string, groupToRole map[string]string) error {
+	au, ok := middleware.AuthUserFromContext(ctx)
+	if !ok || au == nil || !au.Principal.IsServiceAccount() {
+		return nil
+	}
+	grants := middleware.MembershipGrants(au, m)
+	roles := make([]string, 0, len(groupToRole)+1)
+	roles = append(roles, defaultRole)
+	for _, r := range groupToRole {
+		roles = append(roles, r)
+	}
+	for _, role := range roles {
+		if role == "" {
+			continue
+		}
+		if missing := auth.PermissionMissingForRole(grants, role); missing != "" {
+			return huma.Error403Forbidden("an API key cannot have SSO sign-ins assign the " + role + " role: it needs " + string(missing) + ", which the key does not hold")
+		}
+	}
+	return nil
+}
+
+// oidcGroupToRoleAfterUpdate returns the group_to_role map a PATCH leaves on
+// the connection, for the key grant check. A PATCH that leaves the mappings
+// alone keeps the stored map, which is only decoded for an org API key since
+// people are not held to the check.
+func oidcGroupToRoleAfterUpdate(ctx context.Context, key [32]byte, stored []byte, patch *OidcConnectionConfig) (map[string]string, error) {
+	if patch != nil && patch.ClaimMappings.replacesMappings() {
+		return patch.ClaimMappings.GroupToRole, nil
+	}
+	if !callerIsServiceAccount(ctx) {
+		return nil, nil
+	}
+	cur, err := unmarshalOidcConfig(key, stored)
+	if err != nil {
+		return nil, err
+	}
+	return cur.ClaimMappings.GroupToRole, nil
+}
+
+// callerIsServiceAccount reports whether the request is made with an org API key.
+func callerIsServiceAccount(ctx context.Context) bool {
+	au, ok := middleware.AuthUserFromContext(ctx)
+	return ok && au != nil && au.Principal.IsServiceAccount()
 }
 
 // --- request/response shapes -------------------------------------------
@@ -220,7 +274,8 @@ func (p *ssoOIDCPlugin) registerCreateConnection(host plugin.PluginHost, api hum
 		Middlewares:   ssoConnAuthGuards(api, mw),
 	}, func(ctx context.Context, in *createConnectionInput) (*output, error) {
 		orgID := in.ID
-		if _, err := requireOrgAdmin(ctx, host, orgID); err != nil {
+		m, err := requireOrgAdmin(ctx, host, orgID)
+		if err != nil {
 			return nil, err
 		}
 		req := in.Body
@@ -270,6 +325,9 @@ func (p *ssoOIDCPlugin) registerCreateConnection(host plugin.PluginHost, api hum
 		// membership regardless; this is the clean 400 at config time.)
 		if err := auth.ValidateAssignableRole(role); err != nil {
 			return nil, huma.Error400BadRequest("default_role_on_jit cannot be owner; use transfer-ownership")
+		}
+		if err := requireRolesWithinKeyGrant(ctx, m, role, req.OIDC.ClaimMappings.GroupToRole); err != nil {
+			return nil, err
 		}
 		now := time.Now().UTC()
 		created, err := host.Repo().CreateSsoConnection(ctx, domain.NewSsoConnection{
@@ -433,7 +491,8 @@ func (p *ssoOIDCPlugin) registerUpdateConnection(host plugin.PluginHost, api hum
 	}, func(ctx context.Context, in *updateConnectionInput) (*connectionOutput, error) {
 		orgID := in.ID
 		cid := in.CID
-		if _, err := requireOrgAdmin(ctx, host, orgID); err != nil {
+		m, err := requireOrgAdmin(ctx, host, orgID)
+		if err != nil {
 			return nil, err
 		}
 		current, err := host.Repo().GetSsoConnectionByID(ctx, cid)
@@ -478,6 +537,17 @@ func (p *ssoOIDCPlugin) registerUpdateConnection(host plugin.PluginHost, api hum
 			}
 			changes.DefaultRoleOnJit = &trimmed
 		}
+		groupToRole, err := oidcGroupToRoleAfterUpdate(ctx, p.cfg.EncryptionKey, current.Config, req.OIDC)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("decode current config failed")
+		}
+		defaultRole := current.DefaultRoleOnJit
+		if changes.DefaultRoleOnJit != nil {
+			defaultRole = *changes.DefaultRoleOnJit
+		}
+		if err := requireRolesWithinKeyGrant(ctx, m, defaultRole, groupToRole); err != nil {
+			return nil, err
+		}
 		if req.OIDC != nil {
 			// Merge incoming OIDC partial into the current config —
 			// PATCH should not require the caller to re-send the
@@ -499,11 +569,7 @@ func (p *ssoOIDCPlugin) registerUpdateConnection(host plugin.PluginHost, api hum
 			if req.OIDC.Scopes != nil {
 				merged.Scopes = append([]string(nil), req.OIDC.Scopes...)
 			}
-			if req.OIDC.ClaimMappings.Email != "" ||
-				req.OIDC.ClaimMappings.DisplayName != "" ||
-				req.OIDC.ClaimMappings.ExternalID != "" ||
-				req.OIDC.ClaimMappings.Groups != "" ||
-				len(req.OIDC.ClaimMappings.GroupToRole) > 0 {
+			if req.OIDC.ClaimMappings.replacesMappings() {
 				merged.ClaimMappings = req.OIDC.ClaimMappings.merged()
 			}
 			// The merge above will happily re-encrypt the retained secret

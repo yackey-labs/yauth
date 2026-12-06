@@ -124,6 +124,23 @@ func TestRequireOrgPermission_HonoursTheKeyScopeList(t *testing.T) {
 	}
 }
 
+// A role gate must not wave through a key whose permission list no longer
+// covers that role; an unnarrowed key at the role still passes.
+func TestRequireOrgRole_RefusesAKeyNarrowedBelowTheRole(t *testing.T) {
+	r := memrepo.New()
+	orgID := uuid.NewString()
+
+	narrowed := WithAuthUser(context.Background(), serviceAccountFor(orgID, auth.RoleAdmin, []string{"members:view"}))
+	if err := RequireOrgRole(narrowed, r, orgID, auth.RoleAdmin); !errorsIsForbidden(err) {
+		t.Fatalf("admin key narrowed to members:view passed the admin gate: %v", err)
+	}
+
+	whole := WithAuthUser(context.Background(), serviceAccountFor(orgID, auth.RoleAdmin, nil))
+	if err := RequireOrgRole(whole, r, orgID, auth.RoleAdmin); err != nil {
+		t.Fatalf("unnarrowed admin key must pass the admin gate: %v", err)
+	}
+}
+
 // A human principal is untouched: their membership role still decides.
 func TestRequireOrgPermission_HumanPrincipalUnchanged(t *testing.T) {
 	r, orgID, userID := seedStatusMembership(t, auth.RoleAdmin, domain.MembershipActive)

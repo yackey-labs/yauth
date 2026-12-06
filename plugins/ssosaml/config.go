@@ -77,6 +77,12 @@ func DefaultAttributeMappings() AttributeMappings {
 	}
 }
 
+// replacesMappings reports whether a PATCH carries an attribute_mappings
+// block that replaces the stored one.
+func (m AttributeMappings) replacesMappings() bool {
+	return m.Email != "" || m.ExternalID != "" || m.DisplayName != nil || m.Groups != nil || len(m.GroupToRole) > 0
+}
+
 // merged returns a copy of m with empty fields filled from defaults.
 // The GroupToRole map is shallow-cloned.
 func (m AttributeMappings) merged() AttributeMappings {

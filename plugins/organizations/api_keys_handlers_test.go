@@ -359,19 +359,19 @@ func TestValidateServiceAccountRole(t *testing.T) {
 
 func TestValidateServiceAccountPermissions(t *testing.T) {
 	// Admin can grant settings:write (admin holds it).
-	if code, _ := validateServiceAccountPermissions(auth.RoleAdmin, []string{string(auth.PermSettingsWrite)}); code != "" {
+	if code, _ := validateServiceAccountPermissions(auth.DefaultPermissions(auth.RoleAdmin), []string{string(auth.PermSettingsWrite)}); code != "" {
 		t.Fatalf("admin→settings:write should be ok; got %q", code)
 	}
 	// Member cannot grant settings:write.
-	if code, _ := validateServiceAccountPermissions(auth.RoleMember, []string{string(auth.PermSettingsWrite)}); code == "" {
+	if code, _ := validateServiceAccountPermissions(auth.DefaultPermissions(auth.RoleMember), []string{string(auth.PermSettingsWrite)}); code == "" {
 		t.Fatal("member→settings:write should be rejected")
 	}
 	// Non-built-in permission strings are passed through (app-defined).
-	if code, _ := validateServiceAccountPermissions(auth.RoleMember, []string{"app:custom"}); code != "" {
+	if code, _ := validateServiceAccountPermissions(auth.DefaultPermissions(auth.RoleMember), []string{"app:custom"}); code != "" {
 		t.Fatalf("custom permission should ride through; got %q", code)
 	}
 	// Empty list is always ok.
-	if code, _ := validateServiceAccountPermissions(auth.RoleMember, nil); code != "" {
+	if code, _ := validateServiceAccountPermissions(auth.DefaultPermissions(auth.RoleMember), nil); code != "" {
 		t.Fatalf("nil perms should be ok; got %q", code)
 	}
 }

@@ -7,12 +7,11 @@
 //	DELETE /organizations/{id}/domains/{did}       — release claim
 //	PATCH  /organizations/{id}/domains/{did}       — toggle settings
 //
-// All routes require admin-or-higher membership in the target org
-// (RoleAtLeast(admin)). Cross-tenant isolation is enforced by gating on
-// requireOrgAdmin BEFORE any domain-row lookup, and by additionally
-// asserting that any URL-supplied domain id belongs to the URL-supplied
-// org id (otherwise an admin in one org could see/modify another org's
-// domain rows just by knowing the id).
+// All routes require settings:write in the target org. Cross-tenant
+// isolation is enforced by gating on requireOrgPermission BEFORE any
+// domain-row lookup, and by additionally asserting that any URL-supplied
+// domain id belongs to the URL-supplied org id (otherwise an admin in one
+// org could see/modify another org's domain rows just by knowing the id).
 package organizations
 
 import (
@@ -109,6 +108,50 @@ type patchDomainInput struct {
 
 // --- helpers ---
 
+// pendingDomainClaimLifetime is how long a claim that DNS has never verified
+// stays verifiable. After that the org must claim the domain again, which
+// issues a fresh token.
+const pendingDomainClaimLifetime = 7 * 24 * time.Hour
+
+// claimExpired reports whether d is a claim DNS never verified that has
+// outlived pendingDomainClaimLifetime. A claim that was verified once and
+// later failed a check keeps its token and settings: the org may restore the
+// TXT record and verify again.
+func claimExpired(d *domain.OrganizationDomain, now time.Time) bool {
+	return d.Status != domain.DomainVerified && d.VerifiedAt == nil && now.Sub(d.CreatedAt) > pendingDomainClaimLifetime
+}
+
+// releaseExpiredClaim deletes orgID's own unverified claim on name once it
+// has expired, so claiming the domain again starts over with a fresh token.
+func releaseExpiredClaim(ctx context.Context, host plugin.PluginHost, orgID, name string, now time.Time) error {
+	rows, err := host.Repo().ListOrganizationDomainsByOrg(ctx, orgID)
+	if err != nil {
+		return err
+	}
+	canon := strings.ToLower(strings.TrimSpace(name))
+	for _, d := range rows {
+		if d != nil && d.Domain == canon && claimExpired(d, now) {
+			return host.Repo().DeleteOrganizationDomain(ctx, d.ID)
+		}
+	}
+	return nil
+}
+
+// requireKeyMayAutoJoin refuses an org API key that would let people join
+// through a domain without the authority to invite them. Auto-join admits
+// anyone who signs up with an address at the domain, at the domain's role and
+// without an invitation, so for a key it takes members:invite and a role
+// inside the key's grant. People are held only to the route's own gate.
+func requireKeyMayAutoJoin(au *domain.AuthUser, grants auth.PermissionSet, role string) error {
+	if !au.Principal.IsServiceAccount() {
+		return nil
+	}
+	if !grants.Has(auth.PermMembersInvite) {
+		return huma.Error403Forbidden("an API key needs members:invite to let people join through a domain")
+	}
+	return requireRoleWithinKeyGrant(au, grants, role)
+}
+
 // generateDomainVerificationToken returns a fresh high-entropy token to
 // publish in the DNS TXT record. URL-safe base64 keeps it copy-pasteable
 // without quoting concerns when admins paste into the DNS console.
@@ -175,7 +218,8 @@ func (p *orgsPlugin) registerCreateOrgDomain(host plugin.PluginHost, api huma.AP
 			return nil, err
 		}
 		orgID := in.ID
-		if _, err := requireOrgAdmin(ctx, host, orgID, au); err != nil {
+		caller, err := requireOrgPermission(ctx, host, orgID, au, auth.PermSettingsWrite)
+		if err != nil {
 			return nil, err
 		}
 		req := in.Body
@@ -203,12 +247,20 @@ func (p *orgsPlugin) registerCreateOrgDomain(host plugin.PluginHost, api huma.AP
 		if err := auth.ValidateAssignableRole(role); err != nil {
 			return nil, huma.Error400BadRequest("default_role_on_auto_join cannot be owner; use transfer-ownership")
 		}
+		if autoJoin {
+			if err := requireKeyMayAutoJoin(au, caller.grants, role); err != nil {
+				return nil, err
+			}
+		}
 		requireVerified := true
 		if req.RequireEmailVerified != nil {
 			requireVerified = *req.RequireEmailVerified
 		}
 
 		now := time.Now().UTC()
+		if err := releaseExpiredClaim(ctx, host, orgID, req.Domain, now); err != nil {
+			return nil, huma.Error500InternalServerError("domain lookup failed")
+		}
 		d, err := host.Repo().CreateOrganizationDomain(ctx, domain.NewOrganizationDomain{
 			ID:                    uuid.NewString(),
 			OrganizationID:        orgID,
@@ -223,7 +275,7 @@ func (p *orgsPlugin) registerCreateOrgDomain(host plugin.PluginHost, api huma.AP
 		})
 		if err != nil {
 			if errors.Is(err, yautherr.ErrConflict) {
-				return nil, huma.Error409Conflict("domain already claimed")
+				return nil, huma.Error409Conflict("domain already claimed by this organization or verified by another")
 			}
 			return nil, huma.Error500InternalServerError("create domain failed")
 		}
@@ -259,7 +311,7 @@ func (p *orgsPlugin) registerListOrgDomains(host plugin.PluginHost, api huma.API
 			return nil, err
 		}
 		orgID := in.ID
-		if _, err := requireOrgAdmin(ctx, host, orgID, au); err != nil {
+		if _, err := requireOrgPermission(ctx, host, orgID, au, auth.PermSettingsWrite); err != nil {
 			return nil, err
 		}
 		rows, err := host.Repo().ListOrganizationDomainsByOrg(ctx, orgID)
@@ -311,7 +363,8 @@ func (p *orgsPlugin) registerVerifyOrgDomain(host plugin.PluginHost, api huma.AP
 			return nil, err
 		}
 		orgID := in.ID
-		if _, err := requireOrgAdmin(ctx, host, orgID, au); err != nil {
+		caller, err := requireOrgPermission(ctx, host, orgID, au, auth.PermSettingsWrite)
+		if err != nil {
 			return nil, err
 		}
 		domainID := in.DID
@@ -319,30 +372,46 @@ func (p *orgsPlugin) registerVerifyOrgDomain(host plugin.PluginHost, api huma.AP
 		if err != nil {
 			return nil, err
 		}
-		matched, err := auth.VerifyDomainTXT(ctx, p.txtResolver(), d.Domain, d.VerificationToken)
+		// Verifying is what switches on a claim's auto-join settings.
+		if d.AutoJoinOnSignup {
+			if err := requireKeyMayAutoJoin(au, caller.grants, d.DefaultRoleOnAutoJoin); err != nil {
+				return nil, err
+			}
+		}
 		now := time.Now().UTC()
+		if claimExpired(d, now) {
+			return nil, huma.Error410Gone("this claim has expired; claim the domain again to get a fresh verification token")
+		}
+		matched, err := auth.VerifyDomainTXT(ctx, p.txtResolver(), d.Domain, d.VerificationToken)
 		// On DNS failure we record the attempt time but keep the
 		// status the row already had if it was previously verified —
 		// a transient resolver hiccup shouldn't downgrade a working
 		// claim to failed. For an as-yet-unverified row we mark it
 		// failed so the admin sees the negative outcome.
+		// verified_at records when DNS last proved the claim, and a failed
+		// check leaves it in place: it is how claimExpired tells a lapsed
+		// verified claim from one that was never proved.
 		var nextStatus domain.DomainStatus
-		var verifiedAt *time.Time
+		verifiedAt := d.VerifiedAt
 		switch {
 		case matched:
 			nextStatus = domain.DomainVerified
 			verifiedAt = &now
-		case err != nil:
-			if d.Status == domain.DomainVerified {
-				nextStatus = domain.DomainVerified
-				verifiedAt = d.VerifiedAt
-			} else {
-				nextStatus = domain.DomainFailed
-			}
+		case err != nil && d.Status == domain.DomainVerified:
+			nextStatus = domain.DomainVerified
 		default:
 			nextStatus = domain.DomainFailed
 		}
 		updated, setErr := host.Repo().SetOrganizationDomainVerification(ctx, d.ID, nextStatus, verifiedAt, now)
+		if errors.Is(setErr, yautherr.ErrConflict) {
+			if _, err := host.Repo().SetOrganizationDomainVerification(ctx, d.ID, d.Status, d.VerifiedAt, now); err != nil {
+				return nil, huma.Error500InternalServerError("persist verification failed")
+			}
+			orgAudit(ctx, host, "organization.domain_verification_attempted", orgID, au, map[string]any{
+				"domain_id": d.ID, "domain": d.Domain, "status": "conflict",
+			})
+			return nil, huma.Error409Conflict("domain is already verified by another organization")
+		}
 		if setErr != nil {
 			return nil, huma.Error500InternalServerError("persist verification failed")
 		}
@@ -374,7 +443,7 @@ func (p *orgsPlugin) registerDeleteOrgDomain(host plugin.PluginHost, api huma.AP
 			return nil, err
 		}
 		orgID := in.ID
-		if _, err := requireOrgAdmin(ctx, host, orgID, au); err != nil {
+		if _, err := requireOrgPermission(ctx, host, orgID, au, auth.PermSettingsWrite); err != nil {
 			return nil, err
 		}
 		domainID := in.DID
@@ -415,11 +484,13 @@ func (p *orgsPlugin) registerPatchOrgDomain(host plugin.PluginHost, api huma.API
 			return nil, err
 		}
 		orgID := in.ID
-		if _, err := requireOrgAdmin(ctx, host, orgID, au); err != nil {
+		caller, err := requireOrgPermission(ctx, host, orgID, au, auth.PermSettingsWrite)
+		if err != nil {
 			return nil, err
 		}
 		domainID := in.DID
-		if _, err := resolveDomainForOrg(ctx, host, orgID, domainID); err != nil {
+		current, err := resolveDomainForOrg(ctx, host, orgID, domainID)
+		if err != nil {
 			return nil, err
 		}
 		req := in.Body
@@ -427,6 +498,19 @@ func (p *orgsPlugin) registerPatchOrgDomain(host plugin.PluginHost, api huma.API
 		if req.DefaultRoleOnAutoJoin != nil {
 			if err := auth.ValidateAssignableRole(*req.DefaultRoleOnAutoJoin); err != nil {
 				return nil, huma.Error400BadRequest("default_role_on_auto_join cannot be owner; use transfer-ownership")
+			}
+		}
+		autoJoin, role := current.AutoJoinOnSignup, current.DefaultRoleOnAutoJoin
+		if req.AutoJoinOnSignup != nil {
+			autoJoin = *req.AutoJoinOnSignup
+		}
+		if req.DefaultRoleOnAutoJoin != nil {
+			role = *req.DefaultRoleOnAutoJoin
+		}
+		changesWhoJoins := req.AutoJoinOnSignup != nil || req.DefaultRoleOnAutoJoin != nil || req.RequireEmailVerified != nil
+		if autoJoin && changesWhoJoins {
+			if err := requireKeyMayAutoJoin(au, caller.grants, role); err != nil {
+				return nil, err
 			}
 		}
 		changes := domain.UpdateOrganizationDomain{

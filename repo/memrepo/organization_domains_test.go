@@ -46,7 +46,7 @@ func TestCreateOrganizationDomain_Roundtrip(t *testing.T) {
 	}
 }
 
-func TestCreateOrganizationDomain_DuplicateDomainConflict(t *testing.T) {
+func TestCreateOrganizationDomain_SameOrgDuplicateConflictsOtherOrgsMayClaim(t *testing.T) {
 	r := newRepoWithOrg(t, "o1")
 	if _, err := r.CreateOrganization(context.Background(), domain.NewOrganization{
 		ID: "o2", Name: "B", Slug: "b",
@@ -60,13 +60,20 @@ func TestCreateOrganizationDomain_DuplicateDomainConflict(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("first create: %v", err)
 	}
-	// Second org tries to claim the same canonical domain.
+	// The same org claiming the same canonical domain again.
 	_, err := r.CreateOrganizationDomain(context.Background(), domain.NewOrganizationDomain{
-		ID: "d2", OrganizationID: "o2", Domain: "ACME.com",
+		ID: "d2", OrganizationID: "o1", Domain: "ACME.com",
 		Status: domain.DomainPending, VerificationToken: "tok2",
 	})
 	if !errors.Is(err, yautherr.ErrConflict) {
-		t.Fatalf("expected ErrConflict on duplicate domain (app-wide UNIQUE); got %v", err)
+		t.Fatalf("expected ErrConflict on a second claim by the same org; got %v", err)
+	}
+	// Another org may hold its own pending claim until one of them verifies.
+	if _, err := r.CreateOrganizationDomain(context.Background(), domain.NewOrganizationDomain{
+		ID: "d3", OrganizationID: "o2", Domain: "ACME.com",
+		Status: domain.DomainPending, VerificationToken: "tok3",
+	}); err != nil {
+		t.Fatalf("a second org's pending claim: %v", err)
 	}
 }
 

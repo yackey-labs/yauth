@@ -125,10 +125,22 @@ func EffectiveOrgPermissions(ctx context.Context, r repo.Repository, au *domain.
 	if err != nil {
 		return nil, err
 	}
-	if au.Principal.IsServiceAccount() {
-		return auth.EffectiveKeyPermissions(m.Role, au.Principal.Scopes), nil
+	return MembershipGrants(au, m), nil
+}
+
+// MembershipGrants is the permission set behind a membership that
+// EffectiveOrgMembership resolved for au: the key's role narrowed by its
+// permission list for a service account, the role's catalogue for a person.
+// Use it when a handler needs both the membership and the grants without a
+// second lookup.
+func MembershipGrants(au *domain.AuthUser, m *domain.Membership) auth.PermissionSet {
+	if m == nil {
+		return auth.NewPermissionSet()
 	}
-	return auth.DefaultPermissions(m.Role), nil
+	if au != nil && au.Principal.IsServiceAccount() {
+		return auth.EffectiveKeyPermissions(m.Role, au.Principal.Scopes)
+	}
+	return auth.DefaultPermissions(m.Role)
 }
 
 // RequireOrgRole returns nil iff the AuthUser in ctx holds at least the
@@ -139,8 +151,11 @@ func EffectiveOrgPermissions(ctx context.Context, r repo.Repository, au *domain.
 // ErrForbidden — for custom roles use RequireOrgPermission with an explicit
 // permission instead.
 //
-// Service-account callers are evaluated against their key's org binding and
-// role, not against their creator's memberships. See EffectiveOrgMembership.
+// Service-account callers are evaluated against their key's org binding,
+// role AND permission list, not against their creator's memberships: a key
+// passes only if its effective permissions still cover everything the
+// required role grants (auth.KeySatisfiesRole). An admin key narrowed to
+// members:view therefore fails an admin gate.
 func RequireOrgRole(ctx context.Context, r repo.Repository, orgID, requiredRole string) error {
 	au, ok := AuthUserFromContext(ctx)
 	if !ok || au == nil {
@@ -150,10 +165,24 @@ func RequireOrgRole(ctx context.Context, r repo.Repository, orgID, requiredRole 
 	if err != nil {
 		return err
 	}
-	if !auth.RoleAtLeast(m.Role, requiredRole) {
+	if !MembershipSatisfiesRole(au, m, requiredRole) {
 		return yautherr.ErrForbidden
 	}
 	return nil
+}
+
+// MembershipSatisfiesRole is RequireOrgRole's decision for a membership that
+// EffectiveOrgMembership already resolved for au: a person needs at least the
+// required built-in role; a service account also needs its permission list to
+// cover everything that role grants (auth.KeySatisfiesRole).
+func MembershipSatisfiesRole(au *domain.AuthUser, m *domain.Membership, requiredRole string) bool {
+	if m == nil {
+		return false
+	}
+	if au != nil && au.Principal.IsServiceAccount() {
+		return auth.KeySatisfiesRole(m.Role, au.Principal.Scopes, requiredRole)
+	}
+	return auth.RoleAtLeast(m.Role, requiredRole)
 }
 
 // RequireOrgPermission returns nil iff the AuthUser in ctx holds a role in

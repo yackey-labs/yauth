@@ -36,11 +36,9 @@ func TestKeySatisfiesRole(t *testing.T) {
 	}
 }
 
-// Pins the divergence the KNOWN GAPS comment describes: RoleAtLeast (what
-// middleware.RequireOrgRole tests) still passes a scoped-down key, while
-// the scope-aware helpers refuse it. Until RequireOrgRole adopts
-// KeySatisfiesRole or every route moves to RequireOrgPermission, this gap
-// stands — this test forces any change to be deliberate.
+// RoleAtLeast compares roles only, so it passes a scoped-down key; the
+// scope-aware helpers refuse it. Gates that may see a service account must
+// use the latter (middleware.RequireOrgRole does).
 func TestRoleGateDivergencePinned(t *testing.T) {
 	role, scopes := RoleAdmin, []string{"members:view"}
 	if !RoleAtLeast(role, RoleAdmin) {
@@ -74,5 +72,27 @@ func TestUserScopedKeyScopesDroppedAtResolution(t *testing.T) {
 	// scopes it grants nothing, so it cannot serve as a user-key gate.
 	if got := EffectiveKeyPermissions("", nil); len(got) != 0 {
 		t.Fatalf("roleless/scopeless grant must be empty, got %v", got.List())
+	}
+}
+
+func TestPermissionMissingForRole(t *testing.T) {
+	admin := DefaultPermissions(RoleAdmin)
+	for _, tc := range []struct {
+		name   string
+		grants PermissionSet
+		role   string
+		want   Permission
+	}{
+		{name: "admin grant covers member", grants: admin, role: RoleMember},
+		{name: "admin grant lacks billing_admin's billing:cancel", grants: admin, role: RoleBillingAdmin, want: PermBillingCancel},
+		{name: "invite-only grant lacks admin", grants: NewPermissionSet(PermMembersInvite), role: RoleAdmin, want: PermBillingView},
+		{name: "admin grant covers a custom role", grants: admin, role: "auditor"},
+		{name: "narrowed grant cannot cover a custom role", grants: NewPermissionSet(PermMembersInvite, PermMembersView), role: "auditor", want: PermBillingView},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := PermissionMissingForRole(tc.grants, tc.role); got != tc.want {
+				t.Fatalf("PermissionMissingForRole = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

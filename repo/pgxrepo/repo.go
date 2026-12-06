@@ -2454,7 +2454,8 @@ func (r *Repo) CreateOrganizationDomain(ctx context.Context, input domain.NewOrg
 		UpdatedAt:             ts(input.UpdatedAt),
 	})
 	if err != nil {
-		if isUniqueViolation(err) {
+		// No row back means the guarded insert found a conflicting claim.
+		if isUniqueViolation(err) || errors.Is(err, pgx.ErrNoRows) {
 			return domain.OrganizationDomain{}, yautherr.ErrConflict
 		}
 		return domain.OrganizationDomain{}, err
@@ -2542,6 +2543,9 @@ func (r *Repo) SetOrganizationDomainVerification(ctx context.Context, id string,
 		LastCheckedAt: ts(lastCheckedAt),
 	})
 	if err != nil {
+		if isUniqueViolation(err) {
+			return domain.OrganizationDomain{}, yautherr.ErrConflict
+		}
 		return domain.OrganizationDomain{}, notFound(err)
 	}
 	return orgDomainToDomain(row), nil

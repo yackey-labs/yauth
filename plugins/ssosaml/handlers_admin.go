@@ -96,10 +96,40 @@ func requireOrgAdmin(ctx context.Context, host plugin.PluginHost, orgID string) 
 			return nil, huma.Error500InternalServerError("membership lookup failed")
 		}
 	}
-	if !auth.RoleAtLeast(m.Role, auth.RoleAdmin) {
+	// An SSO connection decides who signs in to the org, can bind existing
+	// members and hands out roles on JIT, which is close to owner authority.
+	// So it takes the full admin role: a person at admin or above, a key
+	// whose permission list still covers everything admin grants.
+	if !middleware.MembershipSatisfiesRole(au, m, auth.RoleAdmin) {
 		return nil, huma.Error403Forbidden("organization admin role required")
 	}
 	return m, nil
+}
+
+// requireRolesWithinKeyGrant refuses an org API key that would configure a
+// connection to hand out a role (default_role_on_jit or a group_to_role
+// target) wider than the key's own grant, the same rule invitations and role
+// changes apply. People are not held to it.
+func requireRolesWithinKeyGrant(ctx context.Context, m *domain.Membership, defaultRole string, groupToRole map[string]string) error {
+	au, ok := middleware.AuthUserFromContext(ctx)
+	if !ok || au == nil || !au.Principal.IsServiceAccount() {
+		return nil
+	}
+	grants := middleware.MembershipGrants(au, m)
+	roles := make([]string, 0, len(groupToRole)+1)
+	roles = append(roles, defaultRole)
+	for _, r := range groupToRole {
+		roles = append(roles, r)
+	}
+	for _, role := range roles {
+		if role == "" {
+			continue
+		}
+		if missing := auth.PermissionMissingForRole(grants, role); missing != "" {
+			return huma.Error403Forbidden("an API key cannot have SSO sign-ins assign the " + role + " role: it needs " + string(missing) + ", which the key does not hold")
+		}
+	}
+	return nil
 }
 
 // crudGuards is the per-operation middleware chain shared by every admin CRUD
@@ -264,6 +294,30 @@ type samlConnectionOutput struct {
 	Body samlConnectionJSON
 }
 
+// samlGroupToRoleAfterUpdate returns the group_to_role map a PATCH leaves on
+// the connection, for the key grant check. A PATCH that leaves the mappings
+// alone keeps the stored map, which is only decoded for an org API key since
+// people are not held to the check.
+func samlGroupToRoleAfterUpdate(ctx context.Context, key [32]byte, stored []byte, patch *SamlConnectionConfig) (map[string]string, error) {
+	if patch != nil && patch.AttributeMappings.replacesMappings() {
+		return patch.AttributeMappings.GroupToRole, nil
+	}
+	if !callerIsServiceAccount(ctx) {
+		return nil, nil
+	}
+	cur, err := unmarshalSamlConfig(key, stored)
+	if err != nil {
+		return nil, err
+	}
+	return cur.AttributeMappings.GroupToRole, nil
+}
+
+// callerIsServiceAccount reports whether the request is made with an org API key.
+func callerIsServiceAccount(ctx context.Context) bool {
+	au, ok := middleware.AuthUserFromContext(ctx)
+	return ok && au != nil && au.Principal.IsServiceAccount()
+}
+
 // --- POST /organizations/{id}/sso/saml/connections --------------------
 
 func (p *ssoSAMLPlugin) registerCreateConnection(host plugin.PluginHost, api huma.API, mw *middleware.Middleware, prefix string) {
@@ -278,7 +332,8 @@ func (p *ssoSAMLPlugin) registerCreateConnection(host plugin.PluginHost, api hum
 		Middlewares:   crudGuards(api, mw),
 	}, func(ctx context.Context, in *samlCreateConnectionInput) (*samlConnectionOutput, error) {
 		orgID := in.ID
-		if _, err := requireOrgAdmin(ctx, host, orgID); err != nil {
+		m, err := requireOrgAdmin(ctx, host, orgID)
+		if err != nil {
 			return nil, err
 		}
 		req := in.Body
@@ -320,6 +375,9 @@ func (p *ssoSAMLPlugin) registerCreateConnection(host plugin.PluginHost, api hum
 		// membership regardless; this is the clean 400 at config time.)
 		if err := auth.ValidateAssignableRole(role); err != nil {
 			return nil, huma.Error400BadRequest("default_role_on_jit cannot be owner; use transfer-ownership")
+		}
+		if err := requireRolesWithinKeyGrant(ctx, m, role, req.SAML.AttributeMappings.GroupToRole); err != nil {
+			return nil, err
 		}
 		now := time.Now().UTC()
 		created, err := host.Repo().CreateSsoConnection(ctx, domain.NewSsoConnection{
@@ -426,7 +484,8 @@ func (p *ssoSAMLPlugin) registerUpdateConnection(host plugin.PluginHost, api hum
 	}, func(ctx context.Context, in *samlUpdateConnectionInput) (*samlConnectionOutput, error) {
 		orgID := in.ID
 		cid := in.CID
-		if _, err := requireOrgAdmin(ctx, host, orgID); err != nil {
+		m, err := requireOrgAdmin(ctx, host, orgID)
+		if err != nil {
 			return nil, err
 		}
 		current, err := host.Repo().GetSsoConnectionByID(ctx, cid)
@@ -470,6 +529,17 @@ func (p *ssoSAMLPlugin) registerUpdateConnection(host plugin.PluginHost, api hum
 				return nil, huma.Error400BadRequest("default_role_on_jit cannot be owner; use transfer-ownership")
 			}
 			changes.DefaultRoleOnJit = &trimmed
+		}
+		groupToRole, err := samlGroupToRoleAfterUpdate(ctx, p.cfg.EncryptionKey, current.Config, req.SAML)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("decode current config failed")
+		}
+		defaultRole := current.DefaultRoleOnJit
+		if changes.DefaultRoleOnJit != nil {
+			defaultRole = *changes.DefaultRoleOnJit
+		}
+		if err := requireRolesWithinKeyGrant(ctx, m, defaultRole, groupToRole); err != nil {
+			return nil, err
 		}
 		if req.SAML != nil {
 			cur, err := unmarshalSamlConfig(p.cfg.EncryptionKey, current.Config)
@@ -515,11 +585,7 @@ func (p *ssoSAMLPlugin) registerUpdateConnection(host plugin.PluginHost, api hum
 			if req.SAML.SpCertificate != nil && strings.TrimSpace(*req.SAML.SpCertificate) != "" {
 				merged.SpCertificate = req.SAML.SpCertificate
 			}
-			if req.SAML.AttributeMappings.Email != "" ||
-				req.SAML.AttributeMappings.ExternalID != "" ||
-				req.SAML.AttributeMappings.DisplayName != nil ||
-				req.SAML.AttributeMappings.Groups != nil ||
-				len(req.SAML.AttributeMappings.GroupToRole) > 0 {
+			if req.SAML.AttributeMappings.replacesMappings() {
 				merged.AttributeMappings = req.SAML.AttributeMappings.merged()
 			}
 			raw, err := marshalSamlConfig(p.cfg.EncryptionKey, merged)

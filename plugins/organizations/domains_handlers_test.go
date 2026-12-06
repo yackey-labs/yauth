@@ -132,26 +132,6 @@ func TestDomain_CreatePendingAndListed(t *testing.T) {
 	}
 }
 
-func TestDomain_CreateRejectsDuplicateAcrossOrgs(t *testing.T) {
-	user := seededUser()
-	resolver := &fakeDomainResolver{}
-	srv, r := newDomainTestServer(t, user, resolver)
-	seedOrgWithAdmin(t, r, user.ID, "o1", "acme")
-	seedOrgWithAdmin(t, r, user.ID, "o2", "other")
-
-	res1 := doJSON(t, http.MethodPost, srv.URL+"/organizations/o1/domains",
-		map[string]any{"domain": "acme.com"})
-	if res1.StatusCode != http.StatusCreated {
-		t.Fatalf("first create: %d", res1.StatusCode)
-	}
-	res2 := doJSON(t, http.MethodPost, srv.URL+"/organizations/o2/domains",
-		map[string]any{"domain": "ACME.com"})
-	if res2.StatusCode != http.StatusConflict {
-		body, _ := io.ReadAll(res2.Body)
-		t.Fatalf("expected 409 on cross-org dup; got %d body=%s", res2.StatusCode, body)
-	}
-}
-
 func TestDomain_VerifySuccess(t *testing.T) {
 	user := seededUser()
 	resolver := &fakeDomainResolver{records: map[string][]string{}}

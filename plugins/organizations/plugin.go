@@ -165,7 +165,7 @@ func (p *orgsPlugin) Name() string { return "organizations" }
 // operation guarded by authGuards (RequireAuthHuma only — no StashHTTPHuma).
 // Body-bearing write-ops parse a native huma typed Body, so the request schema
 // auto-derives. Authorization (org-membership / org-admin role) is enforced
-// in-handler by requireOrgMember / requireOrgAdmin — these are org-scoped roles,
+// in-handler by requireOrgPermission / requireOrgRead — these are org-scoped roles,
 // NOT global admin, so RequireAdminHuma is deliberately not used. The mux is
 // retained in the signature for plugins that still register raw net/http routes;
 // organizations no longer uses it (the route set is unchanged — huma.Register

@@ -336,21 +336,38 @@ pipe it into a DELETE.
    403 as "not provisioned in this organization", so the response does not say
    whether an account exists. Global connections are unaffected. An org admin
    chooses the IdP, and any signed-up user can be an org admin, so without the
-   domain proof the IdP's `email_verified` is the admin's word.
+   domain proof the IdP's `email_verified` is the admin's word. With the
+   proof, the org is the authority on its own addresses: an OIDC connection
+   stores the accounts it creates as verified, and may adopt an existing
+   account, even when its IdP does not send `email_verified` (Entra, for
+   one). An install-wide OIDC connection has no such proof, so its IdP's
+   `email_verified` still decides both.
 10. **Proving a mailbox claims an account someone else may have registered.**
    When an account's address was never verified and its owner then proves it,
    what was set up before the proof is removed. A password reset, a magic link
-   or an OAuth/SSO adoption removes the password, sessions, refresh tokens,
-   TOTP and backup codes, passkeys, OAuth and SSO links, personal API keys,
-   and memberships in orgs that have not verified the address's domain (the
-   last owner's membership stays, because the org cannot be left ownerless).
-   Bearer access tokens issued before that moment stop authenticating, and a
-   membership formed before it no longer lets its org's connection sign the
-   account in. The verification link is weaker evidence that someone else
-   registered the account, so it removes only passkeys, links and API keys: the
-   password, sessions, tokens, second factors and memberships stay. Turn on
+   or an OAuth/SSO adoption removes the password and its history, sessions,
+   refresh tokens, OAuth2 consents, passkeys, OAuth and SSO links, personal API
+   keys, and memberships in orgs that have not verified the address's domain.
+   Bearer and OAuth2 access tokens, authorization codes and device approvals
+   issued before that moment stop working (a device flow started before it has
+   to be started again). The last owner's membership stays, because the org
+   cannot be left ownerless, but it gives the org no say over the account: its
+   SSO connection cannot sign the account in and its SCIM key can neither see
+   nor change it. The claim takes up to a second longer than its writes, so
+   that no token issued to the owner afterwards shares a second with it.
+   The verification link is weaker evidence that someone else registered the
+   account, so it removes only passkeys, links and API keys: the password,
+   sessions, tokens, consents, second factors and memberships stay. Turn on
    `require_email_verification` if an unverified account should not be usable
    at all.
+11. **Second factors wait for a verified address.** TOTP, backup codes and
+   passkeys can only be enrolled once the account's address is verified, so
+   whoever registered someone else's address cannot plant one. A claim keeps
+   TOTP and backup codes: someone who only gets into a legitimate user's
+   mailbox still has to present them. An unverified account that already holds
+   TOTP from before this rule existed keeps it through a claim; if the person
+   who proves the mailbox cannot present it, an admin deletes the account
+   (`DELETE /admin/users/{id}`) and they register again.
 
 ## Login-state browser binding (`login_state_binding`)
 

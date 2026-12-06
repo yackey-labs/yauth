@@ -1271,6 +1271,7 @@ func (r *Repo) CreateOAuth2Client(ctx context.Context, input domain.NewOAuth2Cli
 		ClientUri:                        input.ClientURI,
 		LogoUri:                          input.LogoURI,
 		EnforceGroupAssignment:           input.EnforceGroupAssignment,
+		LaunchMetadataVetted:             input.LaunchMetadataVetted,
 	})
 }
 
@@ -1397,7 +1398,8 @@ func (r *Repo) SetOAuth2ClientLogout(ctx context.Context, clientID string, postL
 }
 
 // SetOAuth2ClientLaunchMetadata updates a client's app-launcher metadata
-// (initiate_login_uri, client_uri, logo_uri). A nil value clears the column.
+// (initiate_login_uri, client_uri, logo_uri) and marks it vetted. A nil value
+// clears the column.
 func (r *Repo) SetOAuth2ClientLaunchMetadata(ctx context.Context, clientID string, initiateLoginURI, clientURI, logoURI *string) (bool, error) {
 	n, err := r.q.SetOAuth2ClientLaunchMetadata(ctx, pgxgen.SetOAuth2ClientLaunchMetadataParams{
 		ClientID:         clientID,
@@ -1419,6 +1421,26 @@ func (r *Repo) SetOAuth2ClientRedirectURIsAndScopes(ctx context.Context, clientI
 		RedirectUris: jsonStringPtr(redirectURIs),
 		Scopes:       jsonStringPtr(scopes),
 	})
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// SetOAuth2ClientName replaces a client's display name; nil clears it. A
+// metadata document client is left alone.
+func (r *Repo) SetOAuth2ClientName(ctx context.Context, clientID string, name *string) (bool, error) {
+	n, err := r.q.SetOAuth2ClientName(ctx, pgxgen.SetOAuth2ClientNameParams{ClientID: clientID, ClientName: name})
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// RotateOAuth2ClientSecret replaces a confidential, non-document client's
+// secret hash.
+func (r *Repo) RotateOAuth2ClientSecret(ctx context.Context, clientID, secretHash string) (bool, error) {
+	n, err := r.q.RotateOAuth2ClientSecret(ctx, pgxgen.RotateOAuth2ClientSecretParams{ClientID: clientID, ClientSecretHash: &secretHash})
 	if err != nil {
 		return false, err
 	}
@@ -3094,6 +3116,7 @@ func oauth2ClientToDomain(m pgxgen.YauthOauth2Client) domain.OAuth2Client {
 		InitiateLoginURI:                 m.InitiateLoginUri,
 		ClientURI:                        m.ClientUri,
 		LogoURI:                          m.LogoUri,
+		LaunchMetadataVetted:             m.LaunchMetadataVetted,
 		ClientIDMetadataDocument:         m.ClientIDMetadataDocument,
 		MetadataFetchedAt:                fromTSPtr(m.MetadataFetchedAt),
 		MetadataExpiresAt:                fromTSPtr(m.MetadataExpiresAt),

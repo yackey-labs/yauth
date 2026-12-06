@@ -53,6 +53,10 @@ type OAuth2Client struct {
 	// LogoURI is the RFC 7591 logo URL (the launcher tile icon). nil → not
 	// configured.
 	LogoURI *string
+	// LaunchMetadataVetted is true when an administrator or a trusted
+	// software statement vouched for InitiateLoginURI, ClientURI and LogoURI.
+	// Only vetted launch metadata is shown to users other than admins.
+	LaunchMetadataVetted bool
 	// ClientIDMetadataDocument is true when ClientID is an https URL and the
 	// row holds the last valid Client ID Metadata Document fetched from it.
 	// Only such rows are refreshed from the network.
@@ -109,6 +113,7 @@ type NewOAuth2Client struct {
 	InitiateLoginURI                 *string
 	ClientURI                        *string
 	LogoURI                          *string
+	LaunchMetadataVetted             bool
 }
 
 // AuthorizationCode is a single-use OAuth2 authorization code (RFC 6749).

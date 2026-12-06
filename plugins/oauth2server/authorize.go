@@ -48,18 +48,31 @@ const pendingTTL = 10 * time.Minute
 // signed request_id and csrf_token are echoed back in POST /consent.
 type consentPayload struct {
 	Client    consentClient `json:"client"`
+	User      consentUser   `json:"user"`
 	Scopes    []string      `json:"scopes"`
 	CSRFToken string        `json:"csrf_token"`
 	RequestID string        `json:"request_id"`
 }
 
+// consentUser is who is signed in and about to grant access, so a consent
+// screen can say whose account the app will reach.
+type consentUser struct {
+	ID          string  `json:"id"`
+	Email       string  `json:"email"`
+	DisplayName *string `json:"display_name,omitempty"`
+}
+
 type consentClient struct {
 	ID   string  `json:"id"`
 	Name *string `json:"name,omitempty"`
-	// Source is "registered" for a client an administrator or registration
-	// created, and "metadata_document" for one that publishes its own
-	// metadata at its client_id URL. A consent screen marks the latter as
-	// self-published: nobody on this server vetted its name.
+	// LogoURI is the client's logo, sent only when an administrator or a
+	// trusted software statement vouched for it.
+	LogoURI *string `json:"logo_uri,omitempty"`
+	// Source is "registered" for a client an administrator created,
+	// "dynamic_registration" for one created through POST /oauth/register or
+	// a federation handshake, and "metadata_document" for one that publishes
+	// its own metadata at its client_id URL. A consent screen marks the last
+	// as self-published: nobody on this server vetted its name.
 	Source string `json:"source"`
 	// Host is the host a metadata document client is published from (its
 	// client_id URL's host), which a consent screen shows beside the name.
@@ -78,6 +91,9 @@ func newConsentClient(client *domain.OAuth2Client, redirectURI string) consentCl
 		ID:     client.ClientID,
 		Name:   client.ClientName,
 		Source: clientSource(client),
+	}
+	if client.LaunchMetadataVetted {
+		cc.LogoURI = client.LogoURI
 	}
 	if client.ClientIDMetadataDocument {
 		cc.Host = clientIDHost(client.ClientID)
@@ -247,6 +263,7 @@ func (p *oauth2Plugin) handleAuthorize(host plugin.PluginHost) http.HandlerFunc 
 
 		writeJSON(w, http.StatusOK, consentPayload{
 			Client:    newConsentClient(client, redirectURI),
+			User:      consentUser{ID: au.User.ID, Email: au.User.Email, DisplayName: au.User.DisplayName},
 			Scopes:    scopes,
 			CSRFToken: csrfRaw,
 			RequestID: reqID,

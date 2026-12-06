@@ -147,3 +147,49 @@ func TestFederateHandshake_ApproveRequiresAdmin(t *testing.T) {
 		t.Fatalf("approve without admin returned 200")
 	}
 }
+
+func sendFed(t *testing.T, srv *httptest.Server, method, path, apiKey, body string) (int, map[string]any) {
+	t.Helper()
+	req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("X-Api-Key", apiKey)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close() //nolint:errcheck
+	var out map[string]any
+	_ = json.NewDecoder(res.Body).Decode(&out)
+	return res.StatusCode, out
+}
+
+// An admin's approval vouches for the peer's launch link, so a later admin
+// edit of another launch field keeps it rather than clearing it as unvetted.
+func TestFederateHandshake_ApprovedLaunchLinkSurvivesAnAdminEdit(t *testing.T) {
+	peer := newPeerIssuer(t)
+	op, adminKey := opServerWithAdmin(t)
+	claims := federationRequestClaims(peer.srv.URL, "https://app.test/api/auth/sso/federate/return", []string{"https://app.test/api/auth/sso/callback"})
+	claims["initiate_login_uri"] = "https://app.test/login"
+	jsonReq := `{"federation_request":"` + peer.signClaims(t, claims) + `"}`
+
+	code, out := postFed(t, op, "/api/auth/federate/approve", adminKey, jsonReq)
+	if code != http.StatusOK {
+		t.Fatalf("approve: status=%d out=%v", code, out)
+	}
+	u, _ := url.Parse(out["redirect_url"].(string))
+	code, out = postFed(t, op, "/api/auth/federate/redeem", "", `{"grant":"`+u.Query().Get("grant")+`"}`)
+	if code != http.StatusOK {
+		t.Fatalf("redeem: status=%d out=%v", code, out)
+	}
+	clientPath := "/api/auth/oauth2/clients/" + url.PathEscape(out["client_id"].(string))
+
+	if code, out := sendFed(t, op, http.MethodPatch, clientPath, adminKey, `{"logo_uri":"https://app.test/logo.png"}`); code != http.StatusOK {
+		t.Fatalf("patch logo: status=%d out=%v", code, out)
+	}
+	code, out = sendFed(t, op, http.MethodGet, clientPath, adminKey, "")
+	if code != http.StatusOK || out["initiate_login_uri"] != "https://app.test/login" {
+		t.Fatalf("after the edit: status=%d initiate_login_uri=%v", code, out["initiate_login_uri"])
+	}
+}

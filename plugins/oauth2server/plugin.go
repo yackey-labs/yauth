@@ -24,11 +24,12 @@
 //	GET    {prefix}/oauth2/clients                — admin: list clients (Go-only admin namespace)
 //	POST   {prefix}/oauth2/clients                — admin: register a client (Go-only)
 //	GET    {prefix}/oauth2/clients/{id}           — admin: fetch a client (Go-only)
-//	PATCH  {prefix}/oauth2/clients/{id}           — admin: ban, rotate key, edit redirect_uris/scopes and metadata (Go-only)
+//	PATCH  {prefix}/oauth2/clients/{id}           — admin: ban, rotate key, rename, edit redirect_uris/scopes and metadata (Go-only)
 //	DELETE {prefix}/oauth2/clients/{id}           — admin: ban (soft delete) (Go-only)
 //	POST   {prefix}/oauth2/clients/{id}/ban       — admin: ban with reason (Go-only)
 //	POST   {prefix}/oauth2/clients/{id}/unban     — admin: clear ban (Go-only)
 //	POST   {prefix}/oauth2/clients/{id}/rotate-public-key — admin: replace PKJWT key (Go-only)
+//	POST   {prefix}/oauth2/clients/{id}/rotate-secret — admin: replace a confidential client's secret (Go-only)
 //	GET    {prefix}/oauth/authorize               — return JSON consent payload
 //	POST   {prefix}/oauth2/consent                — approve/deny a pending request (Go-specific split; Rust merges into authorize)
 //	POST   {prefix}/oauth/token                   — token endpoint (dispatch)

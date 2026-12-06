@@ -309,12 +309,24 @@ type OAuth2ClientRepository interface {
 	SetOAuth2ClientLogout(ctx context.Context, clientID string, postLogoutRedirectURIs json.RawMessage, backchannelLogoutURI *string, sessionRequired bool) (bool, error)
 	// SetOAuth2ClientLaunchMetadata updates a client's app-launcher metadata
 	// (initiate_login_uri, client_uri, logo_uri). A nil value clears the column.
+	// It also marks the metadata vetted: only an administrator sets it.
 	// Returns true if a row was updated.
 	SetOAuth2ClientLaunchMetadata(ctx context.Context, clientID string, initiateLoginURI, clientURI, logoURI *string) (bool, error)
 	// SetOAuth2ClientRedirectURIsAndScopes replaces a client's redirect_uris
 	// and scopes, each a JSON array. A nil value leaves that column as it is.
 	// Returns false when no client has clientID.
 	SetOAuth2ClientRedirectURIsAndScopes(ctx context.Context, clientID string, redirectURIs, scopes json.RawMessage) (bool, error)
+	// SetOAuth2ClientName replaces a client's display name; nil clears it. A
+	// metadata document client's name comes from its document, so it is
+	// never changed here. Returns false when clientID names no client or a
+	// metadata document client.
+	SetOAuth2ClientName(ctx context.Context, clientID string, name *string) (bool, error)
+	// RotateOAuth2ClientSecret replaces a client's secret hash, so the old
+	// secret stops authenticating at once. Only a confidential client that is
+	// not a metadata document client has a secret to replace. Returns false
+	// when no such client has clientID. Two rotations at once both succeed;
+	// the later write wins, so only the secret it returned works.
+	RotateOAuth2ClientSecret(ctx context.Context, clientID, secretHash string) (bool, error)
 	// ListOAuth2ClientsWithBackchannelLogoutURI returns clients that registered
 	// a back-channel logout endpoint, for logout_token fan-out.
 	ListOAuth2ClientsWithBackchannelLogoutURI(ctx context.Context) ([]*domain.OAuth2Client, error)

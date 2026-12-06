@@ -193,6 +193,11 @@ Off by default. Enable with `DCREnabled: true` on `oauth2server.Config`:
   needs an admin.
 - `DCRAllowConfidentialClients: true` — allow DCR to mint confidential clients
   (default is public/PKCE only).
+- An anonymous registration's `client_uri`, `logo_uri` and `initiate_login_uri`
+  are accepted but neither stored nor echoed, so an unvetted client cannot put a
+  link or a logo in front of other users. A registration made by an admin or
+  backed by a trusted `software_statement` keeps them (and must send valid
+  values).
 
 Anonymous loopback registration is an unauthenticated POST — rate-limit it at
 your edge. See `yauth docs mcp` for the full MCP + DCR walkthrough and
@@ -253,9 +258,9 @@ What happens:
 - Admins see these clients under `/oauth2/clients/{id}` (URL-escape the id).
   They can ban them and gate them by group; the ban survives re-fetches. They can
   also set what the document does not: `post_logout_redirect_uris`, the
-  back-channel logout settings, `initiate_login_uri` and `logo_uri`. `client_uri`
-  and `public_key_pem` come from the document and answer `409` to `PATCH`, as
-  does key rotation.
+  back-channel logout settings, `initiate_login_uri` and `logo_uri`. `name`,
+  `redirect_uris`, `scopes`, `client_uri` and `public_key_pem` come from the
+  document and answer `409` to `PATCH`, as do key and secret rotation.
 
 Restrict or turn it off:
 
@@ -274,6 +279,53 @@ itself. The Go fields are `CIMDEnabled`, `CIMDAllowedHosts`,
 `CIMDMinCacheTTL`, `CIMDMaxCacheTTL`, `CIMDDefaultCacheTTL`,
 `CIMDStaleIfError` and `CIMDAllowPrivateNetwork` (development only).
 
+## Managing clients (admin API)
+
+`GET /oauth2/clients` and `GET /oauth2/clients/{id}` describe each client with:
+
+- `source`: `registered` (created with `POST /oauth2/clients`),
+  `dynamic_registration` (created through `POST /oauth/register`, anonymously,
+  by an admin or with a trusted `software_statement`, or by a federation
+  handshake) or `metadata_document` (CIMD, above).
+- `last_used_at`: roughly when the client last obtained a token, by any grant.
+  It is written at most once a minute per client and is absent for a client
+  that has never been used.
+
+`PATCH /oauth2/clients/{id}` changes only the fields it is sent:
+
+- `name` renames the client (trimmed; `""` clears it; at most 200 characters).
+- `redirect_uris` and `scopes` replace the registration, under the rules
+  registration applies. Authorization codes and open consent prompts bound to a
+  removed URI or scope are refused. Stored consent is per client and scope, so a
+  removed scope also stops being granted on refresh.
+- `backchannel_logout_uri` (here and on create) must be `https`, or `http` to a
+  loopback host, with no fragment or userinfo; `""` clears it. Delivery still
+  refuses private addresses unless `AllowPrivateBackchannelLogoutURI` is set.
+  That setting no longer admits plain `http` to an in-cluster host: such a
+  value now gets `400`, so serve the RP's endpoint over `https`. Values stored
+  before this check keep working.
+- `initiate_login_uri`, `client_uri` and `logo_uri` set here mark the client's
+  launch metadata as vetted, so its logo shows on the consent screen. If nobody
+  had vouched for the client's launch metadata yet (an anonymously registered
+  or metadata document client), the launch fields the PATCH leaves out are
+  cleared rather than vouched for unseen, so send every one to keep. A metadata
+  document client keeps the `client_uri` its document sets.
+- Logout, launcher, ban, group and key fields as before.
+
+A refused field writes nothing, including the other fields in the same body.
+`name`, `redirect_uris` and `scopes` edits are audited as `oauth2.client.updated`
+with the previous and new values.
+
+`POST /oauth2/clients/{id}/rotate-secret` gives a confidential client a new
+secret, returned once as `{client, client_secret}`. The old secret stops working
+at once; tokens already issued are kept, and refreshing them needs the new
+secret. Two rotations at the same moment both answer `200`, but only the secret
+from the one written last works. Public, `private_key_jwt` and metadata document clients answer `409`.
+Each rotation is audited as `oauth2.client.secret_rotated` (without the secret).
+
+Only an install admin can call these routes. A dynamically registered client
+has no management endpoint of its own, so it cannot change its registration.
+
 ## Consent UI
 
 `oauth2server`'s `/authorize` returns a JSON consent *payload*, not a page. Render
@@ -282,6 +334,17 @@ it with:
 - **SPA:** `OAuthConsentPage` / `ConsentScreen` from `@yackey-labs/yauth-ui-vue`
   (route them at your `ConsentPath`, e.g. `/authorize`). See `yauth docs typescript/setup`.
 - **Non-SPA:** `mcpauth.HTMLConsentHandler` renders a server-side consent page.
+
+Besides the request's scopes and signed `request_id`/`csrf_token`, the payload
+carries `client` (`id`, `name`, `logo_uri`, `source`, `host`, `redirect_host`,
+`loopback_redirect`) and `user` (`id`, `email`, `display_name`): who is signed in
+and about to grant access.
+
+`logo_uri` is sent only when someone vouched for it: the client was created by
+an admin, by an admin's or trusted statement's dynamic registration, or an admin
+set its launch metadata with PATCH. A dynamically registered client from before
+this release starts unvetted, because it may have registered anonymously, and
+its logo stays off the consent screen until an admin sets it.
 
 ## Related
 

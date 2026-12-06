@@ -6,6 +6,8 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -14,22 +16,26 @@ import (
 	"github.com/yackey-labs/yauth/yautherr"
 )
 
-// registrationEdit is a validated change to a client's redirect_uris and
-// scopes, ready to write. A nil field leaves that column as it is. audit
-// records which fields changed, with their previous and new values.
+// registrationEdit is a validated change to a client's name, redirect_uris
+// and scopes, ready to write. A nil redirectURIs or scopes leaves that column
+// as it is; name is written only when renamed is set, and a nil name then
+// clears it. audit records which fields changed, with their previous and new
+// values.
 type registrationEdit struct {
+	renamed      bool
+	name         *string
 	redirectURIs json.RawMessage
 	scopes       json.RawMessage
 	audit        map[string]any
 }
 
-// planRegistrationEdit validates an admin PATCH's redirect_uris and scopes
-// against the rules registration applies and against the client they would
-// leave behind. It reads but never writes, so handlePatchClient can call it
-// before any of its mutations. It returns nil when the body changes neither
-// field.
-func planRegistrationEdit(ctx context.Context, host plugin.PluginHost, clientID string, redirectURIs, scopes *[]string) (*registrationEdit, error) {
-	if redirectURIs == nil && scopes == nil {
+// planRegistrationEdit validates an admin PATCH's name, redirect_uris and
+// scopes against the rules registration applies and against the client they
+// would leave behind. It reads but never writes, so handlePatchClient can call
+// it before any of its mutations. It returns nil when the body changes none of
+// them.
+func planRegistrationEdit(ctx context.Context, host plugin.PluginHost, clientID string, name *string, redirectURIs, scopes *[]string) (*registrationEdit, error) {
+	if name == nil && redirectURIs == nil && scopes == nil {
 		return nil, nil
 	}
 	cur, err := host.Repo().GetOAuth2ClientByClientID(ctx, clientID)
@@ -39,6 +45,10 @@ func planRegistrationEdit(ctx context.Context, host plugin.PluginHost, clientID 
 		}
 		return nil, huma.Error500InternalServerError(err.Error())
 	}
+	newName, nameReason := normalizeClientName(name)
+	if nameReason != "" {
+		return nil, huma.Error400BadRequest(nameReason)
+	}
 	if reason := registrationEditReason(cur, redirectURIs, scopes); reason != "" {
 		return nil, huma.Error400BadRequest(reason)
 	}
@@ -47,6 +57,13 @@ func planRegistrationEdit(ctx context.Context, host plugin.PluginHost, clientID 
 	var changed []string
 	previous := map[string]any{}
 	current := map[string]any{}
+	if name != nil && derefString(newName) != derefString(cur.ClientName) {
+		edit.renamed = true
+		edit.name = newName
+		changed = append(changed, "name")
+		previous["name"] = cur.ClientName
+		current["name"] = newName
+	}
 	if redirectURIs != nil {
 		old := decodeScopes(cur.RedirectURIs)
 		if !slices.Equal(old, *redirectURIs) {
@@ -70,6 +87,50 @@ func planRegistrationEdit(ctx context.Context, host plugin.PluginHost, clientID 
 	}
 	edit.audit = map[string]any{"changed": changed, "previous": previous, "current": current}
 	return edit, nil
+}
+
+// applyRegistrationEdit writes a planned edit. A client that vanished since
+// it was planned is reported as not found.
+func applyRegistrationEdit(ctx context.Context, host plugin.PluginHost, clientID string, edit *registrationEdit) error {
+	found := true
+	if edit.redirectURIs != nil || edit.scopes != nil {
+		ok, err := host.Repo().SetOAuth2ClientRedirectURIsAndScopes(ctx, clientID, edit.redirectURIs, edit.scopes)
+		if err != nil {
+			return huma.Error500InternalServerError(err.Error())
+		}
+		found = ok
+	}
+	if found && edit.renamed {
+		ok, err := host.Repo().SetOAuth2ClientName(ctx, clientID, edit.name)
+		if err != nil {
+			return huma.Error500InternalServerError(err.Error())
+		}
+		found = ok
+	}
+	if !found {
+		return huma.Error400BadRequest("client not found")
+	}
+	return nil
+}
+
+// normalizeClientName trims an admin-supplied name. An empty result clears
+// the name (nil). A name with control or invisible formatting characters, or
+// longer than a metadata document's name may be, is refused with a reason.
+func normalizeClientName(name *string) (*string, string) {
+	if name == nil {
+		return nil, ""
+	}
+	trimmed := strings.TrimSpace(*name)
+	if trimmed == "" {
+		return nil, ""
+	}
+	if utf8.RuneCountInString(trimmed) > maxClientNameRunes {
+		return nil, "name must be at most " + strconv.Itoa(maxClientNameRunes) + " characters"
+	}
+	if cleanClientName(trimmed) != trimmed {
+		return nil, "name must not contain control or formatting characters"
+	}
+	return &trimmed, ""
 }
 
 // registrationEditReason returns "" when the new values are acceptable for

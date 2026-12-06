@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/yackey-labs/yauth/events"
 )
 
 // The pending challenge outlives the /token call that opened it, so the
@@ -35,6 +37,18 @@ func TestTokenMFA_RefusesAnAccountThatIsNoLongerVerified(t *testing.T) {
 	if len(fr.refreshTokens) != 0 {
 		t.Fatalf("refused exchange minted %d refresh tokens; want 0", len(fr.refreshTokens))
 	}
+	if !emittedLoginFailed(h.host.emitted, "email-unverified") {
+		t.Fatalf("expected a login.failed with reason email-unverified")
+	}
+}
+
+func emittedLoginFailed(emitted []events.AuthEvent, reason string) bool {
+	for _, e := range emitted {
+		if e.Type == events.EventLoginFailed && e.Reason != nil && *e.Reason == reason {
+			return true
+		}
+	}
+	return false
 }
 
 func TestToken_RefusesAnUnverifiedAccountWhenTheHostSaysSo(t *testing.T) {
@@ -49,13 +63,7 @@ func TestToken_RefusesAnUnverifiedAccountWhenTheHostSaysSo(t *testing.T) {
 	if len(fr.refreshTokens) != 0 {
 		t.Fatalf("refused /token minted %d refresh tokens; want 0", len(fr.refreshTokens))
 	}
-	var failed bool
-	for _, e := range h.host.emitted {
-		if e.Reason != nil && *e.Reason == "email-unverified" {
-			failed = true
-		}
-	}
-	if !failed {
+	if !emittedLoginFailed(h.host.emitted, "email-unverified") {
 		t.Fatalf("expected a login.failed with reason email-unverified")
 	}
 }

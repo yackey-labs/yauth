@@ -398,6 +398,7 @@ func (p *bearerPlugin) registerTokenMFA(host plugin.PluginHost, api huma.API, pr
 			return nil, huma.Error403Forbidden(middleware.MustChangePasswordDetail)
 		}
 		if plugin.RequireEmailVerification(host) && !user.EmailVerified {
+			emitLoginFailed(ctx, host, &user.ID, &user.Email, callerIP(ctx), "email-unverified")
 			return nil, huma.Error403Forbidden("verify your email before logging in")
 		}
 

@@ -443,8 +443,9 @@ func (p *oauth2Plugin) fetchMetadataDocument(ctx context.Context, host plugin.Pl
 // error, so a caller learns nothing about what answered.
 //
 // Anonymous token requests reach this, so simultaneous requests for one uri
-// share a fetch, and after a failure the uri is not fetched again for one
-// minimum cache lifetime.
+// share a fetch, and after a failure of the uri itself it is not fetched
+// again for one minimum cache lifetime. Waiting for a free key fetch slot is
+// not the uri's failure, so it is never remembered against the uri.
 func (p *oauth2Plugin) fetchMetadataDocumentJWKS(ctx context.Context, uri string) ([]any, error) {
 	unavailable := errors.New(metadataDocumentKeysUnavailable)
 	if safehttp.ValidateDestinationURL(uri, false) != nil || !strings.HasPrefix(uri, "https://") {
@@ -453,56 +454,78 @@ func (p *oauth2Plugin) fetchMetadataDocumentJWKS(ctx context.Context, uri string
 	if p.cimd.keysRecentlyFailed(uri, time.Now()) {
 		return nil, unavailable
 	}
-	v, err, _ := p.cimd.inflight.Do("jwks "+uri, func() (any, error) {
-		keys, ok := p.getMetadataDocumentJWKS(context.WithoutCancel(ctx), uri)
-		if !ok {
+	shared := p.cimd.inflight.DoChan("jwks "+uri, func() (any, error) {
+		keys, err := p.getMetadataDocumentJWKS(context.WithoutCancel(ctx), uri)
+		switch {
+		case errors.Is(err, errNoKeyFetchSlot):
+			return nil, err
+		case err != nil:
 			p.cimd.recordKeysFailure(uri, time.Now().Add(p.cfg.CIMDMinCacheTTL))
-			return nil, unavailable
+			return nil, err
 		}
 		p.cimd.clearKeysFailure(uri)
 		return keys, nil
 	})
-	if err != nil {
+	select {
+	case res := <-shared:
+		if res.Err != nil {
+			return nil, unavailable
+		}
+		return res.Val.([]any), nil
+	case <-ctx.Done():
 		return nil, unavailable
 	}
-	return v.([]any), nil
 }
 
-func (p *oauth2Plugin) getMetadataDocumentJWKS(ctx context.Context, uri string) ([]any, bool) {
-	ctx, cancel := context.WithTimeout(ctx, p.cfg.CIMDFetchTimeout)
-	defer cancel()
+// errNoKeyFetchSlot is a key fetch that never started because every key fetch
+// slot stayed busy for one fetch timeout.
+var errNoKeyFetchSlot = errors.New("no key fetch slot came free")
+
+// errKeysUnreadable is any failure of the jwks_uri itself.
+var errKeysUnreadable = errors.New("the jwks_uri did not serve a usable key set")
+
+// getMetadataDocumentJWKS waits up to one fetch timeout for a key fetch slot,
+// then gives the fetch a whole fetch timeout of its own, so time spent queued
+// behind other clients' fetches never cuts this one short.
+func (p *oauth2Plugin) getMetadataDocumentJWKS(ctx context.Context, uri string) ([]any, error) {
+	wait := time.NewTimer(p.cfg.CIMDFetchTimeout)
+	defer wait.Stop()
 	select {
 	case p.cimd.keySlots <- struct{}{}:
 		defer func() { <-p.cimd.keySlots }()
+	case <-wait.C:
+		return nil, errNoKeyFetchSlot
 	case <-ctx.Done():
-		return nil, false
+		return nil, errNoKeyFetchSlot
 	}
+	ctx, cancel := context.WithTimeout(ctx, p.cfg.CIMDFetchTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, uri, nil)
 	if err != nil {
-		return nil, false
+		return nil, errKeysUnreadable
 	}
 	req.Header.Set("Accept", "application/jwk-set+json, application/json")
 	req.Header.Set("User-Agent", metadataFetchUserAgent)
 	resp, err := p.cimd.http.Do(req)
 	if err != nil {
-		return nil, false
+		return nil, errKeysUnreadable
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, false
+		return nil, errKeysUnreadable
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxMetadataDocumentJWKSBytes+1))
 	if err != nil || len(body) > maxMetadataDocumentJWKSBytes {
-		return nil, false
+		return nil, errKeysUnreadable
 	}
 	if publicJWKSReason(body) != "" {
-		return nil, false
+		return nil, errKeysUnreadable
 	}
 	keys, err := parseJWKS(body)
 	if err != nil || len(keys) == 0 {
-		return nil, false
+		return nil, errKeysUnreadable
 	}
-	return keys, true
+	return keys, nil
 }
 
 func isJSONMediaType(contentType string) bool {

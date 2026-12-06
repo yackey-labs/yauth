@@ -2,6 +2,7 @@ package oauth2server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -150,5 +151,31 @@ func TestMetadataDocumentClientKeys_NeverFetchedFromAPrivateAddressEvenWhenRegis
 	}
 	if hits.Load() != 0 {
 		t.Fatal("the loopback server was called")
+	}
+}
+
+type blockingTransport struct{ release chan struct{} }
+
+func (b blockingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	select {
+	case <-b.release:
+	case <-r.Context().Done():
+	}
+	return nil, errors.New("no answer")
+}
+
+func TestMetadataDocumentClientKeys_CallerThatGivesUpDoesNotWaitForTheSharedFetch(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	p := New(Config{CIMDHTTPClient: &http.Client{Transport: blockingTransport{release}}, CIMDFetchTimeout: 3 * time.Second}).(*oauth2Plugin)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := p.fetchMetadataDocumentJWKS(ctx, "https://app.example.com/jwks.json"); err == nil {
+		t.Fatal("a hanging jwks_uri gave keys")
+	}
+	if waited := time.Since(start); waited > time.Second {
+		t.Fatalf("the caller waited %v for a fetch it had given up on", waited)
 	}
 }

@@ -1212,6 +1212,108 @@ func keyFetches(d *documentHost, urls []string) int {
 	return n
 }
 
+// keyFetchSlots is how many jwks_uri fetches the server runs at once.
+const keyFetchSlots = 4
+
+// occupyKeyFetchSlots sends anonymous revocations for keyFetchSlots metadata
+// document clients whose jwks_uri answers only once release is called, and
+// returns when every key fetch slot is held by one of them.
+func occupyKeyFetchSlots(t *testing.T, h *cimdHarness) (release func()) {
+	t.Helper()
+	_, cookie := h.seedUser(t, "mallory@idp.test", "user")
+	gate := make(chan struct{})
+	var once sync.Once
+	var wg sync.WaitGroup
+	release = func() {
+		once.Do(func() { close(gate) })
+		wg.Wait()
+	}
+	t.Cleanup(release)
+	clientKey, _ := makeClientRSA(t)
+	keyURLs := make([]string, keyFetchSlots)
+	for i := range keyFetchSlots {
+		origin := fmt.Sprintf("https://busy%d.example.com", i)
+		clientID := origin + "/oauth/client.json"
+		keyURLs[i] = origin + "/jwks.json"
+		doc := appDocument()
+		doc["client_id"] = clientID
+		doc["redirect_uris"] = []string{origin + "/callback"}
+		doc["token_endpoint_auth_methods_supported"] = []string{"private_key_jwt"}
+		doc["jwks_uri"] = keyURLs[i]
+		h.docs.serveDocument(clientID, doc, "")
+		h.docs.serve(keyURLs[i], func(http.ResponseWriter, *http.Request) { <-gate })
+		if status, body, _ := h.authorize(t, cookie, clientID, origin+"/callback"); status != http.StatusOK {
+			t.Fatalf("first use of %s: %d %v", clientID, status, body)
+		}
+		form := revokeWithAssertion(t, clientKey, clientID)
+		wg.Go(func() {
+			if res, err := http.PostForm(h.srv.URL+"/api/auth/oauth/revoke", form); err == nil {
+				_ = res.Body.Close()
+			}
+		})
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for keyFetches(h.docs, keyURLs) < keyFetchSlots {
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d of %d key fetches started", keyFetches(h.docs, keyURLs), keyFetchSlots)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return release
+}
+
+func TestMetadataDocumentClient_KeyFetchThatNeverGotASlotIsNotHeldAgainstTheClient(t *testing.T) {
+	const keysURL = "https://app.example.com/jwks.json"
+	h, clientKey, exchange := keyURIHarness(t, func(c *oauth2server.Config) { c.CIMDFetchTimeout = 300 * time.Millisecond }, keysURL)
+	keys := publicJWKSBody(t, clientKey)
+	h.docs.serve(keysURL, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(keys)
+	})
+	release := occupyKeyFetchSlots(t, h)
+
+	if status, body := exchange(); body["error"] != "invalid_client" {
+		t.Fatalf("exchange while every key fetch slot is held: %d %v", status, body)
+	}
+	release()
+	if status, body := exchange(); status != http.StatusOK || body["access_token"] == nil {
+		t.Fatalf("exchange once the key fetch slots are free: %d %v", status, body)
+	}
+	if n := h.docs.fetches(keysURL); n != 1 {
+		t.Fatalf("the jwks_uri was fetched %d times, want 1 (after the slots came free)", n)
+	}
+}
+
+func TestMetadataDocumentClient_KeyFetchThatWaitedForASlotStillGetsTheWholeFetchTimeout(t *testing.T) {
+	const (
+		keysURL = "https://app.example.com/jwks.json"
+		timeout = time.Second
+	)
+	h, clientKey, exchange := keyURIHarness(t, func(c *oauth2server.Config) { c.CIMDFetchTimeout = timeout }, keysURL)
+	keys := publicJWKSBody(t, clientKey)
+	h.docs.serve(keysURL, func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(400 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(keys)
+	})
+	release := occupyKeyFetchSlots(t, h)
+
+	type result struct {
+		status int
+		body   map[string]any
+	}
+	done := make(chan result, 1)
+	go func() {
+		status, body := exchange()
+		done <- result{status, body}
+	}()
+	time.Sleep(timeout * 8 / 10)
+	release()
+	res := <-done
+	if res.status != http.StatusOK || res.body["access_token"] == nil {
+		t.Fatalf("exchange whose key fetch got a slot near the end of its wait: %d %v", res.status, res.body)
+	}
+}
 func TestMetadataDocumentClient_RefusedRefetchIsRetriedOncePerWindow(t *testing.T) {
 	const window = 200 * time.Millisecond
 	h := newCIMDHarness(t, func(c *oauth2server.Config) { c.CIMDMinCacheTTL = window })

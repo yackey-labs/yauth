@@ -3201,6 +3201,20 @@
           },
           "public_key_pem": {
             "type": "string"
+          },
+          "redirect_uris": {
+            "description": "Replaces the client's registered redirect URIs. Each must pass the rules registration applies: an absolute URI using https, http to a loopback host, or a native-app custom scheme, never a script scheme such as javascript:. Cannot be empty for a client that may use the authorization_code grant. Authorization codes and consent prompts issued for a removed URI are refused. A metadata document client takes these from its document, so editing them answers 409.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "scopes": {
+            "description": "Replaces the client's registered scopes: the ceiling for every later authorize, token and refresh request. Each entry is one token without whitespace; the list cannot be empty, since a client with no registered scopes may request any scope. A refresh that names no scope is narrowed to these. A metadata document client takes these from its document, so editing them answers 409.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"

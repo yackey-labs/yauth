@@ -745,6 +745,27 @@ func (q *Queries) SetOAuth2ClientLogout(ctx context.Context, arg SetOAuth2Client
 	return result.RowsAffected(), nil
 }
 
+const setOAuth2ClientRedirectURIsAndScopes = `-- name: SetOAuth2ClientRedirectURIsAndScopes :execrows
+UPDATE yauth_oauth2_clients
+SET redirect_uris = COALESCE($1, redirect_uris),
+    scopes = COALESCE($2, scopes)
+WHERE client_id = $3
+`
+
+type SetOAuth2ClientRedirectURIsAndScopesParams struct {
+	RedirectUris *string
+	Scopes       *string
+	ClientID     string
+}
+
+func (q *Queries) SetOAuth2ClientRedirectURIsAndScopes(ctx context.Context, arg SetOAuth2ClientRedirectURIsAndScopesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setOAuth2ClientRedirectURIsAndScopes, arg.RedirectUris, arg.Scopes, arg.ClientID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const touchOAuth2ClientLastUsed = `-- name: TouchOAuth2ClientLastUsed :execrows
 UPDATE yauth_oauth2_clients SET last_used_at = $2 WHERE client_id = $1
 `

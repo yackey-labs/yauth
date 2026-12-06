@@ -127,6 +127,9 @@ type patchClientRequest struct {
 	ClientURI        *string `json:"client_uri,omitempty"`
 	LogoURI          *string `json:"logo_uri,omitempty"`
 
+	RedirectURIs *[]string `json:"redirect_uris,omitempty" doc:"Replaces the client's registered redirect URIs. Each must pass the rules registration applies: an absolute URI using https, http to a loopback host, or a native-app custom scheme, never a script scheme such as javascript:. Cannot be empty for a client that may use the authorization_code grant. Authorization codes and consent prompts issued for a removed URI are refused. A metadata document client takes these from its document, so editing them answers 409."`
+	Scopes       *[]string `json:"scopes,omitempty" doc:"Replaces the client's registered scopes: the ceiling for every later authorize, token and refresh request. Each entry is one token without whitespace; the list cannot be empty, since a client with no registered scopes may request any scope. A refresh that names no scope is narrowed to these. A metadata document client takes these from its document, so editing them answers 409."`
+
 	_ struct{} `json:"-" additionalProperties:"false"`
 }
 
@@ -190,18 +193,19 @@ func isMetadataDocumentClient(ctx context.Context, host plugin.PluginHost, clien
 
 // errMetadataDocumentClientEdit answers an attempt to edit what a metadata
 // document client's own document decides. The document is fetched again when
-// its cache expires, so an edit here would not hold. A ban, group gating and
-// the fields the document does not set (logout URIs, initiate_login_uri,
-// logo_uri) stay editable.
+// its cache expires, so an edit here would not hold, and until then it would
+// let the admin's values stand in for what the client's owner published. A
+// ban, group gating and the fields the document does not set (logout URIs,
+// initiate_login_uri, logo_uri) stay editable.
 func errMetadataDocumentClientEdit() error {
-	return huma.Error409Conflict("this client's client_uri and keys come from its metadata document and cannot be edited here")
+	return huma.Error409Conflict("this client's client_uri, keys, redirect_uris and scopes come from its metadata document and cannot be edited here")
 }
 
 // editsDocumentDerivedFields reports whether req changes a field a metadata
-// document client's document decides. A public_key_pem would also take
-// precedence over the document's keys.
+// document client's document decides: client_uri, redirect_uris, scopes, or a
+// public_key_pem, which would take precedence over the document's keys.
 func (req patchClientRequest) editsDocumentDerivedFields() bool {
-	return req.PublicKeyPEM != nil || req.ClientURI != nil
+	return req.PublicKeyPEM != nil || req.ClientURI != nil || req.RedirectURIs != nil || req.Scopes != nil
 }
 
 // handleCreateClient registers a new OAuth2 client. For confidential
@@ -354,8 +358,10 @@ func (p *oauth2Plugin) handleListClients(host plugin.PluginHost) http.HandlerFun
 	}
 }
 
-// handlePatchClient supports two operations: ban/unban and
-// public-key rotation (for private_key_jwt-authenticated clients).
+// handlePatchClient applies an admin's partial update to a client: ban/unban,
+// public-key rotation (for private_key_jwt-authenticated clients), group
+// assignment enforcement, logout and launch metadata, and the registered
+// redirect_uris and scopes. A field left out of the body is unchanged.
 //
 // Native huma handler: typed Body (additionalProperties:false → 422 on
 // unknown/malformed JSON). Business errors keep their legacy status —
@@ -379,14 +385,15 @@ func (p *oauth2Plugin) handlePatchClient(host plugin.PluginHost) func(context.Co
 
 		// Validate the redirect targets BEFORE any repo write: this handler
 		// applies several independent mutations in sequence, and a 400 raised
-		// halfway through would leave the earlier ones committed. PATCH cannot
-		// rewrite redirect_uris (patchClientRequest has no such field, and must
-		// not grow one), so post_logout_redirect_uris — which handleEndSession
-		// 302s the browser to — is the whole exposure here.
+		// halfway through would leave the earlier ones committed.
 		if req.PostLogoutRedirectURIs != nil {
 			if reason := redirectURIsReason(*req.PostLogoutRedirectURIs); reason != "" {
 				return nil, huma.Error400BadRequest(reason)
 			}
+		}
+		edit, err := planRegistrationEdit(ctx, host, id, req.RedirectURIs, req.Scopes)
+		if err != nil {
+			return nil, err
 		}
 
 		if req.Banned != nil {
@@ -476,6 +483,16 @@ func (p *oauth2Plugin) handlePatchClient(host plugin.PluginHost) func(context.Co
 			if _, err := host.Repo().SetOAuth2ClientLaunchMetadata(ctx, id, nInitiate, nClient, nLogo); err != nil {
 				return nil, huma.Error500InternalServerError(err.Error())
 			}
+		}
+		if edit != nil {
+			updated, err := host.Repo().SetOAuth2ClientRedirectURIsAndScopes(ctx, id, edit.redirectURIs, edit.scopes)
+			if err != nil {
+				return nil, huma.Error500InternalServerError(err.Error())
+			}
+			if !updated {
+				return nil, huma.Error400BadRequest("client not found")
+			}
+			writeClientAudit(ctx, host, "oauth2.client.updated", id, edit.audit)
 		}
 		c, err := host.Repo().GetOAuth2ClientByClientID(ctx, id)
 		if err != nil {
@@ -608,8 +625,14 @@ func (p *oauth2Plugin) handleRotatePublicKey(host plugin.PluginHost) http.Handle
 // logClientAuditEvent records an OAuth2 client admin event. extra is
 // merged into the audit metadata alongside admin_id and client_id.
 func logClientAuditEvent(r *http.Request, host plugin.PluginHost, eventType, clientID string, extra map[string]any) {
+	writeClientAudit(r.Context(), host, eventType, clientID, extra)
+}
+
+// writeClientAudit is logClientAuditEvent for handlers that hold a context
+// rather than the request.
+func writeClientAudit(ctx context.Context, host plugin.PluginHost, eventType, clientID string, extra map[string]any) {
 	meta := map[string]any{"client_id": clientID}
-	if au, ok := middleware.AuthUserFromContext(r.Context()); ok && au != nil {
+	if au, ok := middleware.AuthUserFromContext(ctx); ok && au != nil {
 		meta["admin_id"] = au.User.ID
 	}
 	for k, v := range extra {
@@ -620,7 +643,7 @@ func logClientAuditEvent(r *http.Request, host plugin.PluginHost, eventType, cli
 	// public-key swaps are exactly the rows a SIEM is watching for, and
 	// writing straight to the repo skipped the recorder hook that feeds
 	// audit export.
-	_ = plugin.WriteAudit(r.Context(), host, domain.NewAuditLog{
+	_ = plugin.WriteAudit(ctx, host, domain.NewAuditLog{
 		ID:        uuid.NewString(),
 		EventType: eventType,
 		Metadata:  raw,

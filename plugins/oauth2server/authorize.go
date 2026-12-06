@@ -284,12 +284,13 @@ type consentOutput struct {
 // authorization code; on denial it builds an access_denied redirect.
 //
 // Native huma handler: typed Body (additionalProperties:false → 422 on
-// unknown/malformed JSON). The CSRF / request_id / user-mismatch security
-// checks are preserved byte-for-byte; only transport (body parse + error
-// emission) changes. Business errors map to problem+json keeping their legacy
-// status (access_denied/invalid_request → 400, server_error → 500). The
-// approve AND deny paths both return a 200 {redirect_url} body for the SPA to
-// follow — never an error.
+// unknown/malformed JSON). Business errors map to problem+json keeping their
+// legacy status (access_denied/invalid_request → 400, server_error → 500).
+// Approve and deny return a 200 {redirect_url} body for the SPA to follow,
+// except when the prompt can no longer be answered safely: an unknown,
+// expired or mismatched request, a client that is gone or banned, or a
+// registration that no longer covers the prompt's redirect_uri and scopes.
+// Those get an error and no redirect, whichever answer the user gave.
 func (p *oauth2Plugin) handleConsent(host plugin.PluginHost) func(context.Context, *consentInput) (*consentOutput, error) {
 	return func(ctx context.Context, in *consentInput) (*consentOutput, error) {
 		au, _ := middleware.AuthUserFromContext(ctx)
@@ -332,10 +333,15 @@ func (p *oauth2Plugin) handleConsent(host plugin.PluginHost) func(context.Contex
 		if client.BannedAt != nil {
 			return nil, huma.Error400BadRequest("client is banned")
 		}
-		// The client's redirect URIs may have changed too (an admin edit, a
-		// re-fetched metadata document); a URI it no longer lists gets no code.
+		// The client's redirect URIs or scopes may have changed too (an admin
+		// edit, a re-fetched metadata document). Either answer would send the
+		// browser to the prompt's redirect_uri, so a prompt the registration no
+		// longer covers gets neither a code nor a denial redirect.
 		if !redirectURIAllowed(client, pending.RedirectURI) {
 			return nil, huma.Error400BadRequest("redirect_uri is no longer registered for this client")
+		}
+		if !clientScopesAllowed(client, pending.Scopes) {
+			return nil, huma.Error400BadRequest("requested scope is no longer registered for this client")
 		}
 		if !req.Approved {
 			redirect := p.buildErrorRedirect(pending.RedirectURI, "access_denied", "user denied consent", pending.State)

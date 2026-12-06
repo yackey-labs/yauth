@@ -455,8 +455,8 @@ var dangerousRedirectSchemes = map[string]bool{
 // This is the ONE copy of the policy. It used to be inlined in the dynamic-
 // registration loop and existed nowhere else, so every other door onto the same
 // columns stored whatever it was handed: POST /oauth2/clients (redirect_uris
-// and post_logout_redirect_uris), PATCH /oauth2/clients/{id}
-// (post_logout_redirect_uris) and POST /federate/approve, which writes a remote
+// and post_logout_redirect_uris), PATCH /oauth2/clients/{id} (redirect_uris
+// and post_logout_redirect_uris) and POST /federate/approve, which writes a remote
 // peer's redirect_uris verbatim. A `javascript:` entry stored through any of
 // them reaches the consent SPA's `location = redirect_url` assignment with a
 // live authorization code attached — script execution in the IdP's own origin

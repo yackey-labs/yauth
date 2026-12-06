@@ -311,6 +311,10 @@ type OAuth2ClientRepository interface {
 	// (initiate_login_uri, client_uri, logo_uri). A nil value clears the column.
 	// Returns true if a row was updated.
 	SetOAuth2ClientLaunchMetadata(ctx context.Context, clientID string, initiateLoginURI, clientURI, logoURI *string) (bool, error)
+	// SetOAuth2ClientRedirectURIsAndScopes replaces a client's redirect_uris
+	// and scopes, each a JSON array. A nil value leaves that column as it is.
+	// Returns false when no client has clientID.
+	SetOAuth2ClientRedirectURIsAndScopes(ctx context.Context, clientID string, redirectURIs, scopes json.RawMessage) (bool, error)
 	// ListOAuth2ClientsWithBackchannelLogoutURI returns clients that registered
 	// a back-channel logout endpoint, for logout_token fan-out.
 	ListOAuth2ClientsWithBackchannelLogoutURI(ctx context.Context) ([]*domain.OAuth2Client, error)

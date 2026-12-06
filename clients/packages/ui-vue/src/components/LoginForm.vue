@@ -111,6 +111,7 @@ const handleForcedChangeSuccess = async () => {
 		<div
 			v-if="error"
 			class="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive"
+			role="alert"
 		>
 			{{ error }}
 		</div>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { nextTick, onMounted, ref } from "vue";
 import { useYAuth } from "../provider";
 
 const { client, user, loading: userLoading } = useYAuth();
@@ -10,7 +10,27 @@ const passkeys = ref<
 >([]);
 const passkeysLoading = ref(true);
 const passkeyError = ref<string | null>(null);
-const deletingPasskey = ref<string | null>(null);
+const deletingPasskeys = ref(new Set<string>());
+const confirmingPasskey = ref<string | null>(null);
+const passkeyList = ref<HTMLElement | null>(null);
+
+const askToDeletePasskey = async (id: string) => {
+	confirmingPasskey.value = id;
+	await nextTick();
+	passkeyList.value
+		?.querySelector<HTMLElement>("[data-passkey-delete-cancel]")
+		?.focus();
+};
+
+const keepPasskey = async (id: string) => {
+	confirmingPasskey.value = null;
+	await nextTick();
+	const deleteButtons =
+		passkeyList.value?.querySelectorAll<HTMLElement>("[data-passkey-delete]") ?? [];
+	for (const button of deleteButtons) {
+		if (button.dataset.passkeyDelete === id) button.focus();
+	}
+};
 
 // OAuth accounts
 const oauthAccounts = ref<Array<{ provider: string; created_at: string }>>([]);
@@ -76,8 +96,9 @@ onMounted(() => {
 
 const handleDeletePasskey = async (id: string) => {
 	if (!client.passkey) return;
+	confirmingPasskey.value = null;
 	passkeyError.value = null;
-	deletingPasskey.value = id;
+	deletingPasskeys.value.add(id);
 
 	try {
 		await client.passkey.delete(id);
@@ -86,7 +107,7 @@ const handleDeletePasskey = async (id: string) => {
 		const e = err instanceof Error ? err : new Error(String(err));
 		passkeyError.value = e.message;
 	} finally {
-		deletingPasskey.value = null;
+		deletingPasskeys.value.delete(id);
 	}
 };
 
@@ -228,39 +249,73 @@ const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 						No passkeys registered.
 					</p>
 
-					<ul v-else class="space-y-2">
+					<ul v-else ref="passkeyList" class="space-y-2">
 						<li
 							v-for="passkey in passkeys"
 							:key="passkey.id"
-							class="flex items-center justify-between rounded-md border border-input px-3 py-2"
+							class="space-y-2 rounded-md border border-input px-3 py-2"
 						>
-							<div class="space-y-0.5">
-								<span class="text-sm font-medium">
-									{{ passkey.name ?? "Unnamed passkey" }}
-								</span>
-								<span
-									class="block text-xs text-muted-foreground"
+							<div class="flex items-center justify-between">
+								<div class="space-y-0.5">
+									<span class="text-sm font-medium">
+										{{ passkey.name ?? "Unnamed passkey" }}
+									</span>
+									<span
+										class="block text-xs text-muted-foreground"
+									>
+										Added
+										{{
+											new Date(
+												passkey.created_at,
+											).toLocaleDateString()
+										}}
+									</span>
+								</div>
+								<button
+									v-if="confirmingPasskey !== passkey.id"
+									:data-passkey-delete="passkey.id"
+									class="inline-flex h-8 cursor-pointer items-center justify-center rounded-md border border-input bg-background px-3 text-xs font-medium shadow-sm transition-colors hover:bg-destructive hover:text-destructive-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+									type="button"
+									:disabled="deletingPasskeys.has(passkey.id)"
+									@click="askToDeletePasskey(passkey.id)"
 								>
-									Added
 									{{
-										new Date(
-											passkey.created_at,
-										).toLocaleDateString()
+										deletingPasskeys.has(passkey.id)
+											? "Deleting..."
+											: "Delete"
 									}}
-								</span>
+								</button>
 							</div>
-							<button
-								class="inline-flex h-8 cursor-pointer items-center justify-center rounded-md border border-input bg-background px-3 text-xs font-medium shadow-sm transition-colors hover:bg-destructive hover:text-destructive-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
-								type="button"
-								:disabled="deletingPasskey === passkey.id"
-								@click="handleDeletePasskey(passkey.id)"
+							<div
+								v-if="confirmingPasskey === passkey.id"
+								class="flex flex-wrap items-center justify-between gap-2 rounded-md bg-destructive/10 px-3 py-2"
+								role="alertdialog"
+								:aria-label="`Delete ${passkey.name ?? 'Unnamed passkey'}`"
+								data-testid="passkey-delete-confirm"
 							>
-								{{
-									deletingPasskey === passkey.id
-										? "Deleting..."
-										: "Delete"
-								}}
-							</button>
+								<p class="text-xs text-destructive">
+									Delete
+									<strong>{{ passkey.name ?? "Unnamed passkey" }}</strong>?
+									You will no longer be able to sign in with it.
+								</p>
+								<div class="flex gap-2">
+									<button
+										class="inline-flex h-8 cursor-pointer items-center justify-center rounded-md border border-input bg-background px-3 text-xs font-medium shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+										type="button"
+										data-passkey-delete-cancel
+										@click="keepPasskey(passkey.id)"
+									>
+										Cancel
+									</button>
+									<button
+										class="inline-flex h-8 cursor-pointer items-center justify-center rounded-md bg-destructive px-3 text-xs font-medium text-destructive-foreground shadow-sm transition-colors hover:bg-destructive/90 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+										type="button"
+										@click="handleDeletePasskey(passkey.id)"
+									>
+										Delete passkey
+									</button>
+								</div>
+							</div>
 						</li>
 					</ul>
 				</template>

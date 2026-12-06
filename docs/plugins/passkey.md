@@ -112,9 +112,13 @@ ya, err := yauth.New(repo, yauth.NewDefaultConfig()).WithPlugin(pk).Build()
 - `<LoginForm show-passkey />` — adds a "Sign in with passkey" button under the
   password form.
 - `<PasskeyButton mode="login" />` / `<PasskeyButton mode="register" />` — the
-  standalone button (register mode needs an authenticated session).
-- `<ProfileSettings />` — lists and deletes the caller's passkeys (pair it with
-  a register-mode `PasskeyButton` for enrollment).
+  standalone button (register mode needs an authenticated session). In register
+  mode, `passkey-name` sets the stored name (default "Passkey"), and
+  `ask-for-name` shows a "Passkey name" field; a blank field falls back to
+  `passkey-name`.
+- `<ProfileSettings />` — lists and deletes the caller's passkeys, asking for
+  confirmation before each delete (pair it with a register-mode `PasskeyButton`
+  for enrollment).
 
 Hand-rolled flows must thread `challenge_id` from each `begin` response into
 the matching `finish` request and pass `options.publicKey` to

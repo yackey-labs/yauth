@@ -8,10 +8,15 @@ const props = defineProps<{
 	authBaseUrl?: string;
 	/**
 	 * Where to send an unauthenticated user. The current URL (authorize request
-	 * + query) is appended as `redirect_to` so the flow resumes after login.
-	 * Default "/login".
+	 * + query) is appended under `redirectParam` so the flow resumes after
+	 * login. A path that already has a query string keeps it. Default "/login".
 	 */
 	loginPath?: string;
+	/**
+	 * Query parameter the login page reads the return path from. Default
+	 * "redirect_to"; set "redirect" for a login page that reads `?redirect=`.
+	 */
+	redirectParam?: string;
 	/**
 	 * Per-scope descriptions, keyed by scope name — mirror your server's
 	 * `mcpauth.Config.Scopes` catalog so users see plain language.
@@ -27,13 +32,23 @@ interface ConsentPayload {
 	client?: {
 		id: string;
 		name?: string;
-		/** "registered" or "metadata_document" (self-published). */
+		logo_uri?: string;
+		/**
+		 * "registered", "dynamic_registration", or "metadata_document"
+		 * (self-published).
+		 */
 		source?: string;
 		/** Host a self-published client is published from. */
 		host?: string;
 		loopback_redirect?: boolean;
 	};
 	scopes?: string[];
+	/** The signed-in user the decision is made for. */
+	user?: {
+		id: string;
+		email?: string;
+		display_name?: string;
+	};
 	csrf_token: string;
 	request_id: string;
 	redirect_url?: string;
@@ -49,8 +64,15 @@ const clientHostOf = (p: ConsentPayload) =>
 	p.client?.source === "metadata_document" ? p.client.host : undefined;
 const scopesOf = (p: ConsentPayload): string[] => (Array.isArray(p.scopes) ? p.scopes : []);
 
-onMounted(async () => {
+function sendToLogin() {
 	const here = window.location.pathname + window.location.search;
+	const loginPath = props.loginPath ?? "/login";
+	const param = encodeURIComponent(props.redirectParam || "redirect_to");
+	const separator = loginPath.includes("?") ? "&" : "?";
+	window.location.assign(`${loginPath}${separator}${param}=${encodeURIComponent(here)}`);
+}
+
+onMounted(async () => {
 	try {
 		const res = await fetch(
 			`${baseUrl}/oauth/authorize${window.location.search}`,
@@ -62,8 +84,7 @@ onMounted(async () => {
 		);
 
 		if (res.status === 401) {
-			const loginPath = props.loginPath ?? "/login";
-			window.location.href = `${loginPath}?redirect_to=${encodeURIComponent(here)}`;
+			sendToLogin();
 			return;
 		}
 
@@ -80,7 +101,7 @@ onMounted(async () => {
 			if (!isSafeRedirect(body.redirect_url)) {
 				throw new Error("Blocked unsafe redirect target");
 			}
-			window.location.href = body.redirect_url;
+			window.location.assign(body.redirect_url);
 			return;
 		}
 		payload.value = body;
@@ -97,7 +118,8 @@ onMounted(async () => {
   browser side of the yauth oauth2-server flow: GET /oauth/authorize with the
   session cookie, redirect to login on 401, follow redirect_url when consent is
   already granted, otherwise render <ConsentScreen> with the signed
-  request_id + csrf_token.
+  request_id + csrf_token. The `loading` slot replaces the default loading
+  state, and the `error` slot (scoped: `{ error }`) the default error.
 
   Example (vue-router):
     { path: "/authorize", component: OAuthConsentPage }
@@ -109,13 +131,32 @@ onMounted(async () => {
 		:client-id="clientIdOf(payload)"
 		:client-name="clientNameOf(payload)"
 		:client-host="clientHostOf(payload)"
+		:client-logo-uri="payload.client?.logo_uri"
+		:user-name="payload.user?.display_name"
+		:user-email="payload.user?.email"
 		:loopback-redirect="payload.client?.loopback_redirect === true"
 		:scopes="scopesOf(payload)"
 		:scope-descriptions="scopeDescriptions"
 		:request-id="payload.request_id"
 		:csrf-token="payload.csrf_token"
+		@session-expired="sendToLogin"
 	/>
-	<div v-else-if="error" class="mx-auto max-w-md p-6 text-sm text-destructive">
-		{{ error }}
-	</div>
+	<slot v-else-if="error" name="error" :error="error">
+		<div
+			class="mx-auto max-w-md p-6 text-sm text-destructive"
+			role="alert"
+			data-testid="consent-error"
+		>
+			{{ error }}
+		</div>
+	</slot>
+	<slot v-else name="loading">
+		<div
+			class="mx-auto max-w-md p-6 text-center text-sm text-muted-foreground"
+			role="status"
+			data-testid="consent-loading"
+		>
+			Loading authorization request…
+		</div>
+	</slot>
 </template>

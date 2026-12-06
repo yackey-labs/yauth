@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { isSafeRedirect } from "../safe-redirect";
 
 const props = defineProps<{
@@ -34,19 +34,55 @@ const props = defineProps<{
 	csrfToken: string;
 	/** Auth API base URL (default "/api/auth"). */
 	authBaseUrl?: string;
+	/**
+	 * The app's logo (the payload's `client.logo_uri`). Shown only when it is
+	 * an https URL, so the page never loads mixed content.
+	 */
+	clientLogoUri?: string;
+	/** Display name of the signed-in user (the payload's `user.display_name`). */
+	userName?: string;
+	/** Email of the signed-in user (the payload's `user.email`). */
+	userEmail?: string;
 }>();
 
 const emit = defineEmits<{
 	result: [approved: boolean];
 	error: [error: Error];
+	/**
+	 * The decision was refused with 401: the session ended while the prompt
+	 * was open. Sign the user in again and reload the authorization request.
+	 * `error` is emitted as well, after this.
+	 */
+	sessionExpired: [];
 }>();
 
 const loading = ref(false);
+const sessionEnded = ref(false);
 const error = ref<string | null>(null);
 
-const displayName = computed(
-	() => props.clientName ?? props.clientId ?? "An application",
+watch(
+	() => [props.requestId, props.csrfToken],
+	() => {
+		sessionEnded.value = false;
+		error.value = null;
+	},
 );
+
+const displayName = computed(
+	() => props.clientName?.trim() || props.clientId || "An application",
+);
+
+const signedInName = computed(() => props.userName?.trim() || undefined);
+const signedInEmail = computed(() => props.userEmail?.trim() || undefined);
+
+const logoSrc = computed(() => {
+	if (!props.clientLogoUri) return undefined;
+	try {
+		return new URL(props.clientLogoUri).protocol === "https:" ? props.clientLogoUri : undefined;
+	} catch {
+		return undefined;
+	}
+});
 
 const handleDecision = async (approved: boolean) => {
 	error.value = null;
@@ -64,6 +100,14 @@ const handleDecision = async (approved: boolean) => {
 			}),
 		});
 
+		if (response.status === 401) {
+			sessionEnded.value = true;
+			const message = "Your session has expired. Sign in again to continue.";
+			error.value = message;
+			emit("sessionExpired");
+			emit("error", new Error(message));
+			return;
+		}
 		const body = await response.json().catch(() => null);
 		if (!response.ok) {
 			throw new Error(
@@ -76,7 +120,7 @@ const handleDecision = async (approved: boolean) => {
 			if (!isSafeRedirect(body.redirect_url)) {
 				throw new Error("Blocked unsafe redirect target");
 			}
-			window.location.href = body.redirect_url;
+			window.location.assign(body.redirect_url);
 			return;
 		}
 		emit("result", approved);
@@ -93,6 +137,14 @@ const handleDecision = async (approved: boolean) => {
 <template>
 	<div class="mx-auto max-w-md space-y-6 p-6">
 		<div class="space-y-2 text-center">
+			<img
+				v-if="logoSrc"
+				:src="logoSrc"
+				:alt="`${displayName} logo`"
+				class="mx-auto h-12 w-12 rounded-md object-contain"
+				data-testid="consent-client-logo"
+				referrerpolicy="no-referrer"
+			/>
 			<h2 class="text-2xl font-semibold tracking-tight">
 				Authorize {{ displayName }}
 			</h2>
@@ -112,6 +164,16 @@ const handleDecision = async (approved: boolean) => {
 			</p>
 		</div>
 
+		<p
+			v-if="signedInName || signedInEmail"
+			class="text-center text-sm text-muted-foreground"
+			data-testid="consent-signed-in-user"
+		>
+			Signed in as
+			<strong>{{ signedInName ?? signedInEmail }}</strong>
+			<span v-if="signedInName && signedInEmail"> ({{ signedInEmail }})</span>
+		</p>
+
 		<div
 			v-if="loopbackRedirect"
 			class="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm"
@@ -125,6 +187,7 @@ const handleDecision = async (approved: boolean) => {
 		<div
 			v-if="error"
 			class="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive"
+			role="alert"
 		>
 			{{ error }}
 		</div>
@@ -174,7 +237,7 @@ const handleDecision = async (approved: boolean) => {
 			<button
 				class="inline-flex h-9 flex-1 cursor-pointer items-center justify-center rounded-md border border-input bg-background px-4 py-2 text-sm font-medium shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
 				type="button"
-				:disabled="loading"
+				:disabled="loading || sessionEnded"
 				@click="handleDecision(false)"
 			>
 				Deny
@@ -182,7 +245,7 @@ const handleDecision = async (approved: boolean) => {
 			<button
 				class="inline-flex h-9 flex-1 cursor-pointer items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
 				type="button"
-				:disabled="loading"
+				:disabled="loading || sessionEnded"
 				@click="handleDecision(true)"
 			>
 				{{ loading ? "Authorizing..." : "Authorize" }}

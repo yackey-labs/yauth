@@ -21,6 +21,7 @@ var metadataDocumentClientCases = []testCase{
 	{name: "upsert_refuses_a_registered_client_with_that_id", fn: testUpsertRefusesARegisteredClientWithThatID},
 	{name: "revoke_client_refresh_tokens_touches_only_that_client", fn: testRevokeClientRefreshTokensTouchesOnlyThatClient},
 	{name: "stale_sweep_keeps_group_gated_document_clients", fn: testStaleSweepKeepsGroupGatedDocumentClients},
+	{name: "stale_sweep_revokes_refresh_tokens_a_returning_client_would_revive", fn: testStaleSweepRevokesRefreshTokensAReturningClientWouldRevive},
 }
 
 const documentClientID = "https://app.example.com/oauth/client.json"
@@ -202,5 +203,39 @@ func testStaleSweepKeepsGroupGatedDocumentClients(t *testing.T, r repo.Repositor
 	}
 	if _, err := r.GetOAuth2ClientByClientID(ctx(), documentClientID); err != nil {
 		t.Fatalf("the gated document client was swept: %v", err)
+	}
+}
+
+// A swept document client is created again under the same client_id the next
+// time a user authorizes it, so a refresh token it held must not work again.
+func testStaleSweepRevokesRefreshTokensAReturningClientWouldRevive(t *testing.T, r repo.Repository) {
+	old := nowUTC().Add(-48 * time.Hour)
+	if _, err := r.UpsertMetadataDocumentClient(ctx(), documentClient("doc-1", "Example App", old)); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	now := nowUTC()
+	if err := r.CreateRefreshToken(ctx(), domain.NewRefreshToken{
+		ID: "swept-rt", UserID: "user-1", TokenHash: "hash-swept-rt", FamilyID: "fam-swept-rt",
+		ClientID: ptr(documentClientID), ExpiresAt: now.Add(time.Hour), CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed refresh token: %v", err)
+	}
+
+	swept, err := r.PurgeStaleDynamicClients(ctx(), now.Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if len(swept) != 1 || swept[0] != documentClientID {
+		t.Fatalf("swept %v, want the document client", swept)
+	}
+	if _, err := r.UpsertMetadataDocumentClient(ctx(), documentClient("doc-2", "Example App", now)); err != nil {
+		t.Fatalf("create again: %v", err)
+	}
+	rt, err := r.GetRefreshTokenByHash(ctx(), "hash-swept-rt")
+	if err != nil {
+		t.Fatalf("get refresh token: %v", err)
+	}
+	if !rt.Revoked {
+		t.Fatal("the swept client's refresh token works again now the client is back")
 	}
 }

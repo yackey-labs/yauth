@@ -1304,8 +1304,8 @@ func (r *Repo) TouchOAuth2ClientLastUsed(ctx context.Context, clientID string, a
 
 // PurgeStaleDynamicClients deletes dynamically-registered, public, un-banned
 // clients whose last use (or creation, if never used) predates cutoff, together
-// with their dependent consents/auth-codes/device-codes (no FK cascade exists).
-// Returns the client_ids that were swept. Admin-provisioned clients are never
+// with their dependent consents/auth-codes/device-codes (no FK cascade exists),
+// and revokes their refresh tokens. Returns the client_ids that were swept. Admin-provisioned clients are never
 // touched (dynamically_registered = FALSE), and neither is a group-gated
 // metadata document client, which would otherwise come back ungated under the
 // same client_id.
@@ -1343,6 +1343,9 @@ func (r *Repo) PurgeStaleDynamicClients(ctx context.Context, cutoff time.Time) (
 			if _, err := tx.Exec(ctx, "DELETE FROM "+tbl+" WHERE client_id = ANY($1)", ids); err != nil {
 				return err
 			}
+		}
+		if _, err := tx.Exec(ctx, "UPDATE yauth_refresh_tokens SET revoked = true WHERE client_id = ANY($1) AND revoked = false", ids); err != nil {
+			return err
 		}
 		if _, err := tx.Exec(ctx, "DELETE FROM yauth_oauth2_clients WHERE client_id = ANY($1)", ids); err != nil {
 			return err

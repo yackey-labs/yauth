@@ -311,7 +311,9 @@ type OAuth2ClientRepository interface {
 	TouchOAuth2ClientLastUsed(ctx context.Context, clientID string, at time.Time) error
 	// PurgeStaleDynamicClients deletes dynamically-registered, public, un-banned
 	// clients whose last use (or creation) predates cutoff, plus their dependent
-	// rows. Returns the swept client_ids. Never touches admin-provisioned clients.
+	// rows, and revokes their refresh tokens: a metadata document client comes
+	// back under the same client_id, and its old tokens must not come back with
+	// it. Returns the swept client_ids. Never touches admin-provisioned clients.
 	PurgeStaleDynamicClients(ctx context.Context, cutoff time.Time) ([]string, error)
 	// UpsertMetadataDocumentClient creates or refreshes the row for a client
 	// whose client_id is a Client ID Metadata Document URL, writing only the

@@ -243,6 +243,11 @@ func (r *Repo) PurgeStaleDynamicClients(ctx context.Context, cutoff time.Time) (
 				delete(r.deviceCodes, dcid)
 			}
 		}
+		for _, rt := range r.refreshTokens {
+			if rt.ClientID != nil && *rt.ClientID == c.ClientID {
+				rt.Revoked = true
+			}
+		}
 		delete(r.oauth2ClientIDIdx, c.ClientID)
 		delete(r.oauth2Clients, id)
 	}

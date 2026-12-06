@@ -11,10 +11,9 @@
 //	POST   /organizations/{id}/api-keys/{key_id}/rotate  rotate
 //	GET    /organizations/{id}/api-keys/{key_id}/usage   last-used telemetry
 //
-// All five routes are admin-gated (admin or higher in the target
-// organization). The wire shape returns metadata only — plaintext key
-// material is only emitted on create and rotate, exactly once, in the
-// `secret` field.
+// All five routes require settings:write in the target organization. The
+// wire shape returns metadata only — plaintext key material is only emitted
+// on create and rotate, exactly once, in the `secret` field.
 //
 // Permission rules (defense-in-depth):
 //
@@ -24,10 +23,11 @@
 //   - `role=owner` is rejected for service accounts under all
 //     circumstances. A leaked service-account key must not be able to
 //     delete the organization.
-//   - Requested `permissions` must be a subset of what the caller's
-//     role grants in the default permission catalogue. Custom roles
-//     (any non-built-in string) cannot grant any built-in permission
-//     through this endpoint.
+//   - Requested `permissions` must be a subset of what the caller holds.
+//   - The minted key's effective grant (its role narrowed by its
+//     permissions) must fit inside the caller's own grant, so a narrowed
+//     key cannot mint a wider one. Rotating or revoking a key is held to
+//     the same rule: rotation hands back a secret with the old key's grant.
 //
 // Rotation flow:
 //
@@ -217,15 +217,14 @@ func validateServiceAccountRole(callerRole string, requested *string) (code, msg
 }
 
 // validateServiceAccountPermissions enforces that the requested
-// permission list is a subset of what callerRole grants under the
-// default catalogue. Unknown permission strings (not in the built-in
-// catalogue) are permitted — yauth doesn't reason about app-defined
-// permissions, but it also doesn't gate them, so they ride through.
-func validateServiceAccountPermissions(callerRole string, requested []string) (code, msg string) {
+// permission list is a subset of the caller's grants. Unknown permission
+// strings (not in the built-in catalogue) are permitted — yauth doesn't
+// reason about app-defined permissions, but it also doesn't gate them, so
+// they ride through.
+func validateServiceAccountPermissions(grants auth.PermissionSet, requested []string) (code, msg string) {
 	if len(requested) == 0 {
 		return "", ""
 	}
-	grants := auth.DefaultPermissions(callerRole)
 	for _, p := range requested {
 		perm := auth.Permission(p)
 		// Only enforce subset for built-in permissions; anything
@@ -238,6 +237,17 @@ func validateServiceAccountPermissions(callerRole string, requested []string) (c
 		}
 	}
 	return "", ""
+}
+
+// keyGrantFitsInside reports whether a key with the given role and
+// permission list holds no built-in permission outside grants.
+func keyGrantFitsInside(grants auth.PermissionSet, role string, permissions []string) bool {
+	for p := range auth.EffectiveKeyPermissions(role, permissions) {
+		if isBuiltinPermission(p) && !grants.Has(p) {
+			return false
+		}
+	}
+	return true
 }
 
 // isBuiltinPermission reports whether p is one of the catalogued
@@ -261,7 +271,7 @@ func isBuiltinPermission(p auth.Permission) bool {
 //
 // It deliberately adds no new refusal. authGuards lets a service account
 // through on purpose — an org-scoped key is a first-class caller on these
-// routes, and per-key authority is enforced in-handler by requireOrgAdmin —
+// routes, and per-key authority is enforced in-handler by requireOrgPermission —
 // so a guard that rejected machine credentials here would lock org keys out
 // of the very routes they exist to serve. The audit row records WHICH kind
 // of caller acted (actor_kind) instead of refusing one.
@@ -273,7 +283,7 @@ func apiKeyGuards(api huma.API, mw *middleware.Middleware) huma.Middlewares {
 
 // handleCreateOrgAPIKey mints a new org-scoped API key.
 //
-// Admin+ in the target org only. The freshly-generated plaintext is
+// The freshly-generated plaintext is
 // emitted exactly once in the response `secret` field; subsequent
 // reads return metadata only.
 func (p *orgsPlugin) registerCreateOrgAPIKey(host plugin.PluginHost, api huma.API, mw *middleware.Middleware, prefix, prefixTag string) {
@@ -298,7 +308,7 @@ func (p *orgsPlugin) registerCreateOrgAPIKey(host plugin.PluginHost, api huma.AP
 		if orgID == "" {
 			return nil, huma.Error400BadRequest("org id is required")
 		}
-		caller, err := requireOrgAdmin(ctx, host, orgID, au)
+		caller, err := requireOrgPermission(ctx, host, orgID, au, auth.PermSettingsWrite)
 		if err != nil {
 			return nil, err
 		}
@@ -308,11 +318,14 @@ func (p *orgsPlugin) registerCreateOrgAPIKey(host plugin.PluginHost, api huma.AP
 		if req.Name == "" {
 			return nil, huma.Error400BadRequest("name is required")
 		}
-		if code, msg := validateServiceAccountRole(caller.Role, req.Role); code != "" {
+		if code, msg := validateServiceAccountRole(caller.membership.Role, req.Role); code != "" {
 			return nil, huma.Error403Forbidden(msg)
 		}
-		if code, msg := validateServiceAccountPermissions(caller.Role, req.Permissions); code != "" {
+		if code, msg := validateServiceAccountPermissions(caller.grants, req.Permissions); code != "" {
 			return nil, huma.Error403Forbidden(msg)
+		}
+		if !keyGrantFitsInside(caller.grants, derefOrEmpty(req.Role), req.Permissions) {
+			return nil, huma.Error403Forbidden("cannot mint a key with permissions you do not hold")
 		}
 
 		var expiresAt *time.Time
@@ -390,7 +403,7 @@ func (p *orgsPlugin) registerCreateOrgAPIKey(host plugin.PluginHost, api huma.AP
 }
 
 // handleListOrgAPIKeys returns every org-scoped key for the target org.
-// Admin+ only; no plaintext is ever emitted.
+// No plaintext is ever emitted.
 func (p *orgsPlugin) registerListOrgAPIKeys(host plugin.PluginHost, api huma.API, mw *middleware.Middleware, prefix string) {
 	type output struct {
 		Body listOrgAPIKeysResponse
@@ -412,7 +425,7 @@ func (p *orgsPlugin) registerListOrgAPIKeys(host plugin.PluginHost, api huma.API
 		if orgID == "" {
 			return nil, huma.Error400BadRequest("org id is required")
 		}
-		if _, err := requireOrgAdmin(ctx, host, orgID, au); err != nil {
+		if _, err := requireOrgPermission(ctx, host, orgID, au, auth.PermSettingsWrite); err != nil {
 			return nil, err
 		}
 		rows, err := host.Repo().ListAPIKeysByOrgID(ctx, orgID)
@@ -430,7 +443,7 @@ func (p *orgsPlugin) registerListOrgAPIKeys(host plugin.PluginHost, api huma.API
 	})
 }
 
-// handleDeleteOrgAPIKey revokes an org-scoped key. Admin+ only.
+// handleDeleteOrgAPIKey revokes an org-scoped key.
 //
 // The lookup is scoped to (key_id, org_id) so a caller cannot revoke
 // a key belonging to a different org by URL fiddling.
@@ -454,14 +467,19 @@ func (p *orgsPlugin) registerDeleteOrgAPIKey(host plugin.PluginHost, api huma.AP
 		if orgID == "" || keyID == "" {
 			return nil, huma.Error400BadRequest("org id and key id are required")
 		}
-		if _, err := requireOrgAdmin(ctx, host, orgID, au); err != nil {
+		caller, err := requireOrgPermission(ctx, host, orgID, au, auth.PermSettingsWrite)
+		if err != nil {
 			return nil, err
 		}
-		if _, err := host.Repo().GetAPIKeyByIDAndOrg(ctx, keyID, orgID); err != nil {
+		target, err := host.Repo().GetAPIKeyByIDAndOrg(ctx, keyID, orgID)
+		if err != nil {
 			if errors.Is(err, yautherr.ErrNotFound) {
 				return nil, huma.Error404NotFound("api key not found")
 			}
 			return nil, huma.Error500InternalServerError("unable to look up api key")
+		}
+		if !keyGrantFitsInside(caller.grants, derefOrEmpty(target.Role), auth.DecodeScopes(target.Scopes)) {
+			return nil, huma.Error403Forbidden("cannot revoke a key with permissions you do not hold")
 		}
 		if err := host.Repo().DeleteAPIKey(ctx, keyID); err != nil {
 			if errors.Is(err, yautherr.ErrNotFound) {
@@ -480,7 +498,7 @@ func (p *orgsPlugin) registerDeleteOrgAPIKey(host plugin.PluginHost, api huma.AP
 	})
 }
 
-// handleRotateOrgAPIKey rotates an existing key. Admin+ only.
+// handleRotateOrgAPIKey rotates an existing key.
 //
 // Issues a brand-new row (fresh prefix+secret+hash) with the same
 // Name/Role/Permissions/Org AND the same ExpiresAt, and stamps the old row
@@ -509,7 +527,8 @@ func (p *orgsPlugin) registerRotateOrgAPIKey(host plugin.PluginHost, api huma.AP
 		if orgID == "" || keyID == "" {
 			return nil, huma.Error400BadRequest("org id and key id are required")
 		}
-		if _, err := requireOrgAdmin(ctx, host, orgID, au); err != nil {
+		caller, err := requireOrgPermission(ctx, host, orgID, au, auth.PermSettingsWrite)
+		if err != nil {
 			return nil, err
 		}
 		old, err := host.Repo().GetAPIKeyByIDAndOrg(ctx, keyID, orgID)
@@ -518,6 +537,9 @@ func (p *orgsPlugin) registerRotateOrgAPIKey(host plugin.PluginHost, api huma.AP
 				return nil, huma.Error404NotFound("api key not found")
 			}
 			return nil, huma.Error500InternalServerError("unable to look up api key")
+		}
+		if !keyGrantFitsInside(caller.grants, derefOrEmpty(old.Role), auth.DecodeScopes(old.Scopes)) {
+			return nil, huma.Error403Forbidden("cannot rotate a key with permissions you do not hold")
 		}
 		now := time.Now().UTC()
 		// Rotation copies the old key's LIMITS forward, and an expiry is
@@ -598,7 +620,7 @@ func (p *orgsPlugin) registerRotateOrgAPIKey(host plugin.PluginHost, api huma.AP
 }
 
 // handleOrgAPIKeyUsage exposes last-used + created/expires telemetry
-// for one key. Admin+ only.
+// for one key.
 func (p *orgsPlugin) registerOrgAPIKeyUsage(host plugin.PluginHost, api huma.API, mw *middleware.Middleware, prefix string) {
 	type output struct {
 		Body usageOrgAPIKeyResponse
@@ -621,7 +643,7 @@ func (p *orgsPlugin) registerOrgAPIKeyUsage(host plugin.PluginHost, api huma.API
 		if orgID == "" || keyID == "" {
 			return nil, huma.Error400BadRequest("org id and key id are required")
 		}
-		if _, err := requireOrgAdmin(ctx, host, orgID, au); err != nil {
+		if _, err := requireOrgPermission(ctx, host, orgID, au, auth.PermSettingsWrite); err != nil {
 			return nil, err
 		}
 		k, err := host.Repo().GetAPIKeyByIDAndOrg(ctx, keyID, orgID)

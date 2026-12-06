@@ -36,11 +36,9 @@ func TestKeySatisfiesRole(t *testing.T) {
 	}
 }
 
-// Pins the divergence the KNOWN GAPS comment describes: RoleAtLeast (what
-// middleware.RequireOrgRole tests) still passes a scoped-down key, while
-// the scope-aware helpers refuse it. Until RequireOrgRole adopts
-// KeySatisfiesRole or every route moves to RequireOrgPermission, this gap
-// stands — this test forces any change to be deliberate.
+// RoleAtLeast compares roles only, so it passes a scoped-down key; the
+// scope-aware helpers refuse it. Gates that may see a service account must
+// use the latter (middleware.RequireOrgRole does).
 func TestRoleGateDivergencePinned(t *testing.T) {
 	role, scopes := RoleAdmin, []string{"members:view"}
 	if !RoleAtLeast(role, RoleAdmin) {

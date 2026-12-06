@@ -7,9 +7,9 @@
 //	DELETE /organizations/{id}/domains/{did}       — release claim
 //	PATCH  /organizations/{id}/domains/{did}       — toggle settings
 //
-// All routes require admin-or-higher membership in the target org
-// (RoleAtLeast(admin)). Cross-tenant isolation is enforced by gating on
-// requireOrgAdmin BEFORE any domain-row lookup, and by additionally
+// All routes require settings:write in the target org. Cross-tenant
+// isolation is enforced by gating on requireOrgPermission BEFORE any
+// domain-row lookup, and by additionally
 // asserting that any URL-supplied domain id belongs to the URL-supplied
 // org id (otherwise an admin in one org could see/modify another org's
 // domain rows just by knowing the id).
@@ -175,7 +175,7 @@ func (p *orgsPlugin) registerCreateOrgDomain(host plugin.PluginHost, api huma.AP
 			return nil, err
 		}
 		orgID := in.ID
-		if _, err := requireOrgAdmin(ctx, host, orgID, au); err != nil {
+		if _, err := requireOrgPermission(ctx, host, orgID, au, auth.PermSettingsWrite); err != nil {
 			return nil, err
 		}
 		req := in.Body
@@ -259,7 +259,7 @@ func (p *orgsPlugin) registerListOrgDomains(host plugin.PluginHost, api huma.API
 			return nil, err
 		}
 		orgID := in.ID
-		if _, err := requireOrgAdmin(ctx, host, orgID, au); err != nil {
+		if _, err := requireOrgPermission(ctx, host, orgID, au, auth.PermSettingsWrite); err != nil {
 			return nil, err
 		}
 		rows, err := host.Repo().ListOrganizationDomainsByOrg(ctx, orgID)
@@ -311,7 +311,7 @@ func (p *orgsPlugin) registerVerifyOrgDomain(host plugin.PluginHost, api huma.AP
 			return nil, err
 		}
 		orgID := in.ID
-		if _, err := requireOrgAdmin(ctx, host, orgID, au); err != nil {
+		if _, err := requireOrgPermission(ctx, host, orgID, au, auth.PermSettingsWrite); err != nil {
 			return nil, err
 		}
 		domainID := in.DID
@@ -374,7 +374,7 @@ func (p *orgsPlugin) registerDeleteOrgDomain(host plugin.PluginHost, api huma.AP
 			return nil, err
 		}
 		orgID := in.ID
-		if _, err := requireOrgAdmin(ctx, host, orgID, au); err != nil {
+		if _, err := requireOrgPermission(ctx, host, orgID, au, auth.PermSettingsWrite); err != nil {
 			return nil, err
 		}
 		domainID := in.DID
@@ -415,7 +415,7 @@ func (p *orgsPlugin) registerPatchOrgDomain(host plugin.PluginHost, api huma.API
 			return nil, err
 		}
 		orgID := in.ID
-		if _, err := requireOrgAdmin(ctx, host, orgID, au); err != nil {
+		if _, err := requireOrgPermission(ctx, host, orgID, au, auth.PermSettingsWrite); err != nil {
 			return nil, err
 		}
 		domainID := in.DID

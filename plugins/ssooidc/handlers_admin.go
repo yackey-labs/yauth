@@ -81,8 +81,11 @@ func requireOrgAdmin(ctx context.Context, host plugin.PluginHost, orgID string) 
 			return nil, huma.Error500InternalServerError("membership lookup failed")
 		}
 	}
-	if !auth.RoleAtLeast(m.Role, auth.RoleAdmin) {
-		return nil, huma.Error403Forbidden("organization admin role required")
+	// SSO connections decide who can sign in to the org, so managing them is
+	// a settings:write action. Gating on the permission rather than on
+	// "admin or higher" is what holds an org API key to its permission list.
+	if !middleware.MembershipGrants(au, m).Has(auth.PermSettingsWrite) {
+		return nil, huma.Error403Forbidden("organization permission settings:write required")
 	}
 	return m, nil
 }

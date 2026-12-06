@@ -140,8 +140,8 @@ type acceptInvitationRequest struct {
 // operation guarded by authGuards (RequireAuthHuma) and every body-bearing
 // write-op parses a native huma typed Body, so the request schema auto-derives
 // and unknown fields are rejected with 422 (additionalProperties:false).
-// Authorization is enforced in-handler by requireOrgAdmin / requireOrgMember
-// (org-admins / org-members, NOT global admins — RequireAdminHuma would wrongly
+// Authorization is enforced in-handler by requireOrgPermission / requireOrgRead
+// (org roles and org keys, NOT global admins — RequireAdminHuma would wrongly
 // lock them out). No handler needs the raw *http.Request/writer (no RequestIP,
 // no cookie writes — active-org persists via the session row), so StashHTTPHuma
 // is dropped entirely. Errors are native RFC 9457 problem+json, preserving the
@@ -156,7 +156,7 @@ func authGuards(api huma.API, mw *middleware.Middleware) huma.Middlewares {
 		middleware.RequireAuthHuma(api, mw),
 		// A delegated OAuth2 access token must not drive organization
 		// administration. It resolves to the resource owner's real
-		// membership, so requireOrgAdmin passes at full strength and a
+		// membership, so every org gate passes at full strength and a
 		// relying party granted nothing more than "openid" could transfer
 		// ownership, delete the org, or mint an org API key whose secret
 		// outlives the grant. Service accounts are deliberately NOT refused
@@ -184,30 +184,58 @@ func hashInvitationToken(raw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// requireOrgAdmin checks that the caller is admin-or-higher in the org.
-// "Higher" means "owner" under the built-in role ordering — RBAC
-// permission helpers (auth.RoleAtLeast) implement the comparison so the
-// owner role automatically passes every admin gate.
-//
-// It takes the whole AuthUser rather than a user id on purpose: for a
-// service-account caller the authority is the KEY's org binding and role,
-// not the membership of the human who minted it (au.User is that human,
-// carried for audit). middleware.EffectiveOrgMembership makes that call.
-//
-// Returns the (possibly synthetic) membership row or a huma error (403/500).
-func requireOrgAdmin(ctx context.Context, host plugin.PluginHost, orgID string, au *domain.AuthUser) (*domain.Membership, error) {
-	m, err := requireOrgMember(ctx, host, orgID, au)
-	if err != nil {
-		return nil, err
-	}
-	if !auth.RoleAtLeast(m.Role, auth.RoleAdmin) {
-		return nil, huma.Error403Forbidden("organization admin role required")
-	}
-	return m, nil
+// orgCaller is the authority a caller holds inside one organization: the
+// (possibly synthetic) membership and the permissions it grants.
+type orgCaller struct {
+	membership *domain.Membership
+	grants     auth.PermissionSet
 }
 
-// requireOrgMember is the weaker check used for read endpoints. See
-// requireOrgAdmin on why it takes the AuthUser.
+// requireOrgPermission admits a caller whose grant inside orgID includes perm.
+//
+// The grant is the membership role's catalogue for a person, and for an org
+// API key its role narrowed by its permission list. Gating each route on the
+// permission it exercises, rather than on "admin or higher", is what makes a
+// narrowed key's list mean something: an admin key listed as members:view is
+// a read-only key here.
+//
+// It takes the whole AuthUser rather than a user id on purpose: for a
+// service-account caller the authority is the KEY's org binding, not the
+// membership of the human who minted it (au.User is that human, carried for
+// audit). middleware.EffectiveOrgMembership makes that call.
+func requireOrgPermission(ctx context.Context, host plugin.PluginHost, orgID string, au *domain.AuthUser, perm auth.Permission) (orgCaller, error) {
+	m, err := requireOrgMember(ctx, host, orgID, au)
+	if err != nil {
+		return orgCaller{}, err
+	}
+	grants := middleware.MembershipGrants(au, m)
+	if !grants.Has(perm) {
+		return orgCaller{}, huma.Error403Forbidden("organization permission " + string(perm) + " required")
+	}
+	return orgCaller{membership: m, grants: grants}, nil
+}
+
+// requireOrgRead admits any member of orgID, and additionally requires an org
+// API key to hold perm. People keep reading with any role, custom roles
+// included, as before; a key reads only what its role and permission list
+// cover. A key minted with neither (the shape of keys minted before either
+// control existed) keeps the membership-only reads it always had.
+func requireOrgRead(ctx context.Context, host plugin.PluginHost, orgID string, au *domain.AuthUser, perm auth.Permission) error {
+	m, err := requireOrgMember(ctx, host, orgID, au)
+	if err != nil {
+		return err
+	}
+	if !au.Principal.IsServiceAccount() || auth.KeyIsUnrestricted(m.Role, au.Principal.Scopes) {
+		return nil
+	}
+	if !middleware.MembershipGrants(au, m).Has(perm) {
+		return huma.Error403Forbidden("organization permission " + string(perm) + " required")
+	}
+	return nil
+}
+
+// requireOrgMember admits any active member of orgID. See
+// requireOrgPermission on why it takes the AuthUser.
 func requireOrgMember(ctx context.Context, host plugin.PluginHost, orgID string, au *domain.AuthUser) (*domain.Membership, error) {
 	m, err := middleware.EffectiveOrgMembership(ctx, host.Repo(), au, orgID)
 	if err != nil {
@@ -467,7 +495,7 @@ func (p *orgsPlugin) registerUpdate(host plugin.PluginHost, api huma.API, mw *mi
 			return nil, err
 		}
 		id := in.ID
-		if _, err := requireOrgAdmin(ctx, host, id, au); err != nil {
+		if _, err := requireOrgPermission(ctx, host, id, au, auth.PermSettingsWrite); err != nil {
 			return nil, err
 		}
 		req := in.Body
@@ -541,7 +569,14 @@ func (p *orgsPlugin) registerDelete(host plugin.PluginHost, api huma.API, mw *mi
 			return nil, err
 		}
 		id := in.ID
-		if _, err := requireOrgAdmin(ctx, host, id, au); err != nil {
+		// Deleting the organization is the owner's alone. No API key can
+		// hold the owner role, and a key's permission list is bounded by
+		// what its minter held, so a key is refused outright rather than
+		// relying on that chain holding.
+		if au.Principal.IsServiceAccount() {
+			return nil, huma.Error403Forbidden("an API key cannot delete an organization")
+		}
+		if _, err := requireOrgPermission(ctx, host, id, au, auth.PermOrgDelete); err != nil {
 			return nil, err
 		}
 		if err := host.Repo().DeleteOrganization(ctx, id); err != nil {
@@ -580,7 +615,7 @@ func (p *orgsPlugin) registerListMembers(host plugin.PluginHost, api huma.API, m
 			return nil, err
 		}
 		id := in.ID
-		if _, err := requireOrgMember(ctx, host, id, au); err != nil {
+		if err := requireOrgRead(ctx, host, id, au, auth.PermMembersView); err != nil {
 			return nil, err
 		}
 		ms, err := host.Repo().ListMembershipsByOrg(ctx, id)
@@ -644,7 +679,7 @@ func (p *orgsPlugin) registerAddMember(host plugin.PluginHost, api huma.API, mw 
 		Method:        http.MethodPost,
 		Path:          prefix + "/organizations/{id}/members",
 		Summary:       "Add a user to an organization (admin, idempotent)",
-		Description:   "Directly enrolls an existing user as a member — no invitation round-trip. Caller must be an org admin/owner or an install-wide admin. Unless the caller is an install-wide admin, the organization must hold a VERIFIED domain covering the target's email address (or the deployment must set plugins.organizations.allow_direct_member_enrollment); otherwise 403 — use POST /organizations/{id}/invitations, which the target consents to. Idempotent: enrolling an existing member returns 200 with the current membership untouched (role is NOT changed; use the role endpoint).",
+		Description:   "Directly enrolls an existing user as a member — no invitation round-trip. Caller must hold members:invite in the organization or be an install-wide admin. Unless the caller is an install-wide admin, the organization must hold a VERIFIED domain covering the target's email address (or the deployment must set plugins.organizations.allow_direct_member_enrollment); otherwise 403 — use POST /organizations/{id}/invitations, which the target consents to. Idempotent: enrolling an existing member returns 200 with the current membership untouched (role is NOT changed; use the role endpoint).",
 		Tags:          []string{"organizations"},
 		Security:      []map[string][]string{{"sessionCookie": {}}},
 		DefaultStatus: http.StatusCreated,
@@ -667,14 +702,14 @@ func (p *orgsPlugin) registerAddMember(host plugin.PluginHost, api huma.API, mw 
 			return nil, huma.Error400BadRequest("use POST /organizations/{id}/transfer-ownership to set an owner")
 		}
 
-		// Caller must be admin-or-higher IN the org, or an install-wide admin
+		// Caller must hold members:invite IN the org, or be an install-wide admin
 		// (user.role=="admin") — the latter covers realm-flat consoles where the
 		// install admin manages a single auto-managed org.
 		caller, err := middleware.EffectiveOrgMembership(ctx, host.Repo(), au, orgID)
 		if err != nil && !errors.Is(err, yautherr.ErrForbidden) && !errors.Is(err, yautherr.ErrUnauthorized) {
 			return nil, huma.Error500InternalServerError("membership lookup failed")
 		}
-		isOrgAdmin := caller != nil && auth.RoleAtLeast(caller.Role, auth.RoleAdmin)
+		isOrgAdmin := caller != nil && middleware.MembershipGrants(au, caller).Has(auth.PermMembersInvite)
 		// The install-wide admin escape hatch is for HUMANS only. On a
 		// service-account principal au.User is the human who minted the key,
 		// so au.User.Role is THEIR global role — honouring it here would let
@@ -811,7 +846,7 @@ func (p *orgsPlugin) registerCreateInvitation(host plugin.PluginHost, api huma.A
 			return nil, err
 		}
 		id := in.ID
-		if _, err := requireOrgAdmin(ctx, host, id, au); err != nil {
+		if _, err := requireOrgPermission(ctx, host, id, au, auth.PermMembersInvite); err != nil {
 			return nil, err
 		}
 		req := in.Body
@@ -898,7 +933,7 @@ func (p *orgsPlugin) registerListInvitations(host plugin.PluginHost, api huma.AP
 		// Admin-gated to match create-invitation: the pending list names the
 		// addresses this org has approached, which is not something an
 		// ordinary member needs.
-		if _, err := requireOrgAdmin(ctx, host, in.ID, au); err != nil {
+		if _, err := requireOrgPermission(ctx, host, in.ID, au, auth.PermMembersInvite); err != nil {
 			return nil, err
 		}
 		invs, err := host.Repo().ListPendingInvitationsForOrg(ctx, in.ID)
@@ -943,7 +978,7 @@ func (p *orgsPlugin) registerDeleteInvitation(host plugin.PluginHost, api huma.A
 		if err != nil {
 			return nil, err
 		}
-		if _, err := requireOrgAdmin(ctx, host, in.ID, au); err != nil {
+		if _, err := requireOrgPermission(ctx, host, in.ID, au, auth.PermMembersInvite); err != nil {
 			return nil, err
 		}
 		inv, err := host.Repo().GetInvitationByID(ctx, in.InvID)

@@ -500,7 +500,8 @@ type launchMetadata struct {
 // Saving marks all three vetted, so a field the PATCH left out keeps its
 // current value only when that value was already vetted. On a client whose
 // launch metadata nobody vouched for, the fields the admin did not send are
-// cleared rather than vouched for unseen.
+// cleared rather than vouched for unseen. A metadata document client always
+// keeps its client_uri, which its document sets and admins cannot edit.
 func planLaunchMetadataEdit(ctx context.Context, host plugin.PluginHost, id string, initiateLoginURI, clientURI, logoURI *string) (*launchMetadata, error) {
 	if initiateLoginURI == nil && clientURI == nil && logoURI == nil {
 		return nil, nil
@@ -521,9 +522,13 @@ func planLaunchMetadataEdit(ctx context.Context, host plugin.PluginHost, id stri
 		}
 		return nil
 	}
+	keptClientURI := keepOrSent(clientURI, cur.ClientURI)
+	if cur.ClientIDMetadataDocument {
+		keptClientURI = cur.ClientURI
+	}
 	nInitiate, nClient, nLogo, reason := normalizeLaunchMetadata(
 		keepOrSent(initiateLoginURI, cur.InitiateLoginURI),
-		keepOrSent(clientURI, cur.ClientURI),
+		keptClientURI,
 		keepOrSent(logoURI, cur.LogoURI),
 	)
 	if reason != "" {

@@ -305,7 +305,11 @@ itself. The Go fields are `CIMDEnabled`, `CIMDAllowedHosts`,
   value now gets `400`, so serve the RP's endpoint over `https`. Values stored
   before this check keep working.
 - `initiate_login_uri`, `client_uri` and `logo_uri` set here mark the client's
-  launch metadata as vetted, so its logo shows on the consent screen.
+  launch metadata as vetted, so its logo shows on the consent screen. If nobody
+  had vouched for the client's launch metadata yet (an anonymously registered
+  or metadata document client), the launch fields the PATCH leaves out are
+  cleared rather than vouched for unseen, so send every one to keep. A metadata
+  document client keeps the `client_uri` its document sets.
 - Logout, launcher, ban, group and key fields as before.
 
 A refused field writes nothing, including the other fields in the same body.

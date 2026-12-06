@@ -36,3 +36,9 @@ func (*fakeRepo) TouchOAuth2ClientLastUsed(context.Context, string, time.Time) e
 func (*fakeRepo) PurgeStaleDynamicClients(context.Context, time.Time) ([]string, error) {
 	return nil, nil
 }
+
+func (*fakeRepo) UpsertMetadataDocumentClient(context.Context, domain.MetadataDocumentClient) (*domain.OAuth2Client, error) {
+	return nil, nil
+}
+
+func (*fakeRepo) RevokeClientRefreshTokens(context.Context, string) (int64, error) { return 0, nil }

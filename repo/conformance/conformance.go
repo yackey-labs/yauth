@@ -104,6 +104,7 @@ var groups = []group{
 	{name: "group_membership_status", cases: groupMembershipStatusCases},
 	{name: "email_identity", cases: emailIdentityCases},
 	{name: "org_domains", cases: orgDomainCases},
+	{name: "metadata_document_clients", cases: metadataDocumentClientCases},
 }
 
 // ----- helpers -----

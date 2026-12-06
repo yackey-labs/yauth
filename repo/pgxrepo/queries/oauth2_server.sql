@@ -102,3 +102,26 @@ DELETE FROM yauth_oidc_nonces WHERE id = $1;
 
 -- name: ListOAuth2Clients :many
 SELECT * FROM yauth_oauth2_clients ORDER BY created_at DESC;
+
+-- name: UpsertMetadataDocumentClient :one
+INSERT INTO yauth_oauth2_clients (
+    id, client_id, client_name, redirect_uris, grant_types, scopes, is_public,
+    created_at, token_endpoint_auth_method, jwks_uri, jwks, client_uri,
+    post_logout_redirect_uris, dynamically_registered, client_id_metadata_document,
+    metadata_fetched_at, metadata_expires_at
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, '[]', TRUE, TRUE, $13, $14)
+ON CONFLICT (client_id) DO UPDATE SET
+    client_name = EXCLUDED.client_name,
+    redirect_uris = EXCLUDED.redirect_uris,
+    grant_types = EXCLUDED.grant_types,
+    scopes = EXCLUDED.scopes,
+    is_public = EXCLUDED.is_public,
+    token_endpoint_auth_method = EXCLUDED.token_endpoint_auth_method,
+    jwks_uri = EXCLUDED.jwks_uri,
+    jwks = EXCLUDED.jwks,
+    client_uri = EXCLUDED.client_uri,
+    metadata_fetched_at = EXCLUDED.metadata_fetched_at,
+    metadata_expires_at = EXCLUDED.metadata_expires_at
+WHERE yauth_oauth2_clients.client_id_metadata_document
+RETURNING *;

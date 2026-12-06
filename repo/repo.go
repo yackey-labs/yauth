@@ -234,6 +234,9 @@ type RefreshTokenRepository interface {
 	// RevokeAllUserRefreshTokens revokes every active refresh token for a user
 	// — the instant-termination kill switch on suspend.
 	RevokeAllUserRefreshTokens(ctx context.Context, userID string) (int64, error)
+	// RevokeClientRefreshTokens revokes every active refresh token an OAuth2
+	// client was issued, for every user. Returns how many rows it revoked.
+	RevokeClientRefreshTokens(ctx context.Context, clientID string) (int64, error)
 }
 
 // APIKeyRepository covers long-lived API keys identified by prefix.
@@ -310,6 +313,14 @@ type OAuth2ClientRepository interface {
 	// clients whose last use (or creation) predates cutoff, plus their dependent
 	// rows. Returns the swept client_ids. Never touches admin-provisioned clients.
 	PurgeStaleDynamicClients(ctx context.Context, cutoff time.Time) ([]string, error)
+	// UpsertMetadataDocumentClient creates or refreshes the row for a client
+	// whose client_id is a Client ID Metadata Document URL, writing only the
+	// document-derived columns and the fetch times: a ban, group gating, the
+	// row id and created_at survive every refresh. The row is created marked
+	// dynamically registered, so the stale-client sweep reclaims it when
+	// unused. Returns yautherr.ErrConflict when a client that is not
+	// document-derived already holds that client_id.
+	UpsertMetadataDocumentClient(ctx context.Context, input domain.MetadataDocumentClient) (*domain.OAuth2Client, error)
 }
 
 // AuthorizationCodeRepository covers single-use OAuth2 authorization codes.

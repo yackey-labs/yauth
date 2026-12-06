@@ -237,6 +237,18 @@ func (q *Queries) GetRefreshTokenByHash(ctx context.Context, tokenHash string) (
 	return i, err
 }
 
+const revokeClientRefreshTokens = `-- name: RevokeClientRefreshTokens :execrows
+UPDATE yauth_refresh_tokens SET revoked = true WHERE client_id = $1 AND revoked = false
+`
+
+func (q *Queries) RevokeClientRefreshTokens(ctx context.Context, clientID *string) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeClientRefreshTokens, clientID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const revokeRefreshToken = `-- name: RevokeRefreshToken :execrows
 UPDATE yauth_refresh_tokens SET revoked = true WHERE id = $1 AND revoked = false
 `

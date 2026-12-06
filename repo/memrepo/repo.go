@@ -510,6 +510,15 @@ func cloneOAuth2Client(o *domain.OAuth2Client) *domain.OAuth2Client {
 	}
 	c.InitiateLoginURI = strPtrCopy(o.InitiateLoginURI)
 	c.ClientURI = strPtrCopy(o.ClientURI)
+	c.JWKS = strPtrCopy(o.JWKS)
+	if o.MetadataFetchedAt != nil {
+		t := *o.MetadataFetchedAt
+		c.MetadataFetchedAt = &t
+	}
+	if o.MetadataExpiresAt != nil {
+		t := *o.MetadataExpiresAt
+		c.MetadataExpiresAt = &t
+	}
 	c.LogoURI = strPtrCopy(o.LogoURI)
 	return &c
 }

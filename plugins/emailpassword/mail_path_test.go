@@ -50,6 +50,7 @@ type recordingMailer struct {
 	mu       sync.Mutex
 	resets   []string
 	verifies []string
+	exists   []string
 
 	// gate, when non-nil, blocks every SendPasswordReset until it is closed.
 	gate    chan struct{}
@@ -78,7 +79,18 @@ func (m *recordingMailer) SendVerification(_ context.Context, email, _ string) e
 	return nil
 }
 
-func (m *recordingMailer) SendAccountExists(context.Context, string) error { return nil }
+func (m *recordingMailer) SendAccountExists(_ context.Context, email string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.exists = append(m.exists, email)
+	return nil
+}
+
+func (m *recordingMailer) existsCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.exists)
+}
 
 func (m *recordingMailer) resetCount() int {
 	m.mu.Lock()
@@ -222,6 +234,40 @@ func TestResendVerification_ThrottledPerRecipientAcrossClientIPs(t *testing.T) {
 	}
 	if got := m.verifyCount() - before; got > maxPerRecipient {
 		t.Fatalf("%d verification emails were delivered to %s from %d distinct client IPs", got, victim, len(floodIPs))
+	}
+}
+
+// TestRegister_AccountExistsNoticeThrottledPerRecipientAcrossClientIPs is the
+// same amplifier through /register: every attempt to register an address that
+// already has an account mails its owner an "account already exists" notice.
+func TestRegister_AccountExistsNoticeThrottledPerRecipientAcrossClientIPs(t *testing.T) {
+	m := &recordingMailer{}
+	srv, _ := newProxiedMailServer(t, m)
+	const victim = "registered@example.com"
+	registerUser(t, srv, victim, "old-password-123")
+
+	cl := &http.Client{Timeout: 5 * time.Second}
+	body := `{"email":"` + victim + `","password":"another-password-456"}`
+	var first string
+	for _, ip := range floodIPs {
+		res := postFrom(t, cl, srv, "/api/auth/register", ip, body)
+		got := drain(res)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("register from %s: got %d (%s) — a throttled duplicate must still get the neutral 200", ip, res.StatusCode, got)
+		}
+		if first == "" {
+			first = got
+		} else if got != first {
+			t.Errorf("body from %s differs from the first (%q vs %q) — the throttle is observable", ip, got, first)
+		}
+	}
+
+	settle(m.existsCount)
+	if m.existsCount() < 1 {
+		t.Fatalf("no account-exists notice was delivered at all — the throttle cannot be satisfied by sending nothing")
+	}
+	if got := m.existsCount(); got > maxPerRecipient {
+		t.Fatalf("%d account-exists notices were delivered to %s from %d distinct client IPs", got, victim, len(floodIPs))
 	}
 }
 

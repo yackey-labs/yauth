@@ -136,6 +136,11 @@ const (
 // The value is only a bucket namespace.
 const resendVerificationOp = plugin.RateLimitOp("resend_verification")
 
+// accountExistsOp names the per-recipient bucket for the "account already
+// exists" notice /register mails when the address is taken. Like
+// resendVerificationOp it is a bucket namespace, not a yaml key.
+const accountExistsOp = plugin.RateLimitOp("account_exists")
+
 // sendAsync runs fn — a mail dispatch — off the request goroutine.
 //
 // Two reasons, and the second is why the timeout is not optional. First,
@@ -196,6 +201,23 @@ func validEmail(s string) bool {
 }
 
 // --- /register ----------------------------------------------------------
+
+// noticeAccountExists tells the owner of a taken address that someone tried
+// to register it. The per-recipient budget is what stops /register being a
+// mail cannon at that inbox: the per-IP register limiter keys on the sender,
+// so N source addresses would otherwise deliver N notices. Over budget, the
+// notice is dropped silently — the caller's neutral response must not change.
+func (p *emailPasswordPlugin) noticeAccountExists(ctx context.Context, host plugin.PluginHost, email string) {
+	if !plugin.AllowRecipient(ctx, host, accountExistsOp, email, maxMailsPerRecipient, mailsPerRecipientWindow) {
+		return
+	}
+	p.sendAsync(ctx, func(ctx context.Context) {
+		if err := p.cfg.Mailer.SendAccountExists(ctx, email); err != nil {
+			p.logger.ErrorContext(ctx, "email-password: send account-exists notice failed", "email", redactEmail(email), "err", err)
+		}
+	})
+}
+
 
 type registerRequest struct {
 	Email       string   `json:"email,omitempty"`
@@ -317,11 +339,7 @@ func (p *emailPasswordPlugin) registerRegister(host plugin.PluginHost, api huma.
 			return e
 		})
 		if err := lookupErr; err == nil && existing != nil {
-			go func(email string) {
-				if err := p.cfg.Mailer.SendAccountExists(context.Background(), email); err != nil {
-					p.logger.ErrorContext(context.Background(), "email-password: send account-exists notice failed", "email", redactEmail(email), "err", err)
-				}
-			}(req.Email)
+			p.noticeAccountExists(ctx, host, req.Email)
 			// Burn the same Argon2id cost the create path pays below. Without
 			// this the duplicate branch returns an order of magnitude faster
 			// than a real registration, which hands the account-existence
@@ -366,11 +384,7 @@ func (p *emailPasswordPlugin) registerRegister(host plugin.PluginHost, api huma.
 				// Race with a concurrent registration: same email got
 				// inserted between our lookup and CreateUser. Preserve
 				// enumeration resistance by responding success.
-				go func(email string) {
-					if err := p.cfg.Mailer.SendAccountExists(context.Background(), email); err != nil {
-						p.logger.ErrorContext(context.Background(), "email-password: send account-exists notice failed", "email", redactEmail(email), "err", err)
-					}
-				}(req.Email)
+				p.noticeAccountExists(ctx, host, req.Email)
 				_ = auth.DummyVerify(req.Password)
 				return pendingRegisterOutput(), nil
 			}

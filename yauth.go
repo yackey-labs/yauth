@@ -382,7 +382,9 @@ func (y *YAuth) Config() YAuthConfig { return y.cfg }
 // first non-Continue decision short-circuits the chain and is returned to
 // the caller. If every handler returns Continue (or none are registered),
 // Emit returns events.Continue() and a nil error. Handler errors are
-// surfaced immediately along with the decision returned by that handler.
+// surfaced immediately along with the decision returned by that handler;
+// yauth's sign-in routes read one on login.attempt or login.succeeded as a
+// refusal (see plugin.EmitFailClosed).
 //
 // The two stages exist so a gate's veto (mfa's RequireMfa) always lands
 // before observers act on the event; see PluginHost.RegisterEventGate.

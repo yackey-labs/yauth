@@ -159,6 +159,10 @@ and issues no session, so a locked account cannot get in by any route.
   `RegisterEventHandler` observer whatever order the plugins were registered
   in. That is what stops `lockout` clearing a user's failure counter for a
   login that is still waiting on its second factor.
+- If the gate cannot tell whether the account has a second factor — reading
+  the TOTP row or the account fails, or the pending challenge cannot be
+  stored — it refuses: the sign-in answers a generic 500 and issues no
+  session or token.
 - Completing a challenge — `/mfa/verify`, or bearer's `/token/mfa` — emits its
   own `login.succeeded` carrying `events.MetaMFAVerified`. The login has only
   actually completed at that point, so that is when `lockout` clears its

@@ -506,7 +506,7 @@ func (p *mfaPlugin) handleVerify(host plugin.PluginHost) func(context.Context, *
 		// extra guesses.
 		uid := userID
 		attemptMethod := loginMethod
-		if dec, _ := host.Emit(ctx, events.AuthEvent{
+		if dec := plugin.EmitFailClosed(ctx, host, events.AuthEvent{
 			Type:      events.EventLoginAttempt,
 			UserID:    &uid,
 			IPAddress: ip,
@@ -558,7 +558,7 @@ func (p *mfaPlugin) handleVerify(host plugin.PluginHost) func(context.Context, *
 		// the one audit/webhook consumers should read as a finished
 		// login. The marker keeps this plugin's own gate from opening
 		// another challenge for it.
-		dec, _ := host.Emit(ctx, mfaCompletedEvent(userID, email, ip, loginMethod))
+		dec := plugin.EmitFailClosed(ctx, host, mfaCompletedEvent(userID, email, ip, loginMethod))
 		switch dec.Kind {
 		case events.DecisionKindBlock:
 			return nil, huma.NewError(decBlockStatus(dec), decBlockMessage(dec))

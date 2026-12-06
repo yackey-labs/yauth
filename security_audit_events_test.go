@@ -295,6 +295,31 @@ func TestAudit_LoginAttempt_RecordedOnlyWhenBlocked(t *testing.T) {
 	}
 }
 
+// A login.attempt whose handler errored refuses the sign-in just as a Block
+// does, so it is the same case: nothing else records the refusal.
+func TestAudit_LoginAttemptRefusedOnHandlerError_IsRecorded(t *testing.T) {
+	listener := &erroringListener{on: events.EventLoginAttempt}
+	env := newAuditEnv(t, listener)
+	env.register(t, "ivo@example.test")
+
+	listener.armed.Store(true)
+	res := env.post(t, "/api/auth/login", map[string]any{
+		"email": "ivo@example.test", "password": auditTestPassword,
+	})
+	res.Body.Close()
+	if res.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("login: %d, want 500", res.StatusCode)
+	}
+
+	rows := env.rows(t, string(events.EventLoginAttempt))
+	if len(rows) != 1 {
+		t.Fatalf("a login.attempt refused on a handler error must be recorded, got %d rows", len(rows))
+	}
+	if m := meta(t, rows[0]); m["handler_error"] == nil {
+		t.Fatalf("the row does not say a handler failed: %v", m)
+	}
+}
+
 // A gate that refuses a password-verified login must not leave a row that
 // reads like a successful login with no qualification.
 func TestAudit_BlockedLoginSucceeded_RecordsTheBlock(t *testing.T) {

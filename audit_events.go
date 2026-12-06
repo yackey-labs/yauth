@@ -17,7 +17,8 @@
 //     per attempt would double the volume of the table to say nothing new,
 //     so a plain attempt is dropped. An attempt that a gate BLOCKS is
 //     recorded — that is a lockout or an IP block firing, it is the only
-//     durable trace of it, and it is not followed by any other event.
+//     durable trace of it, and it is not followed by any other event. So is
+//     an attempt whose handler errored: the sign-in is refused for it too.
 //   - Everything else that reaches Emit is recorded, including event types
 //     this package has never heard of. A denylist rather than an allowlist
 //     is deliberate: a plugin added next year lands in the audit log without
@@ -103,11 +104,11 @@ var sensitiveMetaKeyFragments = []string{
 
 // auditableEvent reports whether ev should produce an audit row given the
 // decision the pipeline reached. See the package comment for the reasoning.
-func auditableEvent(ev events.AuthEvent, dec events.Decision) bool {
+func auditableEvent(ev events.AuthEvent, dec events.Decision, handlerErr error) bool {
 	if ev.Type != events.EventLoginAttempt {
 		return true
 	}
-	return dec.Kind == events.DecisionKindBlock
+	return dec.Kind == events.DecisionKindBlock || handlerErr != nil
 }
 
 // recordAuthAudit writes the audit row for an emitted event and notifies
@@ -115,7 +116,7 @@ func auditableEvent(ev events.AuthEvent, dec events.Decision) bool {
 // audit-log failure must not turn a successful login into a 500. Failures
 // are logged at WARN, which is the signal an operator alerts on.
 func (y *YAuth) recordAuthAudit(ctx context.Context, ev events.AuthEvent, dec events.Decision, handlerErr error) {
-	if y == nil || y.repo == nil || !auditableEvent(ev, dec) {
+	if y == nil || y.repo == nil || !auditableEvent(ev, dec, handlerErr) {
 		return
 	}
 

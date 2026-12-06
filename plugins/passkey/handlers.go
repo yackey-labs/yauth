@@ -697,7 +697,7 @@ func (p *passkeyPlugin) completeLogin(
 	uid := user.ID
 	em := user.Email
 
-	if dec, _ := host.Emit(ctx, events.AuthEvent{
+	if dec := plugin.EmitFailClosed(ctx, host, events.AuthEvent{
 		Type:      events.EventLoginAttempt,
 		UserID:    &uid,
 		Email:     &em,
@@ -725,7 +725,7 @@ func (p *passkeyPlugin) completeLogin(
 	if p.cfg.satisfiesMFA() && uvVerified {
 		ev.Metadata = events.MFACompleted()
 	}
-	dec, _ := host.Emit(ctx, ev)
+	dec := plugin.EmitFailClosed(ctx, host, ev)
 	switch dec.Kind {
 	case events.DecisionKindBlock:
 		return nil, huma.NewError(decBlockStatus(dec), decBlockMessage(dec))

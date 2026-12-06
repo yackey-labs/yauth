@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { isSafeRedirect } from "../safe-redirect";
 
 const props = defineProps<{
@@ -59,6 +59,14 @@ const emit = defineEmits<{
 const loading = ref(false);
 const sessionEnded = ref(false);
 const error = ref<string | null>(null);
+
+watch(
+	() => [props.requestId, props.csrfToken],
+	() => {
+		sessionEnded.value = false;
+		error.value = null;
+	},
+);
 
 const displayName = computed(
 	() => props.clientName?.trim() || props.clientId || "An application",

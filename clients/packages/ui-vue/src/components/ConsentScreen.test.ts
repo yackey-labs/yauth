@@ -143,4 +143,35 @@ describe("ConsentScreen decisions", () => {
 			expect(button.attributes("disabled")).toBeDefined();
 		}
 	});
+
+	it("starts afresh when the host hands it a new authorization request", async () => {
+		vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 401 })));
+		const wrapper = mount(ConsentScreen, { props: base });
+		await wrapper.findAll("button").find((b) => b.text() === "Authorize")!.trigger("click");
+		await flushPromises();
+
+		await wrapper.setProps({ requestId: "r2", csrfToken: "c2" });
+
+		expect(wrapper.find("[role='alert']").exists()).toBe(false);
+		for (const button of wrapper.findAll("button")) {
+			expect(button.attributes("disabled")).toBeUndefined();
+		}
+	});
+
+	it("clears a failed decision's message when the CSRF token is renewed", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockResolvedValue(
+				new Response(JSON.stringify({ error_description: "invalid csrf token" }), { status: 400 }),
+			),
+		);
+		const wrapper = mount(ConsentScreen, { props: base });
+		await wrapper.findAll("button").find((b) => b.text() === "Authorize")!.trigger("click");
+		await flushPromises();
+		expect(wrapper.find("[role='alert']").exists()).toBe(true);
+
+		await wrapper.setProps({ csrfToken: "c2" });
+
+		expect(wrapper.find("[role='alert']").exists()).toBe(false);
+	});
 });

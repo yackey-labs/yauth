@@ -24,6 +24,14 @@ import (
 
 const unlockTokenBytes = 32
 
+// The per-recipient unlock-mail budget, matching emailpassword's mail routes.
+// See plugin.AllowRecipient for why the per-IP limiter alone lets one inbox
+// absorb every sender's allowance.
+const (
+	maxUnlockMailsPerRecipient    = 5
+	unlockMailsPerRecipientWindow = time.Hour
+)
+
 func validEmail(s string) bool {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -146,10 +154,15 @@ const unlockRequestMessage = "If the email exists, an unlock link has been sent.
 // huma-native public operation. The request body is a native huma typed Body,
 // so huma parses + validates it (unknown fields / malformed body → 422). It
 // always responds 200 for an existing-or-unknown email (enumeration
-// resistance) and only 400 on an email without '@'; the body-shaped
-// success/error semantics are otherwise unchanged.
+// resistance) and only 400 on an email without '@'.
 // rl is the rate_limit.unlock_request limiter; it is the route's only
 // middleware and turns a blocked caller away before any mail is dispatched.
+//
+// It follows /forgot-password's shape: a per-recipient budget checked before
+// anything changes (over budget is the same neutral 200), every earlier
+// unlock link retired before a new one is minted so at most one is live, and
+// the send moved off the request goroutine so a known address answers as
+// fast as an unknown one.
 func (p *lockoutPlugin) registerUnlockRequest(host plugin.PluginHost, api huma.API, prefix string, rl func(http.Handler) http.Handler) {
 	huma.Register(api, huma.Operation{
 		OperationID: "lockout-unlock-request",
@@ -179,6 +192,14 @@ func (p *lockoutPlugin) registerUnlockRequest(host plugin.PluginHost, api huma.A
 			return ack, nil
 		}
 
+		if !plugin.AllowRecipient(ctx, host, plugin.RateLimitUnlockRequest, req.Email, maxUnlockMailsPerRecipient, unlockMailsPerRecipientWindow) {
+			return ack, nil
+		}
+
+		if _, err := repo.DeleteAllUnlockTokensForUser(ctx, user.ID); err != nil {
+			p.logger.ErrorContext(ctx, "lockout: retire prior unlock tokens failed", "user_id", user.ID, "err", err)
+		}
+
 		raw, hash, err := generateToken()
 		if err != nil {
 			return ack, nil
@@ -195,7 +216,12 @@ func (p *lockoutPlugin) registerUnlockRequest(host plugin.PluginHost, api huma.A
 		}
 
 		link := buildLink(p.cfg.LinkBaseURL, raw)
-		_ = p.cfg.Mailer.SendUnlockToken(ctx, req.Email, link)
+		recipient, userID := user.Email, user.ID
+		p.sendAsync(ctx, func(ctx context.Context) {
+			if err := p.cfg.Mailer.SendUnlockToken(ctx, recipient, link); err != nil {
+				p.logger.ErrorContext(ctx, "lockout: send unlock email failed", "user_id", userID, "err", err)
+			}
+		})
 
 		return ack, nil
 	})

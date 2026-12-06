@@ -349,3 +349,147 @@ func TestRefuseCrossSiteWrite_DetailNamesBothKnobs(t *testing.T) {
 		}
 	}
 }
+
+func TestRefuseCrossSiteNavigation(t *testing.T) {
+	allowConsole := Config{CrossSiteWriteOrigins: []string{"https://console.example"}}
+	cases := []struct {
+		name    string
+		cfg     Config
+		headers map[string]string
+		au      *domain.AuthUser
+		want    bool
+	}{
+		{
+			name:    "cross-site navigation with a session cookie is refused",
+			headers: map[string]string{"Sec-Fetch-Site": "cross-site", "Referer": "https://evil.example/page"},
+			au:      xsHuman(),
+			want:    true,
+		},
+		{
+			name:    "cross-site navigation with no Referer is refused",
+			headers: map[string]string{"Sec-Fetch-Site": "cross-site"},
+			au:      xsHuman(),
+			want:    true,
+		},
+		{
+			name:    "empty Method counts as a cookie session",
+			headers: map[string]string{"Sec-Fetch-Site": "Cross-Site"},
+			au:      &domain.AuthUser{},
+			want:    true,
+		},
+		{
+			name:    "kill switch allows it",
+			cfg:     Config{AllowCrossSiteWrites: true},
+			headers: map[string]string{"Sec-Fetch-Site": "cross-site"},
+			au:      xsHuman(),
+			want:    false,
+		},
+		{
+			name:    "api key caller is exempt",
+			headers: map[string]string{"Sec-Fetch-Site": "cross-site"},
+			au:      xsMachine(domain.AuthMethodAPIKey),
+			want:    false,
+		},
+		{
+			name:    "anonymous caller has nothing ambient to borrow",
+			headers: map[string]string{"Sec-Fetch-Site": "cross-site"},
+			au:      nil,
+			want:    false,
+		},
+		{
+			name:    "same-origin navigation passes",
+			headers: map[string]string{"Sec-Fetch-Site": "same-origin"},
+			au:      xsHuman(),
+			want:    false,
+		},
+		{
+			name:    "same-site navigation from an unlisted sibling is refused",
+			headers: map[string]string{"Sec-Fetch-Site": "same-site", "Referer": "https://blog.example.com/post"},
+			au:      xsHuman(),
+			want:    true,
+		},
+		{
+			name:    "same-site navigation from an allow-listed console passes",
+			cfg:     Config{CrossSiteWriteOrigins: []string{"https://console.example.com"}},
+			headers: map[string]string{"Sec-Fetch-Site": "same-site", "Referer": "https://console.example.com/admin/sso"},
+			au:      xsHuman(),
+			want:    false,
+		},
+		{
+			name:    "link opened from outside the browser is refused",
+			headers: map[string]string{"Sec-Fetch-Site": "none"},
+			au:      xsHuman(),
+			want:    true,
+		},
+		{
+			name:    "link opened from outside the browser is refused even with every origin allowed",
+			cfg:     Config{CrossSiteWriteOrigins: []string{"*"}},
+			headers: map[string]string{"Sec-Fetch-Site": "none"},
+			au:      xsHuman(),
+			want:    true,
+		},
+		{
+			name:    "allow-list of every origin does not stand in for a suppressed Referer",
+			cfg:     Config{CrossSiteWriteOrigins: []string{"*"}},
+			headers: map[string]string{"Sec-Fetch-Site": "cross-site"},
+			au:      xsHuman(),
+			want:    true,
+		},
+		{
+			name: "no Fetch Metadata and no Referer passes",
+			au:   xsHuman(),
+			want: false,
+		},
+		{
+			name:    "no Fetch Metadata with a foreign Referer is refused",
+			headers: map[string]string{"Referer": "https://attacker.example/lure"},
+			au:      xsHuman(),
+			want:    true,
+		},
+		{
+			name:    "no Fetch Metadata with a Referer from this host passes",
+			headers: map[string]string{"Referer": "https://auth.example.com/admin/sso"},
+			au:      xsHuman(),
+			want:    false,
+		},
+		{
+			name:    "no Fetch Metadata with a Referer from the deployment's own origin passes",
+			cfg:     Config{SelfOrigin: "https://public.example.com"},
+			headers: map[string]string{"Referer": "https://public.example.com/admin/sso"},
+			au:      xsHuman(),
+			want:    false,
+		},
+		{
+			name:    "no Fetch Metadata with an allow-listed Referer passes",
+			cfg:     allowConsole,
+			headers: map[string]string{"Referer": "https://console.example/admin/sso"},
+			au:      xsHuman(),
+			want:    false,
+		},
+		{
+			name:    "cross-site navigation from an allow-listed origin passes",
+			cfg:     allowConsole,
+			headers: map[string]string{"Sec-Fetch-Site": "cross-site", "Referer": "https://console.example/admin/sso?x=1"},
+			au:      xsHuman(),
+			want:    false,
+		},
+		{
+			name:    "allow-list match is on the whole origin, not a host prefix",
+			cfg:     allowConsole,
+			headers: map[string]string{"Sec-Fetch-Site": "cross-site", "Referer": "https://console.example.evil.example/"},
+			au:      xsHuman(),
+			want:    true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "https://auth.example.com/sso/federate/start", nil)
+			for k, v := range tc.headers {
+				r.Header.Set(k, v)
+			}
+			if got := RefuseCrossSiteNavigation(tc.cfg, r, tc.au); got != tc.want {
+				t.Fatalf("RefuseCrossSiteNavigation = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

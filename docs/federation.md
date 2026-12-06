@@ -113,6 +113,38 @@ allow-list edit:
    for the client creds, and seeds the connection. The secret never enters a
    browser; the grant is single-use.
 
+The handshake is bound to the admin's browser.
+
+- **Where a browser start may come from.** A start made with a session cookie
+  must be a navigation from a page of this deployment
+  (`Sec-Fetch-Site: same-origin`). A navigation from another origin
+  (`same-site` or `cross-site`) is accepted only when its `Referer` names an
+  origin on `server.cross_site_writes.origins` (which defaults to
+  `server.cors.allowed_origins`); a console on a sibling subdomain must be
+  listed there too. A link opened from a mail or chat app, a bookmark or a
+  typed URL (`Sec-Fetch-Site: none`) is always refused, so link to the start
+  from your admin console rather than sending it to admins. A browser that
+  sends no Fetch Metadata is checked on its `Referer` (this deployment's own
+  host, `BaseURL`, or the allow-list), and passes only when it sends no
+  `Referer` either. `server.cross_site_writes.allow: true` turns the check off.
+- **The Referer is required off-origin.** An allow-listed console whose pages
+  send `Referrer-Policy: no-referrer` is refused, and an allow-list of `*` does
+  not stand in for a missing `Referer`. Use a policy that keeps the origin,
+  such as the browser default `strict-origin-when-cross-origin`.
+- **The binding.** A browser start sets a short-lived (10 minute) `HttpOnly`,
+  `SameSite=Lax` binding cookie and signs a digest of its secret into the
+  request. The return leg is refused unless the same browser presents it, and
+  clears it on every outcome, so a refused or failed return has to be started
+  again. A start that is abandoned before the return leaves its cookie until
+  it expires.
+- **API keys and bearer tokens.** A handshake started with a machine
+  credential carries no binding, and a browser cannot finish it. The OP's
+  approval page sends the admin's browser back to `return_uri`, where it is
+  refused, so the only way to finish such a handshake is for the machine
+  caller to request that return URL (with its `req` and `grant`) itself,
+  with an admin API key or bearer token. Start from the admin's browser unless you are
+  scripting both legs.
+
 The OP needs `DCREnabled` + an `/federate/approve` UI page (yauth-ui has none —
 tiny-idp ships `FederateApproveView`); the RP needs `Config.SelfIssuer` + an
 asymjwt signer. The grant store is in-process (single-replica IdP; a restart

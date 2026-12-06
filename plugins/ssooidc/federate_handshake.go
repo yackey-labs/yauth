@@ -12,7 +12,9 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
+	"github.com/yackey-labs/yauth/auth"
 	"github.com/yackey-labs/yauth/auth/safehttp"
+	"github.com/yackey-labs/yauth/domain"
 	"github.com/yackey-labs/yauth/middleware"
 	"github.com/yackey-labs/yauth/plugin"
 )
@@ -37,7 +39,7 @@ func (p *ssoOIDCPlugin) registerFederateStart(host plugin.PluginHost, api huma.A
 		Security:    []map[string][]string{{"sessionCookie": {}}},
 		Middlewares: flowGuards(api),
 	}, func(ctx context.Context, _ *struct{}) (*flowOutput, error) {
-		r, _, err := flowReqResp(ctx)
+		r, w, err := flowReqResp(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -49,8 +51,15 @@ func (p *ssoOIDCPlugin) registerFederateStart(host plugin.PluginHost, api huma.A
 		}
 		// org is optional: empty seeds a GLOBAL (org-less) connection, gated on
 		// the install-wide admin role instead of org membership.
-		if err := p.requireFlowAdmin(ctx, host, r, orgID); err != nil {
+		au, err := p.requireFlowAdmin(ctx, host, r, orgID)
+		if err != nil {
 			return nil, err
+		}
+		// A top-level navigation carries the Lax session cookie from anywhere,
+		// so without this any link could start a handshake in an admin's name,
+		// with an IdP and role of its choosing.
+		if host.Middleware().RefuseCrossSiteNavigation(r, au) {
+			return nil, huma.Error403Forbidden(middleware.CrossSiteNavigationDetail)
 		}
 		// idpBase is concatenated straight into the Location header at the
 		// bottom of this handler, and it arrived on the query string. Until
@@ -115,11 +124,18 @@ func (p *ssoOIDCPlugin) registerFederateStart(host plugin.PluginHost, api huma.A
 			connectionID = uuid.NewString()
 			loginSelector = "connection_id=" + url.QueryEscape(connectionID)
 		}
+		var bindSecret, binding string
+		if middleware.IsAmbientCredential(au) {
+			bindSecret, binding, err = auth.NewBoundLoginState()
+			if err != nil {
+				return nil, huma.Error500InternalServerError("mint federation browser binding failed")
+			}
+		}
 		now := time.Now()
 		req, err := signer.Sign(map[string]any{
 			"iss":                p.cfg.SelfIssuer,
 			"iat":                now.Unix(),
-			"exp":                now.Add(10 * time.Minute).Unix(), // covers the human approval
+			"exp":                now.Add(federationRequestTTL).Unix(),
 			"client_name":        appName,
 			"redirect_uris":      []string{base + "/api/auth/sso/callback"},
 			"scope":              scopes,
@@ -133,9 +149,15 @@ func (p *ssoOIDCPlugin) registerFederateStart(host plugin.PluginHost, api huma.A
 			"jit":             jit,
 			"default_role":    defaultRole,
 			"group_to_role":   parseGroupToRole(q.Get("group_to_role")),
+			"browser_binding": binding,
 		})
 		if err != nil {
 			return nil, huma.Error500InternalServerError("sign federation_request failed")
+		}
+		if binding != "" {
+			if c := federationBindingCookie(auth.LoginBindingCookie(cookieOptionsFromHost(host, r, 0), binding, bindSecret, federationRequestTTL)); c != nil {
+				http.SetCookie(w, c)
+			}
 		}
 		return &flowOutput{Status: http.StatusFound, Location: idpBase + "/federate/approve?req=" + url.QueryEscape(req)}, nil
 	})
@@ -154,7 +176,7 @@ func (p *ssoOIDCPlugin) registerFederateReturn(host plugin.PluginHost, api huma.
 		Security:    []map[string][]string{{"sessionCookie": {}}},
 		Middlewares: flowGuards(api),
 	}, func(ctx context.Context, _ *struct{}) (*flowOutput, error) {
-		r, _, err := flowReqResp(ctx)
+		r, w, err := flowReqResp(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -173,9 +195,22 @@ func (p *ssoOIDCPlugin) registerFederateReturn(host plugin.PluginHost, api huma.
 			return nil, huma.Error400BadRequest("invalid federation request: " + err.Error())
 		}
 		orgID := claimString(claims, "org_id") // empty → global connection
-		if err := p.requireFlowAdmin(ctx, host, r, orgID); err != nil {
+		au, err := p.requireFlowAdmin(ctx, host, r, orgID)
+		if err != nil {
 			return nil, err
 		}
+		binding := claimString(claims, "browser_binding")
+		if binding != "" {
+			// One return per start, whatever its outcome, so a refused or failed
+			// attempt leaves no binding cookie behind; the admin starts again.
+			if c := federationBindingCookie(auth.ClearLoginBindingCookie(cookieOptionsFromHost(host, r, 0), binding)); c != nil {
+				http.SetCookie(w, c)
+			}
+		}
+		if !federationReturnBound(r, au, binding) {
+			return nil, huma.Error403Forbidden("this federation handshake was not started in this browser; start it again")
+		}
+		launch := &flowOutput{Status: http.StatusFound, Location: p.launchTarget(claims)}
 		idpBase := strings.TrimRight(claimString(claims, "idp_base"), "/")
 		if idpBase == "" {
 			return nil, huma.Error400BadRequest("federation request missing idp_base")
@@ -192,7 +227,7 @@ func (p *ssoOIDCPlugin) registerFederateReturn(host plugin.PluginHost, api huma.
 		if existing, lerr := host.Repo().ListSsoConnectionsByOrg(ctx, orgID); lerr == nil {
 			for _, c := range existing {
 				if cfg, derr := unmarshalOidcConfig(p.cfg.EncryptionKey, c.Config); derr == nil && cfg.DiscoveryURL == discovery {
-					return &flowOutput{Status: http.StatusFound, Location: p.launchTarget(claims)}, nil
+					return launch, nil
 				}
 			}
 		}
@@ -217,8 +252,37 @@ func (p *ssoOIDCPlugin) registerFederateReturn(host plugin.PluginHost, api huma.
 		}); err != nil {
 			return nil, huma.Error500InternalServerError("seed connection: " + err.Error())
 		}
-		return &flowOutput{Status: http.StatusFound, Location: p.launchTarget(claims)}, nil
+		return launch, nil
 	})
+}
+
+// federationRequestTTL bounds the signed federation_request and its browser
+// binding cookie; it has to cover the IdP admin's manual approval.
+const federationRequestTTL = 10 * time.Minute
+
+// federationReturnBound reports whether the return leg may proceed for this
+// caller. A request started in a browser carries the digest of a secret held
+// in that browser's binding cookie, and only that browser can finish it. A
+// request started by a machine caller carries no binding and is finishable
+// only by a machine caller, so a leaked one cannot be replayed through a
+// logged-in admin's browser. The decision was fixed when start signed the
+// request, so nothing the return request carries can downgrade it.
+func federationReturnBound(r *http.Request, au *domain.AuthUser, binding string) bool {
+	if binding == "" {
+		return !middleware.IsAmbientCredential(au)
+	}
+	c, err := r.Cookie(auth.LoginBindingCookieName(binding))
+	return err == nil && auth.VerifyLoginBinding(binding, c.Value)
+}
+
+// federationBindingCookie pins the handshake's binding cookie to SameSite=Lax.
+// The return leg is always a top-level GET navigation from the IdP, which a
+// Lax cookie survives; the login flow's None is only needed for form_post.
+func federationBindingCookie(c *http.Cookie) *http.Cookie {
+	if c != nil {
+		c.SameSite = http.SameSiteLaxMode
+	}
+	return c
 }
 
 func (p *ssoOIDCPlugin) launchTarget(claims map[string]any) string {
@@ -228,16 +292,17 @@ func (p *ssoOIDCPlugin) launchTarget(claims map[string]any) string {
 	return "/admin/sso"
 }
 
-// requireFlowAdmin authenticates the request and requires org-admin on orgID —
-// or, when orgID is empty (global connection), the install-wide admin role.
+// requireFlowAdmin authenticates the request, requires org-admin on orgID —
+// or, when orgID is empty (global connection), the install-wide admin role —
+// and returns the resolved caller.
 //
 // The federation flow routes carry flowGuards (StashHTTPHuma only — no auth
 // middleware), so this helper is the whole gate: authn, the must-change-password
 // check RequireAuthHuma would otherwise have applied, then authz.
-func (p *ssoOIDCPlugin) requireFlowAdmin(ctx context.Context, host plugin.PluginHost, r *http.Request, orgID string) error {
+func (p *ssoOIDCPlugin) requireFlowAdmin(ctx context.Context, host plugin.PluginHost, r *http.Request, orgID string) (*domain.AuthUser, error) {
 	au, err := host.Middleware().ResolveAuth(r)
 	if err != nil || au == nil {
-		return huma.Error401Unauthorized("authentication required")
+		return nil, huma.Error401Unauthorized("authentication required")
 	}
 	// Resolving identity ourselves means we do not inherit RequireAuthHuma's
 	// must-change-password gate: without this, an admin still holding an
@@ -248,7 +313,7 @@ func (p *ssoOIDCPlugin) requireFlowAdmin(ctx context.Context, host plugin.Plugin
 	// gated — so this cannot drift from them. Checked before authz so the answer
 	// is the same whether the caller is an org admin or the install admin.
 	if middleware.MustRotatePassword(au) {
-		return huma.Error403Forbidden(middleware.MustChangePasswordDetail)
+		return nil, huma.Error403Forbidden(middleware.MustChangePasswordDetail)
 	}
 	if orgID == "" {
 		// A GLOBAL connection is install-wide, so the gate is the install-wide
@@ -262,9 +327,9 @@ func (p *ssoOIDCPlugin) requireFlowAdmin(ctx context.Context, host plugin.Plugin
 		// isInstallAdmin term in plugins/organizations/handlers.go.
 		adminAU, aerr := host.Middleware().ResolveAdmin(r)
 		if aerr != nil || adminAU == nil || adminAU.Principal.IsServiceAccount() {
-			return huma.Error403Forbidden("admin role required")
+			return nil, huma.Error403Forbidden("admin role required")
 		}
-		return nil
+		return au, nil
 	}
 	// requireOrgAdmin reads the AuthUser off the CONTEXT, and flowGuards is
 	// StashHTTPHuma only — nothing on these routes ever put one there, so this
@@ -272,9 +337,9 @@ func (p *ssoOIDCPlugin) requireFlowAdmin(ctx context.Context, host plugin.Plugin
 	// credential by hand above; publish it under the key RequireAuth would have
 	// used so the shared helper can see it.
 	if _, err := requireOrgAdmin(middleware.WithAuthUser(ctx, au), host, orgID); err != nil {
-		return err
+		return nil, err
 	}
-	return nil
+	return au, nil
 }
 
 func (p *ssoOIDCPlugin) redeemGrant(ctx context.Context, idpBase, grant string) (clientID, clientSecret string, err error) {

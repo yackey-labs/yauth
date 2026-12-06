@@ -70,6 +70,12 @@ import (
 // support ticket has to be able to find the knob without the source.
 const CrossSiteWriteDetail = "cross-site state-changing request refused: this request carried a session cookie and the browser reported it as cross-site. Add the calling origin to server.cross_site_writes.origins (which defaults to server.cors.allowed_origins), or set server.cross_site_writes.allow: true to turn this check off."
 
+// CrossSiteNavigationDetail is the `detail` returned when
+// [RefuseCrossSiteNavigation] refuses a request. Like [CrossSiteWriteDetail] it
+// names the escape hatches, and it also says why a bookmark or a link opened
+// from a mail or chat app is refused, since allow-listing cannot fix that.
+const CrossSiteNavigationDetail = "refused: this action must be started from a page of this deployment, or from a page whose origin is in server.cross_site_writes.origins (which defaults to server.cors.allowed_origins) and which sends a Referer. A link opened from a mail or chat app, a bookmark or a typed URL cannot start it. Set server.cross_site_writes.allow: true to turn this check off."
+
 // RefuseCrossSiteWrite reports whether r must be refused as a cross-site
 // state change made with an ambient (cookie) credential.
 //
@@ -183,6 +189,73 @@ func RefuseCrossSiteWrite(cfg Config, r *http.Request, au *domain.AuthUser) bool
 // *Middleware handle.
 func (m *Middleware) RefuseCrossSiteWrite(r *http.Request, au *domain.AuthUser) bool {
 	return RefuseCrossSiteWrite(m.cfg, r, au)
+}
+
+// RefuseCrossSiteNavigation is RefuseCrossSiteWrite for the few GET routes
+// whose GET itself starts a state change, such as the guided SSO federation
+// handshake, which 302s an admin's browser to an IdP with a request signed by
+// this deployment. A top-level navigation carries the SameSite=Lax session
+// cookie from anywhere, so any link could otherwise start one in an admin's
+// name.
+//
+// It shares the write guard's kill switch, machine-credential exemption and
+// allow-list, but it is stricter than the write guard because a GET needs no
+// script: a plain link does it. A navigation carries no Origin, so the calling
+// origin is read off Referer. For a cookie caller:
+//
+//	Sec-Fetch-Site: same-origin            -> allow
+//	Sec-Fetch-Site: none                   -> refuse (a link opened from a
+//	                                          mail or chat app, a typed URL or a
+//	                                          bookmark: no page vouches for it)
+//	Sec-Fetch-Site: same-site / cross-site -> allow only if the Referer's
+//	                                          origin is on the allow-list
+//	no Sec-Fetch-Site, Referer present     -> allow only if the Referer is this
+//	                                          deployment (r.Host or SelfOrigin)
+//	                                          or on the allow-list
+//	no Sec-Fetch-Site, no Referer          -> allow (not a browser, or a browser
+//	                                          too old to send Fetch Metadata)
+//
+// Where a Referer is needed, a page that suppresses it (Referrer-Policy:
+// no-referrer) is refused, and an allow-list of "*" does not stand in for a
+// missing one: the safe side.
+func RefuseCrossSiteNavigation(cfg Config, r *http.Request, au *domain.AuthUser) bool {
+	if cfg.AllowCrossSiteWrites || !IsAmbientCredential(au) {
+		return false
+	}
+	refererOrigin := ""
+	if ref, err := url.Parse(strings.TrimSpace(r.Header.Get("Referer"))); err == nil && ref.Scheme != "" && ref.Host != "" {
+		refererOrigin = ref.Scheme + "://" + ref.Host
+	}
+	switch strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))) {
+	case "same-origin":
+		return false
+	case "":
+		if refererOrigin == "" {
+			return false
+		}
+		host := hostOfOrigin(refererOrigin)
+		if host == strings.ToLower(r.Host) || host == hostOfOrigin(cfg.SelfOrigin) {
+			return false
+		}
+		return !crossSiteOriginAllowed(cfg, refererOrigin)
+	case "none":
+		return true
+	default:
+		return refererOrigin == "" || !crossSiteOriginAllowed(cfg, refererOrigin)
+	}
+}
+
+// RefuseCrossSiteNavigation is the method form, for plugins holding the host's
+// *Middleware.
+func (m *Middleware) RefuseCrossSiteNavigation(r *http.Request, au *domain.AuthUser) bool {
+	return RefuseCrossSiteNavigation(m.cfg, r, au)
+}
+
+// IsAmbientCredential reports whether au authenticated with a credential the
+// browser attaches on its own (the session cookie), as opposed to a bearer
+// token or API key that a cross-site page cannot make it send.
+func IsAmbientCredential(au *domain.AuthUser) bool {
+	return au != nil && !isMachineMethod(au.Method)
 }
 
 // crossSiteOriginAllowed reports whether origin is on the effective

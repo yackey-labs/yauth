@@ -246,3 +246,27 @@ func TestOrgKeyNeedsMembersInviteToLetPeopleJoinThroughADomain(t *testing.T) {
 		t.Errorf("require_email_verified after a refused PATCH = %+v (%v), want true", d, err)
 	}
 }
+
+func TestNarrowedOrgKeyCannotMintOrRotateAKeyWithACustomRole(t *testing.T) {
+	f := seedOrgFixture(t)
+	base := "/organizations/" + f.orgID + "/api-keys"
+	customRoleKey := seedOrgKey(t, f.repo, f.orgID, f.owner.ID, "app_superadmin", nil)
+
+	narrowed := newTestServerWithSharedRepoAndPrincipal(t, orgKeyCaller(f, auth.RoleAdmin, []string{"settings:write"}), f.repo)
+	if status, body := callStatus(t, http.MethodPost, narrowed.URL+base,
+		map[string]any{"name": "escalate", "role": "app_superadmin"}); status != http.StatusForbidden {
+		t.Errorf("narrowed key minting a custom-role key = %d, want 403; body=%s", status, body)
+	}
+	if status, body := callStatus(t, http.MethodPost, narrowed.URL+base+"/"+customRoleKey+"/rotate", nil); status != http.StatusForbidden {
+		t.Errorf("narrowed key rotating a custom-role key = %d, want 403; body=%s", status, body)
+	}
+
+	full := newTestServerWithSharedRepoAndPrincipal(t, orgKeyCaller(f, auth.RoleAdmin, nil), f.repo)
+	if status, body := callStatus(t, http.MethodPost, full.URL+base,
+		map[string]any{"name": "custom", "role": "app_superadmin"}); status != http.StatusCreated {
+		t.Errorf("unnarrowed admin key minting a custom-role key = %d, want 201; body=%s", status, body)
+	}
+	if status, body := callStatus(t, http.MethodPost, full.URL+base+"/"+customRoleKey+"/rotate", nil); status != http.StatusOK && status != http.StatusCreated {
+		t.Errorf("unnarrowed admin key rotating a custom-role key = %d, want success; body=%s", status, body)
+	}
+}

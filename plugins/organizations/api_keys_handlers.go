@@ -254,6 +254,17 @@ func keyGrantFitsInside(grants auth.PermissionSet, role string, permissions []st
 	return true
 }
 
+// requireKeyMayHandOnCustomRole refuses an org API key caller that would
+// mint or rotate a key holding a custom role without the full admin grant.
+// keyGrantFitsInside cannot see a custom role's authority, which belongs to
+// the application, so it would let any key through.
+func requireKeyMayHandOnCustomRole(au *domain.AuthUser, grants auth.PermissionSet, role string) error {
+	if role == "" || auth.IsBuiltinRole(role) {
+		return nil
+	}
+	return requireRoleWithinKeyGrant(au, grants, role)
+}
+
 // appScopeMissingFromCallerKey returns the first application-defined scope in
 // permissions that an org API key caller does not carry in its own list, or
 // "" when there is none. People are not held to this: yauth does not reason
@@ -353,6 +364,9 @@ func (p *orgsPlugin) registerCreateOrgAPIKey(host plugin.PluginHost, api huma.AP
 		}
 		if !keyGrantFitsInside(caller.grants, derefOrEmpty(req.Role), req.Permissions) {
 			return nil, huma.Error403Forbidden("cannot mint a key with permissions you do not hold")
+		}
+		if err := requireKeyMayHandOnCustomRole(au, caller.grants, derefOrEmpty(req.Role)); err != nil {
+			return nil, err
 		}
 		if scope := appScopeMissingFromCallerKey(au, req.Permissions); scope != "" {
 			return nil, huma.Error403Forbidden("cannot grant permission '" + scope + "' — the calling key does not hold it")
@@ -571,6 +585,9 @@ func (p *orgsPlugin) registerRotateOrgAPIKey(host plugin.PluginHost, api huma.AP
 		oldScopes := auth.DecodeScopes(old.Scopes)
 		if !keyGrantFitsInside(caller.grants, derefOrEmpty(old.Role), oldScopes) {
 			return nil, huma.Error403Forbidden("cannot rotate a key with permissions you do not hold")
+		}
+		if err := requireKeyMayHandOnCustomRole(au, caller.grants, derefOrEmpty(old.Role)); err != nil {
+			return nil, err
 		}
 		if scope := appScopeMissingFromCallerKey(au, oldScopes); scope != "" {
 			return nil, huma.Error403Forbidden("cannot rotate a key holding '" + scope + "' — the calling key does not hold it")

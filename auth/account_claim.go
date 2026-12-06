@@ -122,7 +122,7 @@ func ClaimUnverifiedAccount(ctx context.Context, r AccountClaimRepo, u *domain.U
 		return false, err
 	}
 	if proof == InboxProofTakeover {
-		claimedAt = time.Now().UTC().Truncate(time.Microsecond)
+		claimedAt = stampAfter(claimedAt)
 		if err := cutOffPreProofAccess(ctx, r, u.ID, claimedAt); err != nil {
 			return false, err
 		}
@@ -217,6 +217,17 @@ func ExternalIdentityStillLinks(ctx context.Context, r repo.ExternalIdentityRepo
 		return false, fmt.Errorf("auth: re-read sso link after sign-in: %w", err)
 	}
 	return link != nil && link.UserID == userID, nil
+}
+
+// stampAfter returns the current time at the microsecond precision ClaimedAt
+// is stored at, moved past prev if the clock has not yet left it, so the
+// second cut-off's stamp always differs from the first.
+func stampAfter(prev time.Time) time.Time {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if !now.After(prev) {
+		return prev.Add(time.Microsecond)
+	}
+	return now
 }
 
 func waitOutSecond(ctx context.Context, t time.Time) error {

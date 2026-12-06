@@ -428,6 +428,47 @@ func TestSessionIssuedWhileATakeoverClaimRunsIsWithdrawn(t *testing.T) {
 	}
 }
 
+// signInBetweenTheClaimsCutOffs reads the account the way a sign-in does
+// before checking its credential, at the point where the claim has cut off
+// access once and removed the password but has not yet removed the other
+// sign-in methods: a registrant whose passkey is still there.
+type signInBetweenTheClaimsCutOffs struct {
+	*memrepo.Repo
+	t      *testing.T
+	readAs *domain.User
+}
+
+func (r *signInBetweenTheClaimsCutOffs) GetPasskeysByUserID(ctx context.Context, userID string) ([]*domain.WebauthnCredential, error) {
+	if r.readAs == nil {
+		u, err := r.Repo.GetUserByID(ctx, userID)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		r.readAs = u
+	}
+	return r.Repo.GetPasskeysByUserID(ctx, userID)
+}
+
+func TestSessionForASignInThatReadTheAccountMidClaimIsWithdrawn(t *testing.T) {
+	ctx := context.Background()
+	acct := seedSquattedAccount(t, false)
+	r := &signInBetweenTheClaimsCutOffs{Repo: acct.repo, t: t}
+	if _, err := ClaimUnverifiedAccount(ctx, r, acct.user, InboxProofTakeover); err != nil {
+		t.Fatal(err)
+	}
+	if r.readAs == nil || r.readAs.ClaimedAt == nil {
+		t.Fatal("the sign-in did not read the account after the claim's first cut-off")
+	}
+
+	_, _, err := IssueSessionUnlessClaimed(ctx, acct.repo, r.readAs, nil, nil, time.Hour)
+	if !errors.Is(err, ErrClaimedDuringSignIn) {
+		t.Fatalf("err = %v, want ErrClaimedDuringSignIn: a sign-in that read the account mid-claim kept its session", err)
+	}
+	if _, n, _ := acct.repo.ListSessions(ctx, domain.ListSessionsFilters{UserID: &acct.user.ID}); n != 0 {
+		t.Errorf("%d sessions remain for the claimed account", n)
+	}
+}
+
 func TestSessionIssuedForAnAccountNotClaimedMeanwhileIsKept(t *testing.T) {
 	ctx := context.Background()
 	acct := seedSquattedAccount(t, false)
@@ -463,5 +504,12 @@ func TestExternalIdentityStillLinks(t *testing.T) {
 	}
 	if ok, err := ExternalIdentityStillLinks(ctx, acct.repo, provider, ext, acct.user.ID); err != nil || ok {
 		t.Errorf("link removed by a claim: got %v, %v; want false", ok, err)
+	}
+}
+
+func TestSecondClaimStampIsLaterThanTheFirstEvenIfTheClockHasNotMoved(t *testing.T) {
+	first := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
+	if second := stampAfter(first); !second.After(first) {
+		t.Errorf("second stamp %v is not after the first %v, so a sign-in that read the first cannot tell them apart", second, first)
 	}
 }

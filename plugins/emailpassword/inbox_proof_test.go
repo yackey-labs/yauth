@@ -8,14 +8,19 @@ package emailpassword_test
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	yauth "github.com/yackey-labs/yauth"
 	"github.com/yackey-labs/yauth/auth"
+	"github.com/yackey-labs/yauth/auth/passwordpolicy"
 	"github.com/yackey-labs/yauth/domain"
+	"github.com/yackey-labs/yauth/plugins/emailpassword"
 	"github.com/yackey-labs/yauth/repo"
+	"github.com/yackey-labs/yauth/repo/memrepo"
 )
 
 const preProofPassword = "registrant-pw-123"
@@ -127,5 +132,46 @@ func TestVerifyEmailRemovesSignInMethodsAddedBeforeTheProof(t *testing.T) {
 	login := postJSON(t, srv.URL+"/api/auth/login", map[string]any{"email": email, "password": preProofPassword})
 	if body := drain(login); login.StatusCode != http.StatusOK {
 		t.Errorf("verifying must keep the registered password: %d %s", login.StatusCode, body)
+	}
+}
+
+func TestPasswordResetOnAClaimedAccountIsNotHeldToTheRegistrantsPasswordHistory(t *testing.T) {
+	r := memrepo.New()
+	ya, err := yauth.New(r, yauth.NewDefaultConfig()).
+		WithPlugin(emailpassword.New(emailpassword.Config{
+			MinPasswordLength: 8,
+			HIBPCheck:         false,
+			HIBPCheckSet:      true,
+			PasswordPolicy:    passwordpolicy.Policy{HistoryCount: 5},
+		})).
+		Build()
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/api/auth/", http.StripPrefix("/api/auth", ya.Router()))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	u := seedPreProofAccount(t, r, "victim@corp.example", false)
+	const earlierRegistrantPassword = "registrant-earlier-pw-456"
+	earlierHash, err := auth.HashPassword(earlierRegistrantPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.AppendPasswordHistory(context.Background(), domain.NewPasswordHistory{ID: uuid.NewString(), UserID: u.ID, PasswordHash: earlierHash, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, pw := range []string{preProofPassword, earlierRegistrantPassword} {
+		res := postJSON(t, srv.URL+"/api/auth/reset-password", map[string]any{"token": plantResetToken(t, r, u.ID), "password": pw})
+		if body := drain(res); res.StatusCode != http.StatusOK {
+			t.Fatalf("the owner's reset to %q was judged against the registrant's passwords: %d %s", pw, res.StatusCode, body)
+		}
+		if pw == preProofPassword {
+			if h, _ := r.GetPasswordHistory(context.Background(), u.ID, 10); len(h) != 0 {
+				t.Fatalf("the registrant's passwords survived the claim in the owner's history: %d row(s)", len(h))
+			}
+		}
 	}
 }

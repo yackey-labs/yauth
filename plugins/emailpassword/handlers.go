@@ -1597,6 +1597,13 @@ func (p *emailPasswordPlugin) registerResetPassword(host plugin.PluginHost, api 
 		if u.SuspendedAt != nil {
 			return nil, huma.Error403Forbidden("account is deactivated")
 		}
+		// The reset link proved the mailbox. On an account whose address was
+		// never proved, everything attached before now may be the registrant's
+		// rather than the owner's, their password and its history included, so
+		// the claim runs before the new password is compared with either.
+		if _, err := auth.ClaimUnverifiedAccount(ctx, repoRef, u, auth.InboxProofTakeover); err != nil {
+			return nil, huma.Error500InternalServerError("unable to reset password")
+		}
 
 		// Load current hash (if any) so we can compare and append to
 		// history. Missing password is OK — the user may have signed
@@ -1623,12 +1630,6 @@ func (p *emailPasswordPlugin) registerResetPassword(host plugin.PluginHost, api 
 		}
 		if currentHash != "" {
 			p.recordHistory(ctx, repoRef, pr.UserID, currentHash)
-		}
-		// The reset link proved the mailbox. On an account whose address was
-		// never proved, everything attached before now may be the registrant's
-		// rather than the owner's.
-		if _, err := auth.ClaimUnverifiedAccount(ctx, repoRef, u, auth.InboxProofTakeover); err != nil {
-			return nil, huma.Error500InternalServerError("unable to reset password")
 		}
 		if err := repoRef.UpsertPassword(ctx, domain.NewPassword{
 			UserID:       pr.UserID,

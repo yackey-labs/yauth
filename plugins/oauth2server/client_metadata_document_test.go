@@ -1416,6 +1416,31 @@ func TestMetadataDocumentClient_AdminMayEditWhatTheDocumentDoesNotSet(t *testing
 	}
 }
 
+func TestMetadataDocumentClient_AdminLogoEditKeepsTheDocumentsClientURI(t *testing.T) {
+	h := newCIMDHarness(t, nil)
+	doc := appDocument()
+	doc["client_uri"] = "https://app.example.com"
+	h.docs.serveDocument(appClientID, doc, "")
+	_, admin := h.seedUser(t, "admin@idp.test", "admin")
+	_, cookie := h.seedUser(t, "alice@idp.test", "user")
+	h.authorize(t, cookie, appClientID, appRedirect)
+	path := "/oauth2/clients/" + url.PathEscape(appClientID)
+
+	if status, got := h.adminJSON(t, http.MethodPatch, path, admin, `{"logo_uri":"https://app.example.com/logo.png"}`); status != http.StatusOK {
+		t.Fatalf("PATCH logo_uri: %d %v", status, got)
+	}
+	stored, err := h.repo.GetOAuth2ClientByClientID(context.Background(), appClientID)
+	if err != nil {
+		t.Fatalf("read client: %v", err)
+	}
+	if stored.ClientURI == nil || *stored.ClientURI != "https://app.example.com" {
+		t.Fatalf("editing logo_uri changed the client_uri the document sets: %v", stored.ClientURI)
+	}
+	if stored.LogoURI == nil || *stored.LogoURI != "https://app.example.com/logo.png" {
+		t.Fatalf("logo_uri was not saved: %v", stored.LogoURI)
+	}
+}
+
 func TestMetadataDocumentClient_ConsentRefusesARedirectTheDocumentDropped(t *testing.T) {
 	h := newCIMDHarness(t, nil)
 	h.docs.serveDocument(appClientID, appDocument(), "")

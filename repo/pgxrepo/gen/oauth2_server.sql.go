@@ -335,7 +335,7 @@ func (q *Queries) GetDeviceCodeByUserCodePending(ctx context.Context, userCode s
 }
 
 const getOAuth2ClientByClientID = `-- name: GetOAuth2ClientByClientID :one
-SELECT id, client_id, client_secret_hash, redirect_uris, client_name, grant_types, scopes, is_public, created_at, token_endpoint_auth_method, public_key_pem, jwks_uri, banned_at, banned_reason, enforce_group_assignment, post_logout_redirect_uris, backchannel_logout_uri, backchannel_logout_session_required, dynamically_registered, last_used_at, initiate_login_uri, client_uri, logo_uri FROM yauth_oauth2_clients WHERE client_id = $1 LIMIT 1
+SELECT id, client_id, client_secret_hash, redirect_uris, client_name, grant_types, scopes, is_public, created_at, token_endpoint_auth_method, public_key_pem, jwks_uri, banned_at, banned_reason, enforce_group_assignment, post_logout_redirect_uris, backchannel_logout_uri, backchannel_logout_session_required, dynamically_registered, last_used_at, initiate_login_uri, client_uri, logo_uri, client_id_metadata_document, metadata_fetched_at, metadata_expires_at, jwks FROM yauth_oauth2_clients WHERE client_id = $1 LIMIT 1
 `
 
 func (q *Queries) GetOAuth2ClientByClientID(ctx context.Context, clientID string) (YauthOauth2Client, error) {
@@ -365,6 +365,10 @@ func (q *Queries) GetOAuth2ClientByClientID(ctx context.Context, clientID string
 		&i.InitiateLoginUri,
 		&i.ClientUri,
 		&i.LogoUri,
+		&i.ClientIDMetadataDocument,
+		&i.MetadataFetchedAt,
+		&i.MetadataExpiresAt,
+		&i.Jwks,
 	)
 	return i, err
 }
@@ -410,7 +414,7 @@ func (q *Queries) GetUsedAuthorizationCodeByHash(ctx context.Context, codeHash s
 }
 
 const listBannedOAuth2Clients = `-- name: ListBannedOAuth2Clients :many
-SELECT id, client_id, client_secret_hash, redirect_uris, client_name, grant_types, scopes, is_public, created_at, token_endpoint_auth_method, public_key_pem, jwks_uri, banned_at, banned_reason, enforce_group_assignment, post_logout_redirect_uris, backchannel_logout_uri, backchannel_logout_session_required, dynamically_registered, last_used_at, initiate_login_uri, client_uri, logo_uri FROM yauth_oauth2_clients WHERE banned_at IS NOT NULL ORDER BY banned_at DESC
+SELECT id, client_id, client_secret_hash, redirect_uris, client_name, grant_types, scopes, is_public, created_at, token_endpoint_auth_method, public_key_pem, jwks_uri, banned_at, banned_reason, enforce_group_assignment, post_logout_redirect_uris, backchannel_logout_uri, backchannel_logout_session_required, dynamically_registered, last_used_at, initiate_login_uri, client_uri, logo_uri, client_id_metadata_document, metadata_fetched_at, metadata_expires_at, jwks FROM yauth_oauth2_clients WHERE banned_at IS NOT NULL ORDER BY banned_at DESC
 `
 
 func (q *Queries) ListBannedOAuth2Clients(ctx context.Context) ([]YauthOauth2Client, error) {
@@ -446,6 +450,10 @@ func (q *Queries) ListBannedOAuth2Clients(ctx context.Context) ([]YauthOauth2Cli
 			&i.InitiateLoginUri,
 			&i.ClientUri,
 			&i.LogoUri,
+			&i.ClientIDMetadataDocument,
+			&i.MetadataFetchedAt,
+			&i.MetadataExpiresAt,
+			&i.Jwks,
 		); err != nil {
 			return nil, err
 		}
@@ -488,7 +496,7 @@ func (q *Queries) ListConsentsByUserID(ctx context.Context, userID string) ([]Ya
 }
 
 const listOAuth2Clients = `-- name: ListOAuth2Clients :many
-SELECT id, client_id, client_secret_hash, redirect_uris, client_name, grant_types, scopes, is_public, created_at, token_endpoint_auth_method, public_key_pem, jwks_uri, banned_at, banned_reason, enforce_group_assignment, post_logout_redirect_uris, backchannel_logout_uri, backchannel_logout_session_required, dynamically_registered, last_used_at, initiate_login_uri, client_uri, logo_uri FROM yauth_oauth2_clients ORDER BY created_at DESC
+SELECT id, client_id, client_secret_hash, redirect_uris, client_name, grant_types, scopes, is_public, created_at, token_endpoint_auth_method, public_key_pem, jwks_uri, banned_at, banned_reason, enforce_group_assignment, post_logout_redirect_uris, backchannel_logout_uri, backchannel_logout_session_required, dynamically_registered, last_used_at, initiate_login_uri, client_uri, logo_uri, client_id_metadata_document, metadata_fetched_at, metadata_expires_at, jwks FROM yauth_oauth2_clients ORDER BY created_at DESC
 `
 
 func (q *Queries) ListOAuth2Clients(ctx context.Context) ([]YauthOauth2Client, error) {
@@ -524,6 +532,10 @@ func (q *Queries) ListOAuth2Clients(ctx context.Context) ([]YauthOauth2Client, e
 			&i.InitiateLoginUri,
 			&i.ClientUri,
 			&i.LogoUri,
+			&i.ClientIDMetadataDocument,
+			&i.MetadataFetchedAt,
+			&i.MetadataExpiresAt,
+			&i.Jwks,
 		); err != nil {
 			return nil, err
 		}
@@ -536,7 +548,7 @@ func (q *Queries) ListOAuth2Clients(ctx context.Context) ([]YauthOauth2Client, e
 }
 
 const listOAuth2ClientsWithBackchannelLogout = `-- name: ListOAuth2ClientsWithBackchannelLogout :many
-SELECT id, client_id, client_secret_hash, redirect_uris, client_name, grant_types, scopes, is_public, created_at, token_endpoint_auth_method, public_key_pem, jwks_uri, banned_at, banned_reason, enforce_group_assignment, post_logout_redirect_uris, backchannel_logout_uri, backchannel_logout_session_required, dynamically_registered, last_used_at, initiate_login_uri, client_uri, logo_uri FROM yauth_oauth2_clients WHERE backchannel_logout_uri IS NOT NULL AND backchannel_logout_uri <> ''
+SELECT id, client_id, client_secret_hash, redirect_uris, client_name, grant_types, scopes, is_public, created_at, token_endpoint_auth_method, public_key_pem, jwks_uri, banned_at, banned_reason, enforce_group_assignment, post_logout_redirect_uris, backchannel_logout_uri, backchannel_logout_session_required, dynamically_registered, last_used_at, initiate_login_uri, client_uri, logo_uri, client_id_metadata_document, metadata_fetched_at, metadata_expires_at, jwks FROM yauth_oauth2_clients WHERE backchannel_logout_uri IS NOT NULL AND backchannel_logout_uri <> ''
 `
 
 func (q *Queries) ListOAuth2ClientsWithBackchannelLogout(ctx context.Context) ([]YauthOauth2Client, error) {
@@ -572,6 +584,10 @@ func (q *Queries) ListOAuth2ClientsWithBackchannelLogout(ctx context.Context) ([
 			&i.InitiateLoginUri,
 			&i.ClientUri,
 			&i.LogoUri,
+			&i.ClientIDMetadataDocument,
+			&i.MetadataFetchedAt,
+			&i.MetadataExpiresAt,
+			&i.Jwks,
 		); err != nil {
 			return nil, err
 		}
@@ -616,7 +632,7 @@ const setOAuth2ClientBanned = `-- name: SetOAuth2ClientBanned :one
 UPDATE yauth_oauth2_clients
 SET banned_at = $2, banned_reason = $3
 WHERE client_id = $1
-RETURNING id, client_id, client_secret_hash, redirect_uris, client_name, grant_types, scopes, is_public, created_at, token_endpoint_auth_method, public_key_pem, jwks_uri, banned_at, banned_reason, enforce_group_assignment, post_logout_redirect_uris, backchannel_logout_uri, backchannel_logout_session_required, dynamically_registered, last_used_at, initiate_login_uri, client_uri, logo_uri
+RETURNING id, client_id, client_secret_hash, redirect_uris, client_name, grant_types, scopes, is_public, created_at, token_endpoint_auth_method, public_key_pem, jwks_uri, banned_at, banned_reason, enforce_group_assignment, post_logout_redirect_uris, backchannel_logout_uri, backchannel_logout_session_required, dynamically_registered, last_used_at, initiate_login_uri, client_uri, logo_uri, client_id_metadata_document, metadata_fetched_at, metadata_expires_at, jwks
 `
 
 type SetOAuth2ClientBannedParams struct {
@@ -652,6 +668,10 @@ func (q *Queries) SetOAuth2ClientBanned(ctx context.Context, arg SetOAuth2Client
 		&i.InitiateLoginUri,
 		&i.ClientUri,
 		&i.LogoUri,
+		&i.ClientIDMetadataDocument,
+		&i.MetadataFetchedAt,
+		&i.MetadataExpiresAt,
+		&i.Jwks,
 	)
 	return i, err
 }
@@ -810,4 +830,95 @@ func (q *Queries) UpdateDeviceCodeStatus(ctx context.Context, arg UpdateDeviceCo
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const upsertMetadataDocumentClient = `-- name: UpsertMetadataDocumentClient :one
+INSERT INTO yauth_oauth2_clients (
+    id, client_id, client_name, redirect_uris, grant_types, scopes, is_public,
+    created_at, token_endpoint_auth_method, jwks_uri, jwks, client_uri,
+    post_logout_redirect_uris, dynamically_registered, client_id_metadata_document,
+    metadata_fetched_at, metadata_expires_at
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, '[]', TRUE, TRUE, $13, $14)
+ON CONFLICT (client_id) DO UPDATE SET
+    client_name = EXCLUDED.client_name,
+    redirect_uris = EXCLUDED.redirect_uris,
+    grant_types = EXCLUDED.grant_types,
+    scopes = EXCLUDED.scopes,
+    is_public = EXCLUDED.is_public,
+    token_endpoint_auth_method = EXCLUDED.token_endpoint_auth_method,
+    jwks_uri = EXCLUDED.jwks_uri,
+    jwks = EXCLUDED.jwks,
+    client_uri = EXCLUDED.client_uri,
+    metadata_fetched_at = EXCLUDED.metadata_fetched_at,
+    metadata_expires_at = EXCLUDED.metadata_expires_at
+WHERE yauth_oauth2_clients.client_id_metadata_document
+RETURNING id, client_id, client_secret_hash, redirect_uris, client_name, grant_types, scopes, is_public, created_at, token_endpoint_auth_method, public_key_pem, jwks_uri, banned_at, banned_reason, enforce_group_assignment, post_logout_redirect_uris, backchannel_logout_uri, backchannel_logout_session_required, dynamically_registered, last_used_at, initiate_login_uri, client_uri, logo_uri, client_id_metadata_document, metadata_fetched_at, metadata_expires_at, jwks
+`
+
+type UpsertMetadataDocumentClientParams struct {
+	ID                      string
+	ClientID                string
+	ClientName              *string
+	RedirectUris            string
+	GrantTypes              string
+	Scopes                  *string
+	IsPublic                bool
+	CreatedAt               pgtype.Timestamptz
+	TokenEndpointAuthMethod *string
+	JwksUri                 *string
+	Jwks                    *string
+	ClientUri               *string
+	MetadataFetchedAt       pgtype.Timestamptz
+	MetadataExpiresAt       pgtype.Timestamptz
+}
+
+func (q *Queries) UpsertMetadataDocumentClient(ctx context.Context, arg UpsertMetadataDocumentClientParams) (YauthOauth2Client, error) {
+	row := q.db.QueryRow(ctx, upsertMetadataDocumentClient,
+		arg.ID,
+		arg.ClientID,
+		arg.ClientName,
+		arg.RedirectUris,
+		arg.GrantTypes,
+		arg.Scopes,
+		arg.IsPublic,
+		arg.CreatedAt,
+		arg.TokenEndpointAuthMethod,
+		arg.JwksUri,
+		arg.Jwks,
+		arg.ClientUri,
+		arg.MetadataFetchedAt,
+		arg.MetadataExpiresAt,
+	)
+	var i YauthOauth2Client
+	err := row.Scan(
+		&i.ID,
+		&i.ClientID,
+		&i.ClientSecretHash,
+		&i.RedirectUris,
+		&i.ClientName,
+		&i.GrantTypes,
+		&i.Scopes,
+		&i.IsPublic,
+		&i.CreatedAt,
+		&i.TokenEndpointAuthMethod,
+		&i.PublicKeyPem,
+		&i.JwksUri,
+		&i.BannedAt,
+		&i.BannedReason,
+		&i.EnforceGroupAssignment,
+		&i.PostLogoutRedirectUris,
+		&i.BackchannelLogoutUri,
+		&i.BackchannelLogoutSessionRequired,
+		&i.DynamicallyRegistered,
+		&i.LastUsedAt,
+		&i.InitiateLoginUri,
+		&i.ClientUri,
+		&i.LogoUri,
+		&i.ClientIDMetadataDocument,
+		&i.MetadataFetchedAt,
+		&i.MetadataExpiresAt,
+		&i.Jwks,
+	)
+	return i, err
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/yackey-labs/yauth/middleware"
 	"github.com/yackey-labs/yauth/plugin"
+	"github.com/yackey-labs/yauth/plugins/oidc"
 )
 
 // This file carries the huma-native transport for the oauth2server plugin.
@@ -362,7 +363,19 @@ func (p *oauth2Plugin) registerRoutes(host plugin.PluginHost, api huma.API, mw *
 	}, streamIDAID(p.handleUnassignClientRole(host)))
 
 	// --- RFC 8414 authorization server metadata (public) ---
-	reg("oauth2-authorization-server-metadata", http.MethodGet, "/.well-known/oauth-authorization-server", "OAuth2 authorization server metadata (RFC 8414)", publicSec, public, p.handleAuthServerMetadata(host))
+	// The operation carries whether metadata document clients are on, so
+	// plugins/oidc's discovery document can say the same without a copy of
+	// this plugin's config.
+	huma.Register(api, huma.Operation{
+		OperationID: "oauth2-authorization-server-metadata",
+		Method:      http.MethodGet,
+		Path:        prefix + "/.well-known/oauth-authorization-server",
+		Summary:     "OAuth2 authorization server metadata (RFC 8414)",
+		Tags:        tag,
+		Security:    publicSec,
+		Middlewares: public,
+		Metadata:    map[string]any{oidc.ClientIDMetadataDocumentSupportedKey: p.metadataDocumentsEnabled()},
+	}, stream(p.handleAuthServerMetadata(host)))
 
 	// --- authorization-code + consent (session-gated) ---
 	reg("oauth2-authorize", http.MethodGet, "/oauth/authorize", "OAuth2 authorization endpoint", sessionSec, authed, p.handleAuthorize(host))

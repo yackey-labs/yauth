@@ -66,13 +66,19 @@ func (p *oauth2Plugin) handleDeviceAuth(host plugin.PluginHost) http.HandlerFunc
 			writeOAuthError(w, "invalid_request", "client_id is required")
 			return
 		}
-		client, err := host.Repo().GetOAuth2ClientByClientID(r.Context(), clientID)
+		// Anonymous: a metadata document client is read from the store and
+		// never fetched from here.
+		client, err := p.lookupClient(r.Context(), host, clientID, lookupStored, "")
 		if err != nil {
-			if errors.Is(err, yautherr.ErrNotFound) {
+			var mde *metadataDocumentError
+			switch {
+			case errors.Is(err, yautherr.ErrNotFound):
 				writeOAuthError(w, "invalid_client", "client not found")
-				return
+			case errors.As(err, &mde):
+				writeOAuthError(w, "invalid_client", mde.description)
+			default:
+				writeOAuthError(w, "server_error", "client lookup failed")
 			}
-			writeOAuthError(w, "server_error", err.Error())
 			return
 		}
 		if client.BannedAt != nil {

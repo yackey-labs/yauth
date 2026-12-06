@@ -53,6 +53,38 @@ type OAuth2Client struct {
 	// LogoURI is the RFC 7591 logo URL (the launcher tile icon). nil → not
 	// configured.
 	LogoURI *string
+	// ClientIDMetadataDocument is true when ClientID is an https URL and the
+	// row holds the last valid Client ID Metadata Document fetched from it.
+	// Only such rows are refreshed from the network.
+	ClientIDMetadataDocument bool
+	// MetadataFetchedAt is when the metadata document was last read.
+	MetadataFetchedAt *time.Time
+	// MetadataExpiresAt is when the metadata document must be read again.
+	MetadataExpiresAt *time.Time
+	// JWKS is an inline JSON Web Key Set for private_key_jwt, as a metadata
+	// document may publish its keys instead of a jwks_uri. nil → none.
+	JWKS *string
+}
+
+// MetadataDocumentClient is the document-derived part of a client whose
+// client_id is a Client ID Metadata Document URL. Writing it never touches
+// what an administrator controls (ban, group gating) or the row's identity.
+type MetadataDocumentClient struct {
+	// ID and CreatedAt are used only when the row is created.
+	ID                      string
+	CreatedAt               time.Time
+	ClientID                string
+	ClientName              *string
+	RedirectURIs            json.RawMessage
+	GrantTypes              json.RawMessage
+	Scopes                  json.RawMessage
+	IsPublic                bool
+	TokenEndpointAuthMethod *string
+	JWKSURI                 *string
+	JWKS                    *string
+	ClientURI               *string
+	FetchedAt               time.Time
+	ExpiresAt               time.Time
 }
 
 // NewOAuth2Client is the input for registering an OAuth2 client.

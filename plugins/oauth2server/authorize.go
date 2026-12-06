@@ -3,10 +3,12 @@ package oauth2server
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"reflect"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -54,6 +56,50 @@ type consentPayload struct {
 type consentClient struct {
 	ID   string  `json:"id"`
 	Name *string `json:"name,omitempty"`
+	// Source is "registered" for a client an administrator or registration
+	// created, and "metadata_document" for one that publishes its own
+	// metadata at its client_id URL. A consent screen marks the latter as
+	// self-published: nobody on this server vetted its name.
+	Source string `json:"source"`
+	// Host is the host a metadata document client is published from (its
+	// client_id URL's host), which a consent screen shows beside the name.
+	Host string `json:"host,omitempty"`
+	// RedirectHost is the host the browser will be sent to with the code.
+	RedirectHost string `json:"redirect_host,omitempty"`
+	// LoopbackRedirect is true when this request sends the code to
+	// localhost. Any program on the user's machine can listen there, so a
+	// consent screen should warn that the name cannot be verified.
+	LoopbackRedirect bool `json:"loopback_redirect,omitempty"`
+}
+
+// newConsentClient describes client for the consent screen.
+func newConsentClient(client *domain.OAuth2Client, redirectURI string) consentClient {
+	cc := consentClient{
+		ID:     client.ClientID,
+		Name:   client.ClientName,
+		Source: clientSource(client),
+	}
+	if client.ClientIDMetadataDocument {
+		cc.Host = clientIDHost(client.ClientID)
+	}
+	if u, err := url.Parse(redirectURI); err == nil {
+		cc.RedirectHost = u.Host
+		cc.LoopbackRedirect = namesThisMachine(u.Hostname())
+	}
+	return cc
+}
+
+// namesThisMachine reports whether host is the user's own machine: any
+// loopback address (all of 127.0.0.0/8, ::1 and their IPv4-mapped forms), the
+// unspecified addresses 0.0.0.0 and ::, which browsers send to this machine,
+// or localhost and its subdomains, in any case. It only decides the consent
+// warning; isLoopbackHost decides what redirects are allowed.
+func namesThisMachine(host string) bool {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback() || ip.IsUnspecified()
+	}
+	h := strings.TrimSuffix(strings.ToLower(host), ".")
+	return h == "localhost" || strings.HasSuffix(h, ".localhost")
 }
 
 // authorizeRedirect is returned alongside the consent payload when the
@@ -103,13 +149,22 @@ func (p *oauth2Plugin) handleAuthorize(host plugin.PluginHost) http.HandlerFunc 
 			return
 		}
 
-		client, err := host.Repo().GetOAuth2ClientByClientID(r.Context(), clientID)
+		client, err := p.lookupClient(r.Context(), host, clientID, lookupMayCreate, au.User.ID)
 		if err != nil {
-			if errors.Is(err, yautherr.ErrNotFound) {
+			var mde *metadataDocumentError
+			switch {
+			case errors.Is(err, yautherr.ErrNotFound):
 				writeOAuthError(w, "invalid_request", "client not found")
-				return
+			case errors.As(err, &mde) && mde.transient:
+				// §6.1: never send the browser to a client whose document
+				// could not be read. 503, not 401: a consent UI treats 401
+				// as "sign in".
+				writeJSON(w, http.StatusServiceUnavailable, oauthError{Error: "temporarily_unavailable", ErrorDescription: mde.description})
+			case errors.As(err, &mde):
+				writeJSON(w, http.StatusBadRequest, oauthError{Error: "invalid_client", ErrorDescription: mde.description})
+			default:
+				writeOAuthError(w, "server_error", "client lookup failed")
 			}
-			writeOAuthError(w, "server_error", err.Error())
 			return
 		}
 		if client.BannedAt != nil {
@@ -191,7 +246,7 @@ func (p *oauth2Plugin) handleAuthorize(host plugin.PluginHost) http.HandlerFunc 
 		p.pendingMu.Unlock()
 
 		writeJSON(w, http.StatusOK, consentPayload{
-			Client:    consentClient{ID: client.ClientID, Name: client.ClientName},
+			Client:    newConsentClient(client, redirectURI),
 			Scopes:    scopes,
 			CSRFToken: csrfRaw,
 			RequestID: reqID,
@@ -260,22 +315,31 @@ func (p *oauth2Plugin) handleConsent(host plugin.PluginHost) func(context.Contex
 			return nil, huma.Error400BadRequest("user mismatch")
 		}
 
-		if !req.Approved {
-			redirect := p.buildErrorRedirect(pending.RedirectURI, "access_denied", "user denied consent", pending.State)
-			return &consentOutput{Body: authorizeRedirect{RedirectURL: redirect}}, nil
-		}
-
-		client, err := host.Repo().GetOAuth2ClientByClientID(ctx, pending.ClientID)
-		if err != nil {
+		client, err := p.lookupClient(ctx, host, pending.ClientID, lookupStored, au.User.ID)
+		var mde *metadataDocumentError
+		switch {
+		case errors.Is(err, yautherr.ErrNotFound), errors.As(err, &mde):
 			return nil, huma.Error400BadRequest("client not found")
+		case err != nil:
+			return nil, huma.Error500InternalServerError("client lookup failed")
 		}
 		// The prompt may have sat open while an admin banned the client or
 		// removed the user from its assigned group; /authorize's answer is
-		// stale by then, so both are asked again before a code exists. A
+		// stale by then, so both are asked again before a code exists or the
+		// browser is sent back with a denial. A
 		// banned client gets no redirect at all, as at /authorize: the
 		// browser is not sent anywhere the client controls.
 		if client.BannedAt != nil {
 			return nil, huma.Error400BadRequest("client is banned")
+		}
+		// The client's redirect URIs may have changed too (an admin edit, a
+		// re-fetched metadata document); a URI it no longer lists gets no code.
+		if !redirectURIAllowed(client, pending.RedirectURI) {
+			return nil, huma.Error400BadRequest("redirect_uri is no longer registered for this client")
+		}
+		if !req.Approved {
+			redirect := p.buildErrorRedirect(pending.RedirectURI, "access_denied", "user denied consent", pending.State)
+			return &consentOutput{Body: authorizeRedirect{RedirectURL: redirect}}, nil
 		}
 		if client.EnforceGroupAssignment {
 			allowed, gerr := host.Repo().UserInAssignedGroup(ctx, client.ClientID, au.User.ID)
@@ -386,7 +450,8 @@ func (p *oauth2Plugin) buildErrorRedirect(redirectURI, code, desc, state string)
 }
 
 // redirectURIAllowed reports whether candidate is in the registered
-// redirect_uris of client.
+// redirect_uris of client. For a metadata document client, a loopback redirect
+// may differ from the listed one in its port alone (§4.2 of the draft).
 //
 // A registered row is not enough on its own: the scheme policy reached the
 // admin-create, admin-patch and federate-approve write paths only in this
@@ -402,6 +467,9 @@ func redirectURIAllowed(c *domain.OAuth2Client, candidate string) bool {
 	registered := decodeScopes(c.RedirectURIs)
 	for _, r := range registered {
 		if r == candidate {
+			return true
+		}
+		if c.ClientIDMetadataDocument && loopbackRedirectMatches(r, candidate) {
 			return true
 		}
 	}

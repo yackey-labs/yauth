@@ -127,11 +127,8 @@ type patchClientRequest struct {
 	ClientURI        *string `json:"client_uri,omitempty"`
 	LogoURI          *string `json:"logo_uri,omitempty"`
 
-	// RedirectURIs and Scopes replace the client's registered values when
-	// present. They pass the rules registration applies, and neither may leave
-	// an interactive client unusable or its scope ceiling void.
-	RedirectURIs *[]string `json:"redirect_uris,omitempty"`
-	Scopes       *[]string `json:"scopes,omitempty"`
+	RedirectURIs *[]string `json:"redirect_uris,omitempty" doc:"Replaces the client's registered redirect URIs. Each must pass the rules registration applies: an absolute URI using https, http to a loopback host, or a native-app custom scheme, never a script scheme such as javascript:. Cannot be empty for a client that may use the authorization_code grant. Authorization codes and consent prompts issued for a removed URI are refused."`
+	Scopes       *[]string `json:"scopes,omitempty" doc:"Replaces the client's registered scopes: the ceiling for every later authorize, token and refresh request. Each entry is one token without whitespace; the list cannot be empty, since a client with no registered scopes may request any scope. A refresh that names no scope is narrowed to these."`
 
 	_ struct{} `json:"-" additionalProperties:"false"`
 }
@@ -360,8 +357,10 @@ func (p *oauth2Plugin) handleListClients(host plugin.PluginHost) http.HandlerFun
 	}
 }
 
-// handlePatchClient supports two operations: ban/unban and
-// public-key rotation (for private_key_jwt-authenticated clients).
+// handlePatchClient applies an admin's partial update to a client: ban/unban,
+// public-key rotation (for private_key_jwt-authenticated clients), group
+// assignment enforcement, logout and launch metadata, and the registered
+// redirect_uris and scopes. A field left out of the body is unchanged.
 //
 // Native huma handler: typed Body (additionalProperties:false → 422 on
 // unknown/malformed JSON). Business errors keep their legacy status —
@@ -485,8 +484,12 @@ func (p *oauth2Plugin) handlePatchClient(host plugin.PluginHost) func(context.Co
 			}
 		}
 		if edit != nil {
-			if _, err := host.Repo().SetOAuth2ClientRedirectURIsAndScopes(ctx, id, edit.redirectURIs, edit.scopes); err != nil {
+			updated, err := host.Repo().SetOAuth2ClientRedirectURIsAndScopes(ctx, id, edit.redirectURIs, edit.scopes)
+			if err != nil {
 				return nil, huma.Error500InternalServerError(err.Error())
+			}
+			if !updated {
+				return nil, huma.Error400BadRequest("client not found")
 			}
 			writeClientAudit(ctx, host, "oauth2.client.updated", id, edit.audit)
 		}

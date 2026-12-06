@@ -1074,7 +1074,9 @@ export interface PatchClientRequest {
   logo_uri?: string;
   post_logout_redirect_uris?: string[];
   public_key_pem?: string;
+  /** Replaces the client's registered redirect URIs. Each must pass the rules registration applies: an absolute URI using https, http to a loopback host, or a native-app custom scheme, never a script scheme such as javascript:. Cannot be empty for a client that may use the authorization_code grant. Authorization codes and consent prompts issued for a removed URI are refused. */
   redirect_uris?: string[];
+  /** Replaces the client's registered scopes: the ceiling for every later authorize, token and refresh request. Each entry is one token without whitespace; the list cannot be empty, since a client with no registered scopes may request any scope. A refresh that names no scope is narrowed to these. */
   scopes?: string[];
 }
 

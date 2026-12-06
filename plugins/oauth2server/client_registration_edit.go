@@ -80,7 +80,10 @@ func planRegistrationEdit(ctx context.Context, host plugin.PluginHost, clientID 
 // Two shapes registration allows are refused here, because an edit would
 // produce them on a client already in use: an interactive client with nowhere
 // to send its authorization codes, and an empty scope list, which
-// clientScopesAllowed reads as "any scope".
+// clientScopesAllowed reads as "any scope". A client that stores no
+// grant_types counts as interactive here, because clientGrantAllowed lets it
+// use every grant, authorization_code included; it therefore keeps at least
+// one redirect URI.
 func registrationEditReason(c *domain.OAuth2Client, redirectURIs, scopes *[]string) string {
 	if redirectURIs != nil {
 		if reason := redirectURIsReason(*redirectURIs); reason != "" {

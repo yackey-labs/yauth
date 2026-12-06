@@ -280,7 +280,9 @@ type consentOutput struct {
 
 // handleConsent finalizes a pending /authorize request. On approval it
 // persists Consent (so future requests skip the prompt) and mints the
-// authorization code; on denial it builds an access_denied redirect.
+// authorization code; on denial it builds an access_denied redirect. Either
+// answer is refused without a redirect when the client's registration no
+// longer covers the prompt's redirect_uri and scopes.
 //
 // Native huma handler: typed Body (additionalProperties:false → 422 on
 // unknown/malformed JSON). The CSRF / request_id / user-mismatch security
@@ -335,6 +337,9 @@ func (p *oauth2Plugin) handleConsent(host plugin.PluginHost) func(context.Contex
 		// re-fetched metadata document); a URI it no longer lists gets no code.
 		if !redirectURIAllowed(client, pending.RedirectURI) {
 			return nil, huma.Error400BadRequest("redirect_uri is no longer registered for this client")
+		}
+		if !clientScopesAllowed(client, pending.Scopes) {
+			return nil, huma.Error400BadRequest("requested scope is no longer registered for this client")
 		}
 		if !req.Approved {
 			redirect := p.buildErrorRedirect(pending.RedirectURI, "access_denied", "user denied consent", pending.State)

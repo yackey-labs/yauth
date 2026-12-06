@@ -209,7 +209,8 @@ func TestAddMember_InstallAdminArmUntouched(t *testing.T) {
 	target := seedUser(t, r, "newhire@nobody-verified-this.example")
 
 	installAdmin := domain.User{
-		ID: uuid.NewString(), Email: "root@example.com", Role: "admin",
+		EmailVerified: true,
+		ID:            uuid.NewString(), Email: "root@example.com", Role: "admin",
 		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
 	}
 	adminSrv := newServerSharingRepo(t, r, installAdmin)
@@ -441,7 +442,8 @@ func TestInvitationLifecycle_ListAndRevoke(t *testing.T) {
 
 	// ...and, the assertion that matters, the TOKEN no longer redeems.
 	stranger := domain.User{
-		ID: uuid.NewString(), Email: "mistyped@wrong-company.example", Role: "user",
+		EmailVerified: true,
+		ID:            uuid.NewString(), Email: "mistyped@wrong-company.example", Role: "user",
 		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
 	}
 	strangerSrv := newTestServerWithSharedRepo(t, stranger, r)
@@ -482,7 +484,8 @@ func TestDeleteInvitation_CrossOrg(t *testing.T) {
 
 	// A wholly unrelated org, whose owner is an admin of nothing but itself.
 	ownerB := domain.User{
-		ID: uuid.NewString(), Email: "b@beta.example", Role: "user",
+		EmailVerified: true,
+		ID:            uuid.NewString(), Email: "b@beta.example", Role: "user",
 		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
 	}
 	srvB := newServerSharingRepo(t, r, ownerB)

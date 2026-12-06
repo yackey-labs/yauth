@@ -149,6 +149,10 @@ func (r *Repo) UpdateUser(ctx context.Context, id string, changes domain.UpdateU
 			u.ActivatesAt = nil
 		}
 	}
+	if changes.ClaimedAt != nil {
+		t := changes.ClaimedAt.UTC()
+		u.ClaimedAt = &t
+	}
 	if changes.UpdatedAt != nil {
 		u.UpdatedAt = changes.UpdatedAt.UTC()
 	}

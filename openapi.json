@@ -805,6 +805,14 @@
           "logo_uri": {
             "type": "string"
           },
+          "metadata_expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "metadata_fetched_at": {
+            "format": "date-time",
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
@@ -835,6 +843,13 @@
               "null"
             ]
           },
+          "source": {
+            "enum": [
+              "registered",
+              "metadata_document"
+            ],
+            "type": "string"
+          },
           "token_endpoint_auth_method": {
             "type": "string"
           }
@@ -851,7 +866,8 @@
           "enforce_group_assignment",
           "created_at",
           "post_logout_redirect_uris",
-          "backchannel_logout_session_required"
+          "backchannel_logout_session_required",
+          "source"
         ],
         "type": "object"
       },
@@ -1394,6 +1410,9 @@
               "array",
               "null"
             ]
+          },
+          "client_id_metadata_document_supported": {
+            "type": "boolean"
           },
           "code_challenge_methods_supported": {
             "items": {
@@ -6273,6 +6292,7 @@
     },
     "/invitations/accept": {
       "post": {
+        "description": "The caller must have verified their email address, unless the organization has verified a domain covering it, or 403.",
         "operationId": "organizations-accept-invitation",
         "requestBody": {
           "content": {
@@ -8086,6 +8106,7 @@
         ]
       },
       "post": {
+        "description": "The caller must have verified their email address, or 403.",
         "operationId": "organizations-create",
         "requestBody": {
           "content": {
@@ -9483,7 +9504,7 @@
         ]
       },
       "post": {
-        "description": "Directly enrolls an existing user as a member — no invitation round-trip. Caller must hold members:invite in the organization or be an install-wide admin. Unless the caller is an install-wide admin, the organization must hold a VERIFIED domain covering the target's email address (or the deployment must set plugins.organizations.allow_direct_member_enrollment); otherwise 403 — use POST /organizations/{id}/invitations, which the target consents to. Idempotent: enrolling an existing member returns 200 with the current membership untouched (role is NOT changed; use the role endpoint).",
+        "description": "Directly enrolls an existing user as a member — no invitation round-trip. Caller must hold members:invite in the organization or be an install-wide admin. Unless the caller is an install-wide admin, the organization must hold a VERIFIED domain covering the target's email address (or the deployment must set plugins.organizations.allow_direct_member_enrollment); otherwise 403 — use POST /organizations/{id}/invitations, which the target consents to. Outside such a domain the target must also have verified their email address, or 403. Idempotent: enrolling an existing member returns 200 with the current membership untouched (role is NOT changed; use the role endpoint).",
         "operationId": "organizations-add-member",
         "parameters": [
           {
@@ -10560,6 +10581,7 @@
     },
     "/organizations/{id}/transfer-ownership": {
       "post": {
+        "description": "The new owner must already be a member and must have verified their email address, unless the organization has verified a domain covering it, or 403.",
         "operationId": "organizations-transfer-ownership",
         "parameters": [
           {

@@ -93,11 +93,12 @@ func newTestServer(t *testing.T, user domain.User) (*httptest.Server, repo.Repos
 
 func seededUser() domain.User {
 	return domain.User{
-		ID:        uuid.NewString(),
-		Email:     "owner@example.com",
-		Role:      "user",
-		CreatedAt: time.Now().UTC(),
-		UpdatedAt: time.Now().UTC(),
+		EmailVerified: true,
+		ID:            uuid.NewString(),
+		Email:         "owner@example.com",
+		Role:          "user",
+		CreatedAt:     time.Now().UTC(),
+		UpdatedAt:     time.Now().UTC(),
 	}
 }
 
@@ -309,7 +310,8 @@ func TestInvitationAcceptFlow(t *testing.T) {
 
 	// Switch to the invitee user and accept.
 	inviteeUser := domain.User{
-		ID: uuid.NewString(), Email: "invitee@example.com", Role: "user",
+		EmailVerified: true,
+		ID:            uuid.NewString(), Email: "invitee@example.com", Role: "user",
 		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
 	}
 	srv2 := newTestServerWithSharedRepo(t, inviteeUser, r)
@@ -342,7 +344,8 @@ func TestInvitationEmailMismatch(t *testing.T) {
 	decode(t, res, &created)
 
 	wrong := domain.User{
-		ID: uuid.NewString(), Email: "intruder@example.com", Role: "user",
+		EmailVerified: true,
+		ID:            uuid.NewString(), Email: "intruder@example.com", Role: "user",
 		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
 	}
 	srv2 := newTestServerWithSharedRepo(t, wrong, r)
@@ -363,7 +366,8 @@ func TestInvitationEmailMatchIsCaseInsensitive(t *testing.T) {
 	decode(t, res, &created)
 
 	invitee := domain.User{
-		ID: uuid.NewString(), Email: "invitee@example.COM", Role: "user",
+		EmailVerified: true,
+		ID:            uuid.NewString(), Email: "invitee@example.COM", Role: "user",
 		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
 	}
 	srv2 := newTestServerWithSharedRepo(t, invitee, r)

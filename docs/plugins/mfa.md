@@ -16,6 +16,11 @@ session, and the client completes login via `/mfa/verify`.
 | POST   | `/mfa/backup-codes/regenerate`| replace backup codes (auth-gated, step-up)          |
 | POST   | `/mfa/verify`                 | consume a pending session → issue a real session    |
 
+`/mfa/totp/setup`, `/mfa/totp/confirm` and `/mfa/backup-codes/regenerate`
+answer 403 until the account's email address is verified, so nobody can plant
+a second factor on an address they registered but do not own. See
+[federation.md](../federation.md), "Second factors wait for a verified address".
+
 ## Step-up on the management routes
 
 The three routes marked **step-up** change *how the account authenticates*, so

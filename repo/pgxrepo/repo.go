@@ -147,6 +147,9 @@ func (r *Repo) UpdateUser(ctx context.Context, id string, changes domain.UpdateU
 		params.SetActivatesAt = true
 		params.ActivatesAt = tsPtr(*changes.ActivatesAt)
 	}
+	if changes.ClaimedAt != nil {
+		params.ClaimedAt = tsPtr(changes.ClaimedAt)
+	}
 
 	row, err := r.q.UpdateUserFull(ctx, params)
 	if err != nil {
@@ -426,6 +429,19 @@ func (r *Repo) GetPasswordByUserID(ctx context.Context, userID string) (*domain.
 	}
 	p := domain.Password{UserID: row.UserID, PasswordHash: row.PasswordHash}
 	return &p, nil
+}
+
+func (r *Repo) DeletePassword(ctx context.Context, userID string) error {
+	return r.q.DeletePassword(ctx, userID)
+}
+
+func (r *Repo) ReplacePassword(ctx context.Context, input domain.NewPassword, currentHash string) (bool, error) {
+	n, err := r.q.ReplacePassword(ctx, pgxgen.ReplacePasswordParams{
+		NewHash:     input.PasswordHash,
+		UserID:      input.UserID,
+		CurrentHash: currentHash,
+	})
+	return n == 1, err
 }
 
 func (r *Repo) AppendPasswordHistory(ctx context.Context, input domain.NewPasswordHistory) error {
@@ -1114,6 +1130,10 @@ func (r *Repo) RevokeAllUserRefreshTokens(ctx context.Context, userID string) (i
 	return r.q.RevokeAllUserRefreshTokens(ctx, userID)
 }
 
+func (r *Repo) RevokeClientRefreshTokens(ctx context.Context, clientID string) (int64, error) {
+	return r.q.RevokeClientRefreshTokens(ctx, &clientID)
+}
+
 // ─── APIKey ──────────────────────────────────────────────────────────────────
 
 func (r *Repo) CreateAPIKey(ctx context.Context, input domain.NewAPIKey) error {
@@ -1254,6 +1274,40 @@ func (r *Repo) CreateOAuth2Client(ctx context.Context, input domain.NewOAuth2Cli
 	})
 }
 
+// UpsertMetadataDocumentClient creates or refreshes a document-derived client.
+// The statement's ON CONFLICT ... WHERE leaves a client that is not
+// document-derived untouched and returns no row, which is the conflict.
+func (r *Repo) UpsertMetadataDocumentClient(ctx context.Context, input domain.MetadataDocumentClient) (*domain.OAuth2Client, error) {
+	created := input.CreatedAt
+	if created.IsZero() {
+		created = time.Now().UTC()
+	}
+	row, err := r.q.UpsertMetadataDocumentClient(ctx, pgxgen.UpsertMetadataDocumentClientParams{
+		ID:                      input.ID,
+		ClientID:                input.ClientID,
+		ClientName:              input.ClientName,
+		RedirectUris:            string(input.RedirectURIs),
+		GrantTypes:              string(input.GrantTypes),
+		Scopes:                  jsonStringPtr(input.Scopes),
+		IsPublic:                input.IsPublic,
+		CreatedAt:               ts(created),
+		TokenEndpointAuthMethod: input.TokenEndpointAuthMethod,
+		JwksUri:                 input.JWKSURI,
+		Jwks:                    input.JWKS,
+		ClientUri:               input.ClientURI,
+		MetadataFetchedAt:       ts(input.FetchedAt),
+		MetadataExpiresAt:       ts(input.ExpiresAt),
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, yautherr.ErrConflict
+		}
+		return nil, err
+	}
+	c := oauth2ClientToDomain(row)
+	return &c, nil
+}
+
 // TouchOAuth2ClientLastUsed stamps a client's last token-endpoint use so an
 // actively-used dynamically-registered client is never swept.
 func (r *Repo) TouchOAuth2ClientLastUsed(ctx context.Context, clientID string, at time.Time) error {
@@ -1266,9 +1320,11 @@ func (r *Repo) TouchOAuth2ClientLastUsed(ctx context.Context, clientID string, a
 
 // PurgeStaleDynamicClients deletes dynamically-registered, public, un-banned
 // clients whose last use (or creation, if never used) predates cutoff, together
-// with their dependent consents/auth-codes/device-codes (no FK cascade exists).
-// Returns the client_ids that were swept. Admin-provisioned clients are never
-// touched (dynamically_registered = FALSE).
+// with their dependent consents/auth-codes/device-codes (no FK cascade exists),
+// and revokes their refresh tokens. Returns the client_ids that were swept. Admin-provisioned clients are never
+// touched (dynamically_registered = FALSE), and neither is a group-gated
+// metadata document client, which would otherwise come back ungated under the
+// same client_id.
 func (r *Repo) PurgeStaleDynamicClients(ctx context.Context, cutoff time.Time) ([]string, error) {
 	var swept []string
 	err := r.withTx(ctx, func(tx pgx.Tx) error {
@@ -1277,6 +1333,7 @@ func (r *Repo) PurgeStaleDynamicClients(ctx context.Context, cutoff time.Time) (
 			WHERE dynamically_registered = TRUE
 			  AND is_public = TRUE
 			  AND banned_at IS NULL
+			  AND NOT (client_id_metadata_document AND enforce_group_assignment)
 			  AND COALESCE(last_used_at, created_at) < $1
 			FOR UPDATE`, cutoff.UTC())
 		if err != nil {
@@ -1302,6 +1359,9 @@ func (r *Repo) PurgeStaleDynamicClients(ctx context.Context, cutoff time.Time) (
 			if _, err := tx.Exec(ctx, "DELETE FROM "+tbl+" WHERE client_id = ANY($1)", ids); err != nil {
 				return err
 			}
+		}
+		if _, err := tx.Exec(ctx, "UPDATE yauth_refresh_tokens SET revoked = true WHERE client_id = ANY($1) AND revoked = false", ids); err != nil {
+			return err
 		}
 		if _, err := tx.Exec(ctx, "DELETE FROM yauth_oauth2_clients WHERE client_id = ANY($1)", ids); err != nil {
 			return err
@@ -1545,6 +1605,10 @@ func (r *Repo) ListConsentsByUserID(ctx context.Context, userID string) ([]*doma
 		}
 	}
 	return out, nil
+}
+
+func (r *Repo) DeleteConsentsByUserID(ctx context.Context, userID string) (int64, error) {
+	return r.q.DeleteConsentsByUserID(ctx, userID)
 }
 
 func (r *Repo) UpdateConsentScopes(ctx context.Context, id string, scopes []byte) error {
@@ -2930,6 +2994,7 @@ func userToDomain(m pgxgen.YauthUser) domain.User {
 		SuspendedReason:    m.SuspendedReason,
 		ActivatesAt:        fromTSPtr(m.ActivatesAt),
 		MustChangePassword: m.MustChangePassword,
+		ClaimedAt:          fromTSPtr(m.ClaimedAt),
 		CreatedAt:          fromTS(m.CreatedAt),
 		UpdatedAt:          fromTS(m.UpdatedAt),
 	}
@@ -3029,6 +3094,10 @@ func oauth2ClientToDomain(m pgxgen.YauthOauth2Client) domain.OAuth2Client {
 		InitiateLoginURI:                 m.InitiateLoginUri,
 		ClientURI:                        m.ClientUri,
 		LogoURI:                          m.LogoUri,
+		ClientIDMetadataDocument:         m.ClientIDMetadataDocument,
+		MetadataFetchedAt:                fromTSPtr(m.MetadataFetchedAt),
+		MetadataExpiresAt:                fromTSPtr(m.MetadataExpiresAt),
+		JWKS:                             m.Jwks,
 	}
 }
 

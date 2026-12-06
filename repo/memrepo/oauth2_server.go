@@ -232,6 +232,9 @@ func (r *Repo) PurgeStaleDynamicClients(ctx context.Context, cutoff time.Time) (
 		if !c.DynamicallyRegistered || !c.IsPublic || c.BannedAt != nil {
 			continue
 		}
+		if c.ClientIDMetadataDocument && c.EnforceGroupAssignment {
+			continue
+		}
 		last := c.CreatedAt
 		if c.LastUsedAt != nil {
 			last = *c.LastUsedAt
@@ -258,10 +261,58 @@ func (r *Repo) PurgeStaleDynamicClients(ctx context.Context, cutoff time.Time) (
 				delete(r.deviceCodes, dcid)
 			}
 		}
+		for _, rt := range r.refreshTokens {
+			if rt.ClientID != nil && *rt.ClientID == c.ClientID {
+				rt.Revoked = true
+			}
+		}
 		delete(r.oauth2ClientIDIdx, c.ClientID)
 		delete(r.oauth2Clients, id)
 	}
 	return swept, nil
+}
+
+func (r *Repo) UpsertMetadataDocumentClient(ctx context.Context, input domain.MetadataDocumentClient) (*domain.OAuth2Client, error) {
+	_ = ensureCtx(ctx)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, exists := r.oauth2Clients[r.oauth2ClientIDIdx[input.ClientID]]
+	if exists && !c.ClientIDMetadataDocument {
+		return nil, yautherr.ErrConflict
+	}
+	if !exists {
+		if _, dup := r.oauth2Clients[input.ID]; dup {
+			return nil, yautherr.ErrConflict
+		}
+		created := input.CreatedAt
+		if created.IsZero() {
+			created = time.Now().UTC()
+		}
+		c = &domain.OAuth2Client{
+			ID:                       input.ID,
+			ClientID:                 input.ClientID,
+			CreatedAt:                created.UTC(),
+			PostLogoutRedirectURIs:   json.RawMessage("[]"),
+			DynamicallyRegistered:    true,
+			ClientIDMetadataDocument: true,
+		}
+		r.oauth2Clients[c.ID] = c
+		r.oauth2ClientIDIdx[c.ClientID] = c.ID
+	}
+	fetched := input.FetchedAt.UTC()
+	expires := input.ExpiresAt.UTC()
+	c.ClientName = strPtrCopy(input.ClientName)
+	c.RedirectURIs = append([]byte(nil), input.RedirectURIs...)
+	c.GrantTypes = append([]byte(nil), input.GrantTypes...)
+	c.Scopes = append([]byte(nil), input.Scopes...)
+	c.IsPublic = input.IsPublic
+	c.TokenEndpointAuthMethod = strPtrCopy(input.TokenEndpointAuthMethod)
+	c.JWKSURI = strPtrCopy(input.JWKSURI)
+	c.JWKS = strPtrCopy(input.JWKS)
+	c.ClientURI = strPtrCopy(input.ClientURI)
+	c.MetadataFetchedAt = &fetched
+	c.MetadataExpiresAt = &expires
+	return cloneOAuth2Client(c), nil
 }
 
 // --- AuthorizationCode ---
@@ -405,6 +456,20 @@ func (r *Repo) ListConsentsByUserID(ctx context.Context, userID string) ([]*doma
 		}
 	}
 	return out, nil
+}
+
+func (r *Repo) DeleteConsentsByUserID(ctx context.Context, userID string) (int64, error) {
+	_ = ensureCtx(ctx)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var n int64
+	for id, c := range r.consents {
+		if c.UserID == userID {
+			delete(r.consents, id)
+			n++
+		}
+	}
+	return n, nil
 }
 
 func (r *Repo) UpdateConsentScopes(ctx context.Context, id string, scopes []byte) error {

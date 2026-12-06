@@ -47,6 +47,7 @@ the root mux. That is the root cause of every "little issue" people hit. The
 | 6 | App routes not all under `/api`, `/mcp` has no trailing-slash route, SPA catch-all registered first | `/mcp/` returns your SPA's `index.html`; OAuth routes get swallowed | Register `/mcp` **and** `/mcp/`, keep the SPA catch-all **last** (see [Routing](#routing-checklist)) |
 | 7 | MCP clients register dynamically (RFC 7591), anonymously | First connect fails: registration rejected ("client not found" / admin required) | Set `DCREnabled: true` — public **loopback-only** clients (localhost/127.0.0.1/::1) then self-register anonymously, exactly what local MCP clients need. (`DCRRequireAdminForLoopback: true` restores admin-gated registration.) |
 | 8 | `Issuer` ≠ the host clients actually use | Strict clients reject the metadata; `token_endpoint` points at the wrong host | Set oauth2server `Issuer` to the exact public origin (see [Issuer gotcha](#issuer-must-match-the-public-origin)) |
+| 9 | The MCP client has no registration and uses a URL as its `client_id` (Client ID Metadata Document) | — | Works by default: the document is fetched when a signed-in user first authorizes, and the consent screen shows its host and a "Self-published" label. Limit hosts with `CIMDAllowedHosts` / `cimd_allowed_hosts`, or turn it off with `cimd_enabled: false`. See `yauth docs plugins/oidc-provider`. |
 
 ## Wiring
 
@@ -173,11 +174,13 @@ spacewombat pattern), wrap your handler in your own middleware *inside* `Guard`.
 ## Scopes per app
 
 `mcpauth.Config.Scopes` is the single source of truth for which scopes your
-resource understands and what each means. `Mount` advertises the names in both
-the protected-resource metadata (`scopes_supported`) and the proxied
-authorization-server metadata (overriding yauth's generic
-`openid/email/profile`). The descriptions feed the consent UI. A different app
-just passes a different catalog:
+resource understands and what each means. `Mount` advertises the names alone in
+the protected-resource metadata (`scopes_supported`), which is where MCP clients
+pick the scopes they request. The proxied RFC 8414 and OIDC discovery documents
+list yauth's own `openid`, `email`, `profile` and `groups` followed by the
+catalog, each scope once, so an OIDC relying party configured from the root
+issuer still finds the OIDC scopes. The descriptions feed the consent UI. A
+different app just passes a different catalog:
 
 ```go
 // spacewombat

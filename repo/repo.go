@@ -57,6 +57,14 @@ type SessionRepository interface {
 type PasswordRepository interface {
 	UpsertPassword(ctx context.Context, input domain.NewPassword) error
 	GetPasswordByUserID(ctx context.Context, userID string) (*domain.Password, error)
+	// DeletePassword removes the user's password so it can no longer sign in.
+	// Idempotent: a user with no password returns nil.
+	DeletePassword(ctx context.Context, userID string) error
+	// ReplacePassword stores input's hash only if the user's stored hash is
+	// still currentHash, and reports whether it did. It returns false, with
+	// nothing stored, when the password was removed or changed since
+	// currentHash was read.
+	ReplacePassword(ctx context.Context, input domain.NewPassword, currentHash string) (bool, error)
 }
 
 // PasswordHistoryRepository covers per-user password-reuse history. The
@@ -234,6 +242,9 @@ type RefreshTokenRepository interface {
 	// RevokeAllUserRefreshTokens revokes every active refresh token for a user
 	// — the instant-termination kill switch on suspend.
 	RevokeAllUserRefreshTokens(ctx context.Context, userID string) (int64, error)
+	// RevokeClientRefreshTokens revokes every active refresh token an OAuth2
+	// client was issued, for every user. Returns how many rows it revoked.
+	RevokeClientRefreshTokens(ctx context.Context, clientID string) (int64, error)
 }
 
 // APIKeyRepository covers long-lived API keys identified by prefix.
@@ -312,8 +323,18 @@ type OAuth2ClientRepository interface {
 	TouchOAuth2ClientLastUsed(ctx context.Context, clientID string, at time.Time) error
 	// PurgeStaleDynamicClients deletes dynamically-registered, public, un-banned
 	// clients whose last use (or creation) predates cutoff, plus their dependent
-	// rows. Returns the swept client_ids. Never touches admin-provisioned clients.
+	// rows, and revokes their refresh tokens: a metadata document client comes
+	// back under the same client_id, and its old tokens must not come back with
+	// it. Returns the swept client_ids. Never touches admin-provisioned clients.
 	PurgeStaleDynamicClients(ctx context.Context, cutoff time.Time) ([]string, error)
+	// UpsertMetadataDocumentClient creates or refreshes the row for a client
+	// whose client_id is a Client ID Metadata Document URL, writing only the
+	// document-derived columns and the fetch times: a ban, group gating, the
+	// row id and created_at survive every refresh. The row is created marked
+	// dynamically registered, so the stale-client sweep reclaims it when
+	// unused. Returns yautherr.ErrConflict when a client that is not
+	// document-derived already holds that client_id.
+	UpsertMetadataDocumentClient(ctx context.Context, input domain.MetadataDocumentClient) (*domain.OAuth2Client, error)
 }
 
 // AuthorizationCodeRepository covers single-use OAuth2 authorization codes.
@@ -342,6 +363,9 @@ type ConsentRepository interface {
 	// ListConsentsByUserID returns all client grants for a user, used to target
 	// back-channel logout to the RPs the user actually authorized.
 	ListConsentsByUserID(ctx context.Context, userID string) ([]*domain.Consent, error)
+	// DeleteConsentsByUserID removes every client grant the user holds and
+	// returns how many it removed, so each client asks for consent again.
+	DeleteConsentsByUserID(ctx context.Context, userID string) (int64, error)
 }
 
 // DeviceCodeRepository covers OAuth2 device-authorization-grant codes.

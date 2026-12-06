@@ -17,6 +17,7 @@ import (
 	"golang.org/x/oauth2"
 
 	yauth "github.com/yackey-labs/yauth"
+	"github.com/yackey-labs/yauth/domain"
 	"github.com/yackey-labs/yauth/plugins/apikey"
 	"github.com/yackey-labs/yauth/plugins/emailpassword"
 	"github.com/yackey-labs/yauth/plugins/oauth"
@@ -141,6 +142,13 @@ func newStackOnSecure(t *testing.T, provServer *httptest.Server, info oauth.User
 // does on a posture that would otherwise decide it.
 func newStackOnBinding(t *testing.T, provServer *httptest.Server, info oauth.UserInfo, allowed []string, secure bool, binding string) *stack {
 	t.Helper()
+	return newStackOnRepo(t, provServer, info, allowed, secure, binding, memrepo.New())
+}
+
+// newStackOnRepo is newStackOnBinding over a caller-supplied repository, for
+// tests that need to step in between two of the plugin's repository calls.
+func newStackOnRepo(t *testing.T, provServer *httptest.Server, info oauth.UserInfo, allowed []string, secure bool, binding string, repo repo.Repository) *stack {
+	t.Helper()
 
 	// The yauth server's URL is needed for RedirectURL, which we don't
 	// know until httptest.NewServer is called. Solution: build the
@@ -161,8 +169,6 @@ func newStackOnBinding(t *testing.T, provServer *httptest.Server, info oauth.Use
 		},
 		info: info,
 	}
-
-	repo := memrepo.New()
 
 	var key [32]byte
 	for i := range key {
@@ -421,6 +427,18 @@ func TestOAuthFlow_LinksToExistingUserByEmail(t *testing.T) {
 		t.Fatalf("register: %d (%s)", res.StatusCode, drainBody(res))
 	}
 	res.Body.Close()
+
+	// Georgia verified her address, so the password is provably hers and
+	// survives the adoption. An unverified one would not: see
+	// pre_account_takeover_test.go.
+	georgia, err := s.repo.GetUserByEmail(context.Background(), "georgia@example.com")
+	if err != nil {
+		t.Fatalf("lookup: %v", err)
+	}
+	verified := true
+	if _, err := s.repo.UpdateUser(context.Background(), georgia.ID, domain.UpdateUser{EmailVerified: &verified}); err != nil {
+		t.Fatalf("mark verified: %v", err)
+	}
 
 	// Logout so the OAuth flow runs as anonymous. /register no longer issues a
 	// session at all, so this is belt-and-braces.

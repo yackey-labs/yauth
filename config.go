@@ -25,6 +25,13 @@ type YAuthConfig struct {
 	// /register handler responds 403 SIGNUPS_DISABLED.
 	AllowSignups bool
 
+	// RequireEmailVerification, when true, refuses a password sign-in
+	// (/login, /token and /token/mfa) for an account whose address has not
+	// been verified. The email-password plugin's own
+	// RequireEmailVerification flag turns on the same requirement, so
+	// either one is enough.
+	RequireEmailVerification bool
+
 	// AutoAdminFirstUser, when true, promotes the very first registered
 	// user to role "admin".
 	AutoAdminFirstUser bool

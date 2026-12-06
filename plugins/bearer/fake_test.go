@@ -173,6 +173,18 @@ func (f *fakeRepo) GetPasswordByUserID(_ context.Context, uid string) (*domain.P
 	}
 	return &pw, nil
 }
+func (f *fakeRepo) DeletePassword(_ context.Context, uid string) error {
+	delete(f.passwords, uid)
+	return nil
+}
+func (f *fakeRepo) ReplacePassword(_ context.Context, in domain.NewPassword, currentHash string) (bool, error) {
+	pw, ok := f.passwords[in.UserID]
+	if !ok || pw.PasswordHash != currentHash {
+		return false, nil
+	}
+	f.passwords[in.UserID] = domain.Password{UserID: in.UserID, PasswordHash: in.PasswordHash}
+	return true, nil
+}
 func (f *fakeRepo) AppendPasswordHistory(_ context.Context, _ domain.NewPasswordHistory) error {
 	return nil
 }
@@ -483,6 +495,9 @@ type fakeHost struct {
 	verifier plugin.MFAVerifier
 	// emitted records every event the pipeline saw, in order.
 	emitted []events.AuthEvent
+	// requireEmailVerification is what the host reports through
+	// plugin.EmailVerificationPolicy.
+	requireEmailVerification bool
 }
 
 func newFakeHost(fr *fakeRepo, jwtSecret []byte) *fakeHost {
@@ -518,6 +533,7 @@ func (h *fakeHost) RegisterMFAVerifier(v plugin.MFAVerifier) {
 	}
 }
 func (h *fakeHost) MFAVerifier() plugin.MFAVerifier { return h.verifier }
+func (h *fakeHost) RequireEmailVerification() bool  { return h.requireEmailVerification }
 
 // Emit mirrors YAuth.Emit: every gate first, then every handler, each in
 // registration order, and the first non-Continue decision short-circuits.

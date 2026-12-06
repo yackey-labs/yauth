@@ -32,7 +32,13 @@ type discoveryDoc struct {
 	// AuthorizationResponseISSParameterSupported (RFC 9207) is set with the
 	// other oauth2-server fields so the two metadata documents agree.
 	AuthorizationResponseISSParameterSupported bool `json:"authorization_response_iss_parameter_supported,omitempty"`
+	ClientIDMetadataDocumentSupported          bool `json:"client_id_metadata_document_supported,omitempty"`
 }
+
+// ClientIDMetadataDocumentSupportedKey is the huma operation Metadata key on
+// the oauth2-server's RFC 8414 metadata operation that says whether it accepts
+// Client ID Metadata Documents. Discovery reads it so the two documents agree.
+const ClientIDMetadataDocumentSupportedKey = "client_id_metadata_document_supported"
 
 // discoveryInput has no fields — GET /.well-known/openid-configuration takes
 // no parameters or body.
@@ -110,6 +116,7 @@ func (p *oidcPlugin) discovery(host plugin.PluginHost, api huma.API, prefix stri
 		doc.BackchannelLogoutSupported = true
 		doc.BackchannelLogoutSessionSupported = false
 		doc.AuthorizationResponseISSParameterSupported = true
+		doc.ClientIDMetadataDocumentSupported = operationMetadataFlag(api, prefix+"/.well-known/oauth-authorization-server", ClientIDMetadataDocumentSupportedKey)
 	}
 
 	return &discoveryOutput{CacheControl: "public, max-age=300", Body: doc}
@@ -127,6 +134,20 @@ func operationRegistered(api huma.API, path string) bool {
 		return false
 	}
 	return oapi.Paths[path] != nil
+}
+
+// operationMetadataFlag reads a boolean the GET operation at path carries in
+// its huma Metadata, evaluated per request like operationRegistered.
+func operationMetadataFlag(api huma.API, path, key string) bool {
+	if api == nil || api.OpenAPI() == nil || api.OpenAPI().Paths == nil {
+		return false
+	}
+	item := api.OpenAPI().Paths[path]
+	if item == nil || item.Get == nil {
+		return false
+	}
+	v, _ := item.Get.Metadata[key].(bool)
+	return v
 }
 
 // userInfoResponse is the body returned from the UserInfo endpoint

@@ -15,6 +15,10 @@ func (*fakeRepo) ListConsentsByUserID(context.Context, string) ([]*domain.Consen
 	return nil, nil
 }
 
+func (*fakeRepo) DeleteConsentsByUserID(context.Context, string) (int64, error) {
+	return 0, nil
+}
+
 func (*fakeRepo) SetOAuth2ClientLogout(context.Context, string, json.RawMessage, *string, bool) (bool, error) {
 	return false, nil
 }
@@ -40,3 +44,9 @@ func (*fakeRepo) TouchOAuth2ClientLastUsed(context.Context, string, time.Time) e
 func (*fakeRepo) PurgeStaleDynamicClients(context.Context, time.Time) ([]string, error) {
 	return nil, nil
 }
+
+func (*fakeRepo) UpsertMetadataDocumentClient(context.Context, domain.MetadataDocumentClient) (*domain.OAuth2Client, error) {
+	return nil, nil
+}
+
+func (*fakeRepo) RevokeClientRefreshTokens(context.Context, string) (int64, error) { return 0, nil }

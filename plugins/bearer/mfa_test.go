@@ -3,13 +3,17 @@ package bearer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/yackey-labs/yauth/domain"
 	"github.com/yackey-labs/yauth/events"
 	"github.com/yackey-labs/yauth/middleware"
 	"github.com/yackey-labs/yauth/plugin"
+	"github.com/yackey-labs/yauth/repo"
+	"github.com/yackey-labs/yauth/yautherr"
 )
 
 // --- doubles -------------------------------------------------------------
@@ -55,21 +59,29 @@ func requireMfaAlways(pendingID string) stubHandler {
 // the real contract: the pending session is consumed on the FIRST use,
 // whether or not the code was right.
 type stubVerifier struct {
+	users   repo.UserRepository
 	userID  string
 	pending string
 	code    string
 	spent   bool
 }
 
-func (v *stubVerifier) VerifyPendingChallenge(_ context.Context, pendingSessionID, code string) (string, bool, error) {
+func (v *stubVerifier) VerifyPendingChallenge(ctx context.Context, pendingSessionID, code string) (*domain.User, bool, error) {
 	if v.spent || pendingSessionID != v.pending {
-		return "", false, nil
+		return nil, false, nil
 	}
 	v.spent = true
-	if code != v.code {
-		return "", false, nil
+	u, err := v.users.GetUserByID(ctx, v.userID)
+	if errors.Is(err, yautherr.ErrNotFound) {
+		return nil, false, nil
 	}
-	return v.userID, true, nil
+	if err != nil {
+		return nil, false, err
+	}
+	if code != v.code {
+		return nil, false, nil
+	}
+	return u, true, nil
 }
 
 var _ plugin.MFAVerifier = (*stubVerifier)(nil)
@@ -161,7 +173,7 @@ func TestTokenMFA_CompletesChallenge(t *testing.T) {
 	h, fr, user := newHarness(t)
 	mustPassword(t, fr, user.ID, "pw")
 	h.host.RegisterEventGate(requireMfaOn("pending-abc"))
-	h.host.RegisterMFAVerifier(&stubVerifier{userID: user.ID, pending: "pending-abc", code: "123456"})
+	h.host.RegisterMFAVerifier(&stubVerifier{users: fr, userID: user.ID, pending: "pending-abc", code: "123456"})
 
 	resp := h.do(t, "POST", "/token", `{"email":"alice@example.com","password":"pw"}`, nil)
 	pending := decodeIssue(t, resp.Body.Bytes()).PendingSessionID
@@ -199,7 +211,7 @@ func TestTokenMFA_WrongCodeBurnsChallenge(t *testing.T) {
 	h, fr, user := newHarness(t)
 	mustPassword(t, fr, user.ID, "pw")
 	h.host.RegisterEventGate(requireMfaOn("pending-abc"))
-	h.host.RegisterMFAVerifier(&stubVerifier{userID: user.ID, pending: "pending-abc", code: "123456"})
+	h.host.RegisterMFAVerifier(&stubVerifier{users: fr, userID: user.ID, pending: "pending-abc", code: "123456"})
 
 	resp := h.do(t, "POST", "/token", `{"email":"alice@example.com","password":"pw"}`, nil)
 	pending := decodeIssue(t, resp.Body.Bytes()).PendingSessionID
@@ -226,7 +238,7 @@ func TestTokenMFA_EmitsCompletion(t *testing.T) {
 	h, fr, user := newHarness(t)
 	mustPassword(t, fr, user.ID, "pw")
 	h.host.RegisterEventGate(requireMfaOn("pending-abc"))
-	h.host.RegisterMFAVerifier(&stubVerifier{userID: user.ID, pending: "pending-abc", code: "123456"})
+	h.host.RegisterMFAVerifier(&stubVerifier{users: fr, userID: user.ID, pending: "pending-abc", code: "123456"})
 
 	resp := h.do(t, "POST", "/token", `{"email":"alice@example.com","password":"pw"}`, nil)
 	pending := decodeIssue(t, resp.Body.Bytes()).PendingSessionID
@@ -262,7 +274,7 @@ func TestTokenMFA_NoInfiniteChallengeLoop(t *testing.T) {
 	h, fr, user := newHarness(t)
 	mustPassword(t, fr, user.ID, "pw")
 	h.host.RegisterEventGate(requireMfaAlways("pending-abc"))
-	h.host.RegisterMFAVerifier(&stubVerifier{userID: user.ID, pending: "pending-abc", code: "123456"})
+	h.host.RegisterMFAVerifier(&stubVerifier{users: fr, userID: user.ID, pending: "pending-abc", code: "123456"})
 
 	resp := h.do(t, "POST", "/token", `{"email":"alice@example.com","password":"pw"}`, nil)
 	pending := decodeIssue(t, resp.Body.Bytes()).PendingSessionID
@@ -285,7 +297,7 @@ func TestTokenMFA_HonoursBlockOnCompletion(t *testing.T) {
 	h, fr, user := newHarness(t)
 	mustPassword(t, fr, user.ID, "pw")
 	h.host.RegisterEventGate(requireMfaOn("pending-abc"))
-	h.host.RegisterMFAVerifier(&stubVerifier{userID: user.ID, pending: "pending-abc", code: "123456"})
+	h.host.RegisterMFAVerifier(&stubVerifier{users: fr, userID: user.ID, pending: "pending-abc", code: "123456"})
 
 	resp := h.do(t, "POST", "/token", `{"email":"alice@example.com","password":"pw"}`, nil)
 	pending := decodeIssue(t, resp.Body.Bytes()).PendingSessionID
@@ -310,7 +322,7 @@ func TestTokenMFA_HonoursBlockOnCompletion(t *testing.T) {
 func TestTokenMFA_UnknownPendingSession(t *testing.T) {
 	h, fr, user := newHarness(t)
 	mustPassword(t, fr, user.ID, "pw")
-	h.host.RegisterMFAVerifier(&stubVerifier{userID: user.ID, pending: "pending-abc", code: "123456"})
+	h.host.RegisterMFAVerifier(&stubVerifier{users: fr, userID: user.ID, pending: "pending-abc", code: "123456"})
 
 	resp := h.do(t, "POST", "/token/mfa", `{"pending_session_id":"nope","code":"123456"}`, nil)
 	if resp.Code != http.StatusUnauthorized {
@@ -350,7 +362,7 @@ func TestTokenMFA_ReRunsAccountGates(t *testing.T) {
 	h, fr, user := newHarness(t)
 	mustPassword(t, fr, user.ID, "pw")
 	h.host.RegisterEventGate(requireMfaOn("pending-abc"))
-	h.host.RegisterMFAVerifier(&stubVerifier{userID: user.ID, pending: "pending-abc", code: "123456"})
+	h.host.RegisterMFAVerifier(&stubVerifier{users: fr, userID: user.ID, pending: "pending-abc", code: "123456"})
 
 	resp := h.do(t, "POST", "/token", `{"email":"alice@example.com","password":"pw"}`, nil)
 	pending := decodeIssue(t, resp.Body.Bytes()).PendingSessionID
@@ -368,7 +380,7 @@ func TestTokenMFA_ReRunsAccountGates(t *testing.T) {
 func TestTokenMFA_MustChangePasswordBlocked(t *testing.T) {
 	h, fr, user := newHarness(t)
 	mustPassword(t, fr, user.ID, "pw")
-	h.host.RegisterMFAVerifier(&stubVerifier{userID: user.ID, pending: "pending-abc", code: "123456"})
+	h.host.RegisterMFAVerifier(&stubVerifier{users: fr, userID: user.ID, pending: "pending-abc", code: "123456"})
 	if err := fr.SetUserMustChangePassword(context.Background(), user.ID, true); err != nil {
 		t.Fatalf("SetUserMustChangePassword: %v", err)
 	}

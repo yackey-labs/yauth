@@ -11,6 +11,7 @@ package magiclink_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"github.com/pquerna/otp/totp"
 
 	yauth "github.com/yackey-labs/yauth"
+	"github.com/yackey-labs/yauth/domain"
 	"github.com/yackey-labs/yauth/plugin"
 	"github.com/yackey-labs/yauth/plugins/emailpassword"
 	"github.com/yackey-labs/yauth/plugins/lockout"
@@ -41,6 +43,7 @@ type stack struct {
 	// cookies is a jar-backed client used for the cookie-side setup
 	// (register + TOTP enrolment).
 	cookies *http.Client
+	repo    *memrepo.Repo
 }
 
 // stackOpts configures the plugin stack, including the ORDER mfa and
@@ -75,7 +78,8 @@ func newStack(t *testing.T, opts stackOpts) (*stack, func()) {
 	t.Helper()
 
 	mailer := &captureMailer{}
-	b := yauth.New(memrepo.New(), yauth.NewDefaultConfig()).
+	r := memrepo.New()
+	b := yauth.New(r, yauth.NewDefaultConfig()).
 		WithPlugin(emailpassword.New(emailpassword.Config{
 			HIBPCheck:    false,
 			HIBPCheckSet: true,
@@ -112,7 +116,7 @@ func newStack(t *testing.T, opts stackOpts) (*stack, func()) {
 	srv := httptest.NewServer(mux)
 
 	jar, _ := cookiejar.New(nil)
-	return &stack{srv: srv, mailer: mailer, cookies: &http.Client{Jar: jar}}, srv.Close
+	return &stack{srv: srv, mailer: mailer, cookies: &http.Client{Jar: jar}, repo: r}, srv.Close
 }
 
 // noRedirect never follows a redirect and carries no jar, so Set-Cookie is
@@ -193,6 +197,16 @@ func (s *stack) register(t *testing.T) {
 		t.Fatalf("login after register: %d (%s)", res.StatusCode, drain(res))
 	}
 	res.Body.Close()
+
+	// A second factor can only be enrolled once the address is proved.
+	u, err := s.repo.GetUserByEmail(context.Background(), testEmail)
+	if err != nil {
+		t.Fatalf("lookup: %v", err)
+	}
+	verified := true
+	if _, err := s.repo.UpdateUser(context.Background(), u.ID, domain.UpdateUser{EmailVerified: &verified}); err != nil {
+		t.Fatalf("verify address: %v", err)
+	}
 }
 
 // enrolTOTP runs the cookie-side enrolment and returns the shared secret.
@@ -468,5 +482,36 @@ func lockOut(t *testing.T, s *stack, n int) {
 			"email": testEmail, "password": "wrong-" + testPassword,
 		})
 		res.Body.Close()
+	}
+}
+
+// TestVerify_MailboxAccessAloneDoesNotGetPastTheAccountsSecondFactor covers an
+// account whose address is unverified but holds TOTP, as one could before
+// enrolment required a verified address. The link claims the account, and the
+// factor still has to be presented: getting into someone's inbox is not
+// enough to skip it.
+func TestVerify_MailboxAccessAloneDoesNotGetPastTheAccountsSecondFactor(t *testing.T) {
+	s, stop := newStack(t, stackOpts{mfa: true})
+	defer stop()
+
+	s.register(t)
+	s.enrolTOTP(t)
+	u, err := s.repo.GetUserByEmail(context.Background(), testEmail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unverified := false
+	if _, err := s.repo.UpdateUser(context.Background(), u.ID, domain.UpdateUser{EmailVerified: &unverified}); err != nil {
+		t.Fatal(err)
+	}
+
+	res := s.verify(t, s.link(t))
+	cookie := sessionCookie(res)
+	body := decode(t, res)
+	if !body.RequireMfa || cookie != "" {
+		t.Fatalf("a magic link must still ask for the account's TOTP; got require_mfa=%v cookie=%q", body.RequireMfa, cookie)
+	}
+	if secret, _ := s.repo.GetTOTPByUserID(context.Background(), u.ID, nil); secret == nil {
+		t.Fatal("the claim removed the account's TOTP")
 	}
 }

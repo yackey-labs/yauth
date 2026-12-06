@@ -151,6 +151,13 @@ func New(cfg Config) plugin.Plugin {
 // Name implements plugin.Plugin.
 func (p *emailPasswordPlugin) Name() string { return "email-password" }
 
+// RequireEmailVerification implements plugin.EmailVerificationPolicy, so
+// this plugin's flag also applies to every other password sign-in the host
+// serves (bearer's /token and /token/mfa).
+func (p *emailPasswordPlugin) RequireEmailVerification() bool {
+	return p.cfg.RequireEmailVerification
+}
+
 // Routes implements plugin.Plugin. Every route is huma-native. The six
 // public routes (register/login/verify-email/resend-verification/
 // forgot-password/reset-password) carry their original fixed-window rate

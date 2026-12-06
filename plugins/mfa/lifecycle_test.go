@@ -64,7 +64,7 @@ func newTestEnvWithRepo(t *testing.T) (*testEnv, repo.Repository) {
 	t.Cleanup(srv.Close)
 
 	jar, _ := cookiejar.New(nil)
-	return &testEnv{srv: srv, cl: &http.Client{Jar: jar}}, r
+	return &testEnv{srv: srv, cl: &http.Client{Jar: jar}, repo: r}, r
 }
 
 func TestMFAVerify_RefusesAnAccountDeprovisionedMidLogin(t *testing.T) {

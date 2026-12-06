@@ -560,8 +560,9 @@ func (p *ssoOIDCPlugin) registerSsoCallback(host plugin.PluginHost, api huma.API
 		}
 		// Org-scoped connections JIT a membership; global (org-less) connections
 		// just link/create the user — no org, no membership.
+		var joinedID string
 		if conn.OrganizationID != "" {
-			if err := p.upsertMembership(ctx, host, conn.OrganizationID, userID, role); err != nil {
+			if joinedID, err = p.upsertMembership(ctx, host, conn.OrganizationID, userID, role); err != nil {
 				return nil, huma.Error500InternalServerError("membership upsert failed")
 			}
 		}
@@ -588,6 +589,16 @@ func (p *ssoOIDCPlugin) registerSsoCallback(host plugin.PluginHost, api huma.API
 		raw, sess, err := auth.IssueSession(ctx, host.Repo(), userID, middleware.RequestIP(r), requestUA(r), host.SessionTTL())
 		if err != nil {
 			return nil, huma.Error500InternalServerError("issue session failed")
+		}
+		if linked, err := auth.ExternalIdentityStillLinks(ctx, host.Repo(), provider, extID, userID); !linked {
+			_ = host.Repo().DeleteSessionByID(ctx, sess.ID)
+			if joinedID != "" {
+				_ = host.Repo().DeleteMembership(ctx, joinedID)
+			}
+			if err != nil {
+				return nil, huma.Error500InternalServerError("issue session failed")
+			}
+			return nil, huma.Error401Unauthorized("sign-in was interrupted; sign in again")
 		}
 		// Stamp active_org_id so subsequent /me etc. land in this org (org-scoped
 		// connections only; global connections leave the session org-less).
@@ -634,7 +645,9 @@ var (
 	errEmailRequired   = errors.New("ssooidc: email claim required")
 	// errNotInConnectionOrg is returned when a connection tries to bind an
 	// EXISTING local account that has no relationship to the connection's
-	// organization. See connectionMayBindExistingUser.
+	// organization, or to create or adopt an account for an address its
+	// organization has not proved it owns. See auth.ConnectionMayBindExistingUser
+	// and auth.ConnectionVouchesForAddress.
 	errNotInConnectionOrg = errors.New("ssooidc: account is not provisioned in this connection's organization")
 )
 
@@ -666,7 +679,7 @@ func (p *ssoOIDCPlugin) resolveOrJITUser(ctx context.Context, host plugin.Plugin
 		// The check runs before UpdateExternalIdentityLastLogin: refreshing
 		// last_login_at first would let a refused login still write to another
 		// tenant's identity row.
-		if !auth.ConnectionMayBindExistingUser(ctx, host.Repo(), conn, u.ID, u.Email) {
+		if !auth.ConnectionMayBindExistingUser(ctx, host.Repo(), conn, u) {
 			return "", false, errNotInConnectionOrg
 		}
 		// Existing link — refresh last_login_at and return.
@@ -722,11 +735,12 @@ func (p *ssoOIDCPlugin) resolveOrJITUser(ctx context.Context, host plugin.Plugin
 		// with unverified addresses lets an attacker register
 		// victim@corp.example there and be bound to the victim's existing
 		// yauth account, password and all. Refuse the adoption unless the IdP
-		// says it verified the address. Creating a NEW user from an unverified
-		// address is a different question and is deliberately left alone: it
-		// takes over nothing, and the address is stored with
-		// email_verified=false.
-		if !emailVerified {
+		// says it verified the address, or the connection belongs to an org
+		// that has proved by DNS it owns the address's domain: such an org's
+		// directory is the authority on its own addresses whether or not its
+		// IdP sends email_verified. An install-wide connection has no such
+		// proof, so its IdP's word is all there is.
+		if !emailVerified && !orgOwnsAddress(ctx, host, conn, existing.Email) {
 			return "", false, errUnverifiedEmail
 		}
 		if existing.Banned {
@@ -740,16 +754,29 @@ func (p *ssoOIDCPlugin) resolveOrJITUser(ctx context.Context, host plugin.Plugin
 		// DNS-verified the account's own email domain) is the piece of context
 		// that says "this IdP has no relationship to this person". Additive: the
 		// emailVerified gate above still applies.
-		if !auth.ConnectionMayBindExistingUser(ctx, host.Repo(), conn, existing.ID, existing.Email) {
+		if !auth.ConnectionMayBindExistingUser(ctx, host.Repo(), conn, existing) {
 			return "", false, errNotInConnectionOrg
+		}
+		if err := auth.ClaimUnverifiedAccountForConnection(ctx, host.Repo(), conn, existing); err != nil {
+			if errors.Is(err, auth.ErrConnectionCannotVouch) {
+				return "", false, errNotInConnectionOrg
+			}
+			return "", false, err
 		}
 		userID = existing.ID
 	} else {
+		vouches, err := auth.ConnectionVouchesForAddress(ctx, host.Repo(), conn, email)
+		if err != nil {
+			return "", false, err
+		}
+		if !vouches {
+			return "", false, errNotInConnectionOrg
+		}
 		created, err := host.Repo().CreateUser(ctx, domain.NewUser{
 			ID:            uuid.NewString(),
 			Email:         email,
 			DisplayName:   displayName,
-			EmailVerified: emailVerified,
+			EmailVerified: emailVerified || conn.OrganizationID != "",
 			Role:          "user",
 			CreatedAt:     now,
 			UpdatedAt:     now,
@@ -782,17 +809,28 @@ func (p *ssoOIDCPlugin) resolveOrJITUser(ctx context.Context, host plugin.Plugin
 	return userID, isNew, nil
 }
 
+// orgOwnsAddress reports whether conn belongs to an org that has verified by
+// DNS the domain email sits under. Lookup errors count as no.
+func orgOwnsAddress(ctx context.Context, host plugin.PluginHost, conn *domain.SsoConnection, email string) bool {
+	if conn == nil || conn.OrganizationID == "" {
+		return false
+	}
+	ok, err := auth.VerifiedDomainCoversEmail(ctx, host.Repo(), conn.OrganizationID, email)
+	return err == nil && ok
+}
+
 // upsertMembership creates a membership in (orgID, userID) with the
 // given role, or updates the existing row's role.
-func (p *ssoOIDCPlugin) upsertMembership(ctx context.Context, host plugin.PluginHost, orgID, userID, role string) error {
+func (p *ssoOIDCPlugin) upsertMembership(ctx context.Context, host plugin.PluginHost, orgID, userID, role string) (createdID string, err error) {
 	cur, err := host.Repo().GetMembershipByOrgUser(ctx, orgID, userID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	now := time.Now().UTC()
 	if cur == nil {
+		id := uuid.NewString()
 		_, err := host.Repo().CreateMembership(ctx, domain.NewMembership{
-			ID:             uuid.NewString(),
+			ID:             id,
 			OrganizationID: orgID,
 			UserID:         userID,
 			Role:           role,
@@ -800,22 +838,25 @@ func (p *ssoOIDCPlugin) upsertMembership(ctx context.Context, host plugin.Plugin
 			CreatedAt:      now,
 			UpdatedAt:      now,
 		})
-		return err
+		if err != nil {
+			return "", err
+		}
+		return id, nil
 	}
 	if cur.Role == role {
-		return nil
+		return "", nil
 	}
 	// Never let JIT downgrade an owner. Owners are managed explicitly, and the
 	// repo refuses to demote the last owner (ErrOwnerProtected) — which would
 	// otherwise fail the entire SSO login with a 500. Keep the elevated role.
 	if cur.Role == auth.RoleOwner {
-		return nil
+		return "", nil
 	}
 	_, err = host.Repo().UpdateMembership(ctx, cur.ID, domain.UpdateMembership{
 		Role:      &role,
 		UpdatedAt: &now,
 	})
-	return err
+	return "", err
 }
 
 func pickStringClaim(claims *IDTokenClaims, name string) string {

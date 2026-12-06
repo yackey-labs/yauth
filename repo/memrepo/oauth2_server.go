@@ -177,6 +177,24 @@ func (r *Repo) SetOAuth2ClientLaunchMetadata(ctx context.Context, clientID strin
 	return true, nil
 }
 
+func (r *Repo) SetOAuth2ClientRedirectURIsAndScopes(ctx context.Context, clientID string, redirectURIs, scopes json.RawMessage) (bool, error) {
+	_ = ensureCtx(ctx)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id, ok := r.oauth2ClientIDIdx[clientID]
+	if !ok {
+		return false, nil
+	}
+	c := r.oauth2Clients[id]
+	if redirectURIs != nil {
+		c.RedirectURIs = append(json.RawMessage(nil), redirectURIs...)
+	}
+	if scopes != nil {
+		c.Scopes = append(json.RawMessage(nil), scopes...)
+	}
+	return true, nil
+}
+
 func (r *Repo) ListOAuth2ClientsWithBackchannelLogoutURI(ctx context.Context) ([]*domain.OAuth2Client, error) {
 	_ = ensureCtx(ctx)
 	r.mu.RLock()

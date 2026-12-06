@@ -226,7 +226,9 @@ type consentOutput struct {
 
 // handleConsent finalizes a pending /authorize request. On approval it
 // persists Consent (so future requests skip the prompt) and mints the
-// authorization code; on denial it builds an access_denied redirect.
+// authorization code; on denial it builds an access_denied redirect. Either
+// answer is refused without a redirect when the client's registration no
+// longer covers the prompt's redirect_uri and scopes.
 //
 // Native huma handler: typed Body (additionalProperties:false → 422 on
 // unknown/malformed JSON). The CSRF / request_id / user-mismatch security
@@ -260,15 +262,26 @@ func (p *oauth2Plugin) handleConsent(host plugin.PluginHost) func(context.Contex
 			return nil, huma.Error400BadRequest("user mismatch")
 		}
 
+		client, err := host.Repo().GetOAuth2ClientByClientID(ctx, pending.ClientID)
+		if err != nil {
+			return nil, huma.Error400BadRequest("client not found")
+		}
+		// An admin may have removed the prompt's redirect_uri or one of its
+		// scopes from the registration while it sat open. Either answer would
+		// send the browser to a URI the client no longer registers, so neither
+		// redirects.
+		if !redirectURIAllowed(client, pending.RedirectURI) {
+			return nil, huma.Error400BadRequest("redirect_uri is no longer registered for this client")
+		}
+		if !clientScopesAllowed(client, pending.Scopes) {
+			return nil, huma.Error400BadRequest("requested scope is no longer registered for this client")
+		}
+
 		if !req.Approved {
 			redirect := p.buildErrorRedirect(pending.RedirectURI, "access_denied", "user denied consent", pending.State)
 			return &consentOutput{Body: authorizeRedirect{RedirectURL: redirect}}, nil
 		}
 
-		client, err := host.Repo().GetOAuth2ClientByClientID(ctx, pending.ClientID)
-		if err != nil {
-			return nil, huma.Error400BadRequest("client not found")
-		}
 		// The prompt may have sat open while an admin banned the client or
 		// removed the user from its assigned group; /authorize's answer is
 		// stale by then, so both are asked again before a code exists. A

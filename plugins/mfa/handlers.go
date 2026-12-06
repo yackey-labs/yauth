@@ -130,6 +130,18 @@ func renderQRDataURL(otpauthURL string, logger *slog.Logger) string {
 	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
 }
 
+// requireVerifiedAddress refuses to enrol a second factor on an account whose
+// address was never proved. Whoever registered someone else's address could
+// otherwise plant a factor the real owner must present after claiming the
+// account (auth.ClaimUnverifiedAccount keeps second factors, so that someone
+// who only gets into a legitimate user's mailbox still meets them).
+func requireVerifiedAddress(au *domain.AuthUser) error {
+	if !au.User.EmailVerified {
+		return huma.Error403Forbidden("verify your email address before adding a second factor")
+	}
+	return nil
+}
+
 // handleSetup issues a CANDIDATE second factor. It changes nothing about the
 // account's current one.
 //
@@ -148,18 +160,6 @@ func renderQRDataURL(otpauthURL string, logger *slog.Logger) string {
 //
 // The response is unchanged: the secret, its QR, and the new backup codes are
 // returned here as before. They simply are not yet the account's.
-// requireVerifiedAddress refuses to enrol a second factor on an account whose
-// address was never proved. Whoever registered someone else's address could
-// otherwise plant a factor the real owner must present after claiming the
-// account (auth.ClaimUnverifiedAccount keeps second factors, so that someone
-// who only gets into a legitimate user's mailbox still meets them).
-func requireVerifiedAddress(au *domain.AuthUser) error {
-	if !au.User.EmailVerified {
-		return huma.Error403Forbidden("verify your email address before adding a second factor")
-	}
-	return nil
-}
-
 func (p *mfaPlugin) handleSetup(host plugin.PluginHost) func(context.Context, *stepUpInput) (*mfaSetupOutput, error) {
 	return func(ctx context.Context, in *stepUpInput) (*mfaSetupOutput, error) {
 		au, ok := middleware.AuthUserFromContext(ctx)
@@ -580,7 +580,10 @@ func (p *mfaPlugin) handleVerify(host plugin.PluginHost) func(context.Context, *
 			return nil, huma.Error403Forbidden("request blocked")
 		}
 
-		raw, _, err := auth.IssueSession(ctx, repoRef, userID, ip, requestUA(r), host.SessionTTL())
+		raw, _, err := auth.IssueSessionUnlessClaimed(ctx, repoRef, u, ip, requestUA(r), host.SessionTTL())
+		if errors.Is(err, auth.ErrClaimedDuringSignIn) {
+			return nil, huma.Error401Unauthorized("invalid mfa code or pending session")
+		}
 		if err != nil {
 			return nil, huma.Error500InternalServerError("unable to issue session")
 		}

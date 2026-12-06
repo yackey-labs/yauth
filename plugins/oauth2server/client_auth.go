@@ -356,20 +356,27 @@ func (p *oauth2Plugin) resolveClientKeys(ctx context.Context, client *domain.OAu
 		return nil, errors.New("client has no public_key_pem or jwks_uri")
 	}
 	uri := *client.JWKSURI
+	// Anyone can publish a metadata document, so its jwks_uri is fetched
+	// under the document fetch policy, never the operator's allowance for
+	// registered clients, and cached apart from theirs.
+	cacheKey, fetch := uri, func() ([]any, error) { return fetchJWKS(ctx, uri, p.cfg.AllowPrivateNetworkJWKSURI) }
+	if client.ClientIDMetadataDocument {
+		cacheKey, fetch = "metadata-document "+uri, func() ([]any, error) { return p.fetchMetadataDocumentJWKS(ctx, uri) }
+	}
 
 	p.jwksMu.Lock()
-	cached, ok := p.jwks[uri]
+	cached, ok := p.jwks[cacheKey]
 	p.jwksMu.Unlock()
 	if ok && time.Since(cached.fetchedAt) < jwksTTL {
 		return cached.keys, nil
 	}
 
-	keys, err := fetchJWKS(ctx, uri, p.cfg.AllowPrivateNetworkJWKSURI)
+	keys, err := fetch()
 	if err != nil {
 		return nil, err
 	}
 	p.jwksMu.Lock()
-	p.jwks[uri] = &jwksEntry{keys: keys, fetchedAt: time.Now()}
+	p.jwks[cacheKey] = &jwksEntry{keys: keys, fetchedAt: time.Now()}
 	p.jwksMu.Unlock()
 	return keys, nil
 }

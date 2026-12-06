@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/yackey-labs/yauth/domain"
 )
 
 func TestMetadataDocumentFetcher_RefusesToDialPrivateAddressesByDefault(t *testing.T) {
@@ -128,5 +130,25 @@ func TestMetadataDocumentURL_ThisServersOwnIssuerIsRefused(t *testing.T) {
 	}
 	if err := p.validateClientIDURL("https://idp.example.com/clients/cli.json"); err != nil {
 		t.Errorf("a document hosted beside the issuer was refused: %v", err)
+	}
+}
+
+func TestMetadataDocumentClientKeys_NeverFetchedFromAPrivateAddressEvenWhenRegisteredClientsMay(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"keys":[]}`))
+	}))
+	defer srv.Close()
+
+	p := New(Config{AllowPrivateNetworkJWKSURI: true}).(*oauth2Plugin)
+	uri := srv.URL + "/jwks.json"
+	client := &domain.OAuth2Client{ClientID: "https://app.example.com/client.json", ClientIDMetadataDocument: true, JWKSURI: &uri}
+	if _, err := p.resolveClientKeys(context.Background(), client); err == nil {
+		t.Fatal("a metadata document client's keys were read from a loopback address")
+	}
+	if hits.Load() != 0 {
+		t.Fatal("the loopback server was called")
 	}
 }

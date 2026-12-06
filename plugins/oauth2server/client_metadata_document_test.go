@@ -2,6 +2,7 @@ package oauth2server_test
 
 import (
 	"context"
+	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"io"
@@ -935,5 +936,100 @@ func TestMetadataDocumentClient_PrivateKeyJWTWithPublishedKeys(t *testing.T) {
 	form.Set("client_assertion", signPKJWTAssertion(t, otherKey, appClientID, "http://idp.test/api/auth/oauth/token"))
 	if status, body = h.postForm(t, "/api/auth/oauth/token", form, "", ""); body["error"] != "invalid_client" {
 		t.Fatalf("exchange signed by an unpublished key: %d %v", status, body)
+	}
+}
+
+// keyURIHarness serves a private_key_jwt document client whose keys are at
+// keysURL, and returns a token request signed by clientKey.
+func keyURIHarness(t *testing.T, tweak func(*oauth2server.Config), keysURL string) (*cimdHarness, *rsa.PrivateKey, func() (int, map[string]any)) {
+	t.Helper()
+	dir := t.TempDir()
+	priv, pub := writeServerRSAKeys(t, dir)
+	signer, err := asymjwt.New(asymjwt.Config{KeyType: "RS256", PrivateKeyPath: priv, PublicKeyPath: pub, KID: "test-kid"})
+	if err != nil {
+		t.Fatalf("asymjwt.New: %v", err)
+	}
+	h := newCIMDHarness(t, tweak, signer)
+	clientKey, _ := makeClientRSA(t)
+	doc := appDocument()
+	doc["token_endpoint_auth_methods_supported"] = []string{"private_key_jwt"}
+	doc["jwks_uri"] = keysURL
+	h.docs.serveDocument(appClientID, doc, "")
+	_, cookie := h.seedUser(t, "alice@idp.test", "user")
+	exchange := func() (int, map[string]any) {
+		code := h.authorizeWithStoredConsent(t, cookie, appClientID, appRedirect)
+		form := exchangeForm(code, appRedirect, appClientID, "", claimsTestVerifier)
+		form.Del("client_secret")
+		form.Set("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
+		form.Set("client_assertion", signPKJWTAssertion(t, clientKey, appClientID, "http://idp.test/api/auth/oauth/token"))
+		return h.postForm(t, "/api/auth/oauth/token", form, "", "")
+	}
+	return h, clientKey, exchange
+}
+
+func publicJWKSBody(t *testing.T, k *rsa.PrivateKey) []byte {
+	t.Helper()
+	pubJWK, err := jwk.Import(&k.PublicKey)
+	if err != nil {
+		t.Fatalf("import key: %v", err)
+	}
+	set := jwk.NewSet()
+	_ = set.AddKey(pubJWK)
+	body, _ := json.Marshal(set)
+	return body
+}
+
+func TestMetadataDocumentClient_PublishedKeyURIIsFetchedLikeTheDocument(t *testing.T) {
+	const keysURL = "https://app.example.com/jwks.json"
+	h, clientKey, exchange := keyURIHarness(t, nil, keysURL)
+	keys := publicJWKSBody(t, clientKey)
+	h.docs.serve(keysURL, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(keys)
+	})
+
+	if status, body := exchange(); status != http.StatusOK || body["access_token"] == nil {
+		t.Fatalf("exchange with keys at jwks_uri: %d %v", status, body)
+	}
+	if n := h.docs.fetches(keysURL); n != 1 {
+		t.Fatalf("the jwks_uri was fetched %d times through the document fetcher, want 1", n)
+	}
+}
+
+func TestMetadataDocumentClient_PublishedKeyURIRedirectIsNotFollowed(t *testing.T) {
+	const (
+		keysURL     = "https://app.example.com/jwks.json"
+		metadataURL = "http://169.254.169.254/latest/meta-data/jwks.json"
+	)
+	h, clientKey, exchange := keyURIHarness(t, func(c *oauth2server.Config) { c.AllowPrivateNetworkJWKSURI = true }, keysURL)
+	h.docs.serve(keysURL, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", metadataURL)
+		w.WriteHeader(http.StatusFound)
+	})
+	keys := publicJWKSBody(t, clientKey)
+	h.docs.serve(metadataURL, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(keys)
+	})
+
+	if status, body := exchange(); body["error"] != "invalid_client" {
+		t.Fatalf("exchange through a redirected jwks_uri: %d %v", status, body)
+	}
+	if n := h.docs.fetches(metadataURL); n != 0 {
+		t.Fatalf("the redirect to the metadata address was followed %d times", n)
+	}
+}
+
+func TestMetadataDocumentClient_PublishedKeyFailureSaysNothingAboutTheResponse(t *testing.T) {
+	const keysURL = "https://app.example.com/jwks.json"
+	h, _, exchange := keyURIHarness(t, nil, keysURL)
+	h.docs.serve(keysURL, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("root:x:0:0:root:/root:/bin/bash"))
+	})
+
+	status, body := exchange()
+	if body["error"] != "invalid_client" || body["error_description"] != "the client's published keys could not be retrieved" {
+		t.Fatalf("exchange with unreadable keys: %d %v", status, body)
 	}
 }

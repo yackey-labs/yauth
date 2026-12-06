@@ -45,6 +45,7 @@ import (
 const (
 	defaultMetadataDocumentBytes = 5 * 1024
 	maxMetadataDocumentBytes     = 64 * 1024
+	maxMetadataDocumentJWKSBytes = 64 * 1024
 	defaultMetadataFetchTimeout  = 5 * time.Second
 	maxMetadataFetchTimeout      = 30 * time.Second
 	defaultMetadataMinCacheTTL   = time.Minute
@@ -61,6 +62,10 @@ const (
 // failure gets, so the error a caller sees says nothing about what answered,
 // or whether anything did.
 const metadataDocumentUnavailable = "the client's metadata document could not be retrieved"
+
+// metadataDocumentKeysUnavailable is the one description every failure to
+// read a metadata document client's jwks_uri gets, for the same reason.
+const metadataDocumentKeysUnavailable = "the client's published keys could not be retrieved"
 
 const (
 	clientSourceRegistered       = "registered"
@@ -328,6 +333,51 @@ func (p *oauth2Plugin) fetchMetadataDocument(ctx context.Context, host plugin.Pl
 	}
 	doc.ExpiresAt = time.Now().UTC().Add(p.metadataCacheTTL(resp.Header))
 	return doc, nil
+}
+
+// fetchMetadataDocumentJWKS reads the key set at a metadata document client's
+// jwks_uri with the document fetcher: the same dial guard, no redirects, no
+// cookies, the fetch timeout and a size cap. Every failure returns the same
+// error, so a caller learns nothing about what answered.
+func (p *oauth2Plugin) fetchMetadataDocumentJWKS(ctx context.Context, uri string) ([]any, error) {
+	unavailable := errors.New(metadataDocumentKeysUnavailable)
+	if safehttp.ValidateDestinationURL(uri, false) != nil || !strings.HasPrefix(uri, "https://") {
+		return nil, unavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, p.cfg.CIMDFetchTimeout)
+	defer cancel()
+	select {
+	case p.cimd.slots <- struct{}{}:
+		defer func() { <-p.cimd.slots }()
+	case <-ctx.Done():
+		return nil, unavailable
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, uri, nil)
+	if err != nil {
+		return nil, unavailable
+	}
+	req.Header.Set("Accept", "application/jwk-set+json, application/json")
+	req.Header.Set("User-Agent", metadataFetchUserAgent)
+	resp, err := p.cimd.http.Do(req)
+	if err != nil {
+		return nil, unavailable
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, unavailable
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxMetadataDocumentJWKSBytes+1))
+	if err != nil || len(body) > maxMetadataDocumentJWKSBytes {
+		return nil, unavailable
+	}
+	if publicJWKSReason(body) != "" {
+		return nil, unavailable
+	}
+	keys, err := parseJWKS(body)
+	if err != nil || len(keys) == 0 {
+		return nil, unavailable
+	}
+	return keys, nil
 }
 
 func isJSONMediaType(contentType string) bool {

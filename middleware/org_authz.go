@@ -165,16 +165,24 @@ func RequireOrgRole(ctx context.Context, r repo.Repository, orgID, requiredRole 
 	if err != nil {
 		return err
 	}
-	if au.Principal.IsServiceAccount() {
-		if !auth.KeySatisfiesRole(m.Role, au.Principal.Scopes, requiredRole) {
-			return yautherr.ErrForbidden
-		}
-		return nil
-	}
-	if !auth.RoleAtLeast(m.Role, requiredRole) {
+	if !MembershipSatisfiesRole(au, m, requiredRole) {
 		return yautherr.ErrForbidden
 	}
 	return nil
+}
+
+// MembershipSatisfiesRole is RequireOrgRole's decision for a membership that
+// EffectiveOrgMembership already resolved for au: a person needs at least the
+// required built-in role; a service account also needs its permission list to
+// cover everything that role grants (auth.KeySatisfiesRole).
+func MembershipSatisfiesRole(au *domain.AuthUser, m *domain.Membership, requiredRole string) bool {
+	if m == nil {
+		return false
+	}
+	if au != nil && au.Principal.IsServiceAccount() {
+		return auth.KeySatisfiesRole(m.Role, au.Principal.Scopes, requiredRole)
+	}
+	return auth.RoleAtLeast(m.Role, requiredRole)
 }
 
 // RequireOrgPermission returns nil iff the AuthUser in ctx holds a role in

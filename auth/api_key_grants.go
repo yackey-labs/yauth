@@ -15,10 +15,11 @@
 // "what may this key do inside its org", so both controls are applied in one
 // place and every gate can share it.
 //
-// Every org-scoped gate in the library applies both: plugins/organizations and
-// the SSO admin routes gate each route on a catalogue permission through
-// middleware.MembershipGrants, and middleware.RequireOrgRole narrows a key
-// with KeySatisfiesRole.
+// Every org-scoped gate in the library applies both: plugins/organizations
+// gates each route on a catalogue permission through
+// middleware.MembershipGrants, while the SSO admin routes and
+// middleware.RequireOrgRole require the full admin role through
+// KeySatisfiesRole.
 //
 // KNOWN GAP, deliberately left for follow-up rather than fixed by stretching
 // this primitive:

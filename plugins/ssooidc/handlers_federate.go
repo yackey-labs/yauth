@@ -58,10 +58,14 @@ func (p *ssoOIDCPlugin) registerFederate(host plugin.PluginHost, api huma.API, m
 		Middlewares:   ssoConnAuthGuards(api, mw),
 	}, func(ctx context.Context, in *federateInput) (*output, error) {
 		orgID := in.ID
-		if _, err := requireOrgAdmin(ctx, host, orgID); err != nil {
+		m, err := requireOrgAdmin(ctx, host, orgID)
+		if err != nil {
 			return nil, err
 		}
 		req := in.Body
+		if err := requireRolesWithinKeyGrant(ctx, m, req.DefaultRoleOnJit, req.GroupToRole); err != nil {
+			return nil, err
+		}
 		if strings.TrimSpace(req.DiscoveryURL) == "" {
 			return nil, huma.Error400BadRequest("discovery_url is required")
 		}

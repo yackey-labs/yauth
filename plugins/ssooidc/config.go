@@ -53,6 +53,12 @@ func DefaultClaimMappings() ClaimMappings {
 	}
 }
 
+// replacesMappings reports whether a PATCH carries a claim_mappings block
+// that replaces the stored one.
+func (m ClaimMappings) replacesMappings() bool {
+	return m.Email != "" || m.DisplayName != "" || m.ExternalID != "" || m.Groups != "" || len(m.GroupToRole) > 0
+}
+
 // merged returns a copy of m with empty string fields filled from
 // DefaultClaimMappings. The GroupToRole map is shallow-cloned.
 func (m ClaimMappings) merged() ClaimMappings {

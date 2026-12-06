@@ -61,6 +61,14 @@ func (p *ssoOIDCPlugin) registerFederateStart(host plugin.PluginHost, api huma.A
 		if host.Middleware().RefuseCrossSiteNavigation(r, au) {
 			return nil, huma.Error403Forbidden(middleware.CrossSiteNavigationDetail)
 		}
+		defaultRole := q.Get("default_role")
+		if defaultRole == "" {
+			defaultRole = "viewer"
+		}
+		groupToRole := parseGroupToRole(q.Get("group_to_role"))
+		if err := requireFlowRolesWithinKeyGrant(ctx, host, au, orgID, defaultRole, groupToRole); err != nil {
+			return nil, err
+		}
 		// idpBase is concatenated straight into the Location header at the
 		// bottom of this handler, and it arrived on the query string. Until
 		// this check the only test was "non-empty", so
@@ -105,10 +113,6 @@ func (p *ssoOIDCPlugin) registerFederateStart(host plugin.PluginHost, api huma.A
 			}
 		}
 		jit := q.Get("jit") != "false"
-		defaultRole := q.Get("default_role")
-		if defaultRole == "" {
-			defaultRole = "viewer"
-		}
 		// The SP-initiated login URL the OP will register: org slug for
 		// org-scoped connections; a pre-minted connection_id for global ones
 		// (the id must exist in the URL before the row does — see
@@ -148,7 +152,7 @@ func (p *ssoOIDCPlugin) registerFederateStart(host plugin.PluginHost, api huma.A
 			"connection_name": q.Get("name"),
 			"jit":             jit,
 			"default_role":    defaultRole,
-			"group_to_role":   parseGroupToRole(q.Get("group_to_role")),
+			"group_to_role":   groupToRole,
 			"browser_binding": binding,
 		})
 		if err != nil {
@@ -232,13 +236,18 @@ func (p *ssoOIDCPlugin) registerFederateReturn(host plugin.PluginHost, api huma.
 			}
 		}
 
+		defaultRole := claimStringOr(claims, "default_role", "viewer")
+		groupToRole := claimStringMap(claims, "group_to_role")
+		if err := requireFlowRolesWithinKeyGrant(ctx, host, au, orgID, defaultRole, groupToRole); err != nil {
+			return nil, err
+		}
 		scopes := strings.Fields(claimStringOr(claims, "scope", "openid email profile groups"))
 		if _, err := SeedConnection(ctx, host.Repo(), p.cfg.EncryptionKey, SeedConnectionInput{
 			ID:                     claimString(claims, "connection_id"),
 			OrganizationID:         orgID,
 			Name:                   claimStringOr(claims, "connection_name", "SSO"),
 			JitProvisioningEnabled: claimBool(claims, "jit"),
-			DefaultRoleOnJit:       claimStringOr(claims, "default_role", "viewer"),
+			DefaultRoleOnJit:       defaultRole,
 			OIDC: OidcConnectionConfig{
 				DiscoveryURL: discovery,
 				ClientID:     cid,
@@ -246,7 +255,7 @@ func (p *ssoOIDCPlugin) registerFederateReturn(host plugin.PluginHost, api huma.
 				Scopes:       scopes,
 				ClaimMappings: ClaimMappings{
 					Email: "email", DisplayName: "name", Groups: "groups",
-					GroupToRole: claimStringMap(claims, "group_to_role"),
+					GroupToRole: groupToRole,
 				},
 			},
 		}); err != nil {
@@ -340,6 +349,21 @@ func (p *ssoOIDCPlugin) requireFlowAdmin(ctx context.Context, host plugin.Plugin
 		return nil, err
 	}
 	return au, nil
+}
+
+// requireFlowRolesWithinKeyGrant applies requireRolesWithinKeyGrant on the
+// handshake routes, whose caller requireFlowAdmin resolved by hand. A global
+// connection is refused to keys outright by requireFlowAdmin.
+func requireFlowRolesWithinKeyGrant(ctx context.Context, host plugin.PluginHost, au *domain.AuthUser, orgID, defaultRole string, groupToRole map[string]string) error {
+	if orgID == "" || !au.Principal.IsServiceAccount() {
+		return nil
+	}
+	ctx = middleware.WithAuthUser(ctx, au)
+	m, err := requireOrgAdmin(ctx, host, orgID)
+	if err != nil {
+		return err
+	}
+	return requireRolesWithinKeyGrant(ctx, m, defaultRole, groupToRole)
 }
 
 func (p *ssoOIDCPlugin) redeemGrant(ctx context.Context, idpBase, grant string) (clientID, clientSecret string, err error) {

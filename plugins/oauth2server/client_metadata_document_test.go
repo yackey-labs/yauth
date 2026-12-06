@@ -1486,6 +1486,8 @@ func TestMetadataDocumentClient_EveryLoopbackSpellingIsFlagged(t *testing.T) {
 		"https://LocalHost/callback",
 		"https://dev.localhost/callback",
 		"https://[::ffff:127.0.0.1]/callback",
+		"https://0.0.0.0/callback",
+		"https://[::]/callback",
 	}
 	h := newCIMDHarness(t, nil)
 	doc := appDocument()

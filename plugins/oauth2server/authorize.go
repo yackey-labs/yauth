@@ -90,12 +90,13 @@ func newConsentClient(client *domain.OAuth2Client, redirectURI string) consentCl
 }
 
 // namesThisMachine reports whether host is the user's own machine: any
-// loopback address (all of 127.0.0.0/8, ::1 and their IPv4-mapped forms) or
-// localhost and its subdomains, in any case. It only decides the consent
+// loopback address (all of 127.0.0.0/8, ::1 and their IPv4-mapped forms), the
+// unspecified addresses 0.0.0.0 and ::, which browsers send to this machine,
+// or localhost and its subdomains, in any case. It only decides the consent
 // warning; isLoopbackHost decides what redirects are allowed.
 func namesThisMachine(host string) bool {
 	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback()
+		return ip.IsLoopback() || ip.IsUnspecified()
 	}
 	h := strings.TrimSuffix(strings.ToLower(host), ".")
 	return h == "localhost" || strings.HasSuffix(h, ".localhost")

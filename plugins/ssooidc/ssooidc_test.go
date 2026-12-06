@@ -231,6 +231,7 @@ type fakeHost struct {
 	// cookie can exist (SameSite=None needs Secure, and Go's cookiejar will
 	// not send a Secure cookie over http://).
 	cookieSecure bool
+	signer       plugin.JWTSigner
 }
 
 func newFakeHost(r repo.Repository, base string) *fakeHost {
@@ -252,7 +253,7 @@ func (h *fakeHost) AutoAdminFirstUser() bool                   { return false }
 func (h *fakeHost) RegisterEventHandler(_ events.Handler)      {}
 func (h *fakeHost) RegisterAuthResolver(r plugin.AuthResolver) { h.mw.AddResolver(r) }
 func (h *fakeHost) PluginNames() []string                      { return nil }
-func (h *fakeHost) JWTSigner() plugin.JWTSigner                { return nil }
+func (h *fakeHost) JWTSigner() plugin.JWTSigner                { return h.signer }
 func (h *fakeHost) JWTSecret() []byte                          { return nil }
 func (h *fakeHost) RegisterMFAVerifier(plugin.MFAVerifier)     {}
 func (h *fakeHost) RegisterEventGate(events.Handler)           {}

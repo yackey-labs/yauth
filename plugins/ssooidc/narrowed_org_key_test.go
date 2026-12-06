@@ -2,9 +2,13 @@ package ssooidc
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -259,5 +263,96 @@ func TestOrgAdminPersonCanStillHaveSSOSignInsAssignBillingAdmin(t *testing.T) {
 	conns, err := r.ListSsoConnectionsByOrg(context.Background(), orgID)
 	if err != nil || len(conns) != 1 {
 		t.Fatalf("connections = %d (%v), want 1", len(conns), err)
+	}
+}
+
+// tokenSigner stands in for the host's JWT signer: it hands out opaque tokens
+// and returns the claims it signed for them.
+type tokenSigner struct {
+	mu     sync.Mutex
+	claims map[string]map[string]any
+}
+
+func (s *tokenSigner) Sign(claims map[string]any) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.claims == nil {
+		s.claims = map[string]map[string]any{}
+	}
+	tok := uuid.NewString()
+	s.claims[tok] = claims
+	return tok, nil
+}
+
+func (s *tokenSigner) Verify(token string) (map[string]any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.claims[token]
+	if !ok {
+		return nil, errors.New("unknown token")
+	}
+	return c, nil
+}
+
+func (s *tokenSigner) Algo() string                { return "test" }
+func (s *tokenSigner) KID() string                 { return "test" }
+func (s *tokenSigner) PublicJWKS() ([]byte, error) { return nil, nil }
+
+func TestOrgKeyHandshakeReturnRefusesAWiderJITRoleWithoutRedeemingTheGrant(t *testing.T) {
+	var redeems atomic.Int32
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/auth/federate/redeem" {
+			http.NotFound(w, r)
+			return
+		}
+		redeems.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]string{"client_id": "idp-cid", "client_secret": "idp-secret"})
+	}))
+	t.Cleanup(idp.Close)
+
+	orgID := uuid.NewString()
+	p := newPlugin(t)
+	r := memrepo.New()
+	mux := http.NewServeMux()
+	host := newFakeHost(r, "")
+	signer := &tokenSigner{}
+	host.signer = signer
+	host.mw.AddResolver(&stubResolver{user: orgKeyCaller(orgID, auth.RoleAdmin, nil)})
+	p.Routes(host, mux, humaapi.New(mux), "")
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	host.base = srv.URL
+	env := &orgKeyEnv{srv: srv, repo: r, p: p}
+
+	returnLeg := func(defaultRole string) int {
+		t.Helper()
+		req, err := signer.Sign(map[string]any{"org_id": orgID, "idp_base": idp.URL, "default_role": defaultRole})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cl := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		res, err := cl.Get(srv.URL + "/sso/federate/return?" + url.Values{"grant": {"g-" + defaultRole}, "req": {req}}.Encode())
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close() //nolint:errcheck
+		return res.StatusCode
+	}
+
+	if status := returnLeg(auth.RoleBillingAdmin); status != http.StatusForbidden {
+		t.Fatalf("return leg with a JIT role wider than the key = %d, want 403", status)
+	}
+	if n := redeems.Load(); n != 0 {
+		t.Fatalf("a refused return leg redeemed the IdP grant %d time(s), leaving an IdP client yauth never stored", n)
+	}
+	if n := env.connectionCount(t, orgID); n != 0 {
+		t.Fatalf("a refused return leg seeded %d connection(s)", n)
+	}
+
+	if status := returnLeg(auth.RoleMember); status != http.StatusFound {
+		t.Fatalf("return leg with a JIT role inside the key's grant = %d, want 302", status)
+	}
+	if redeems.Load() != 1 || env.connectionCount(t, orgID) != 1 {
+		t.Fatalf("accepted return leg: %d redeem(s), %d connection(s); want 1 and 1", redeems.Load(), env.connectionCount(t, orgID))
 	}
 }

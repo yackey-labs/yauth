@@ -220,6 +220,12 @@ func (p *ssoOIDCPlugin) registerFederateReturn(host plugin.PluginHost, api huma.
 			return nil, huma.Error400BadRequest("federation request missing idp_base")
 		}
 
+		defaultRole := claimStringOr(claims, "default_role", "viewer")
+		groupToRole := claimStringMap(claims, "group_to_role")
+		if err := requireFlowRolesWithinKeyGrant(ctx, host, au, orgID, defaultRole, groupToRole); err != nil {
+			return nil, err
+		}
+
 		// Redeem the one-time grant server-to-server for the client creds.
 		cid, secret, err := p.redeemGrant(ctx, idpBase, grant)
 		if err != nil {
@@ -236,11 +242,6 @@ func (p *ssoOIDCPlugin) registerFederateReturn(host plugin.PluginHost, api huma.
 			}
 		}
 
-		defaultRole := claimStringOr(claims, "default_role", "viewer")
-		groupToRole := claimStringMap(claims, "group_to_role")
-		if err := requireFlowRolesWithinKeyGrant(ctx, host, au, orgID, defaultRole, groupToRole); err != nil {
-			return nil, err
-		}
 		scopes := strings.Fields(claimStringOr(claims, "scope", "openid email profile groups"))
 		if _, err := SeedConnection(ctx, host.Repo(), p.cfg.EncryptionKey, SeedConnectionInput{
 			ID:                     claimString(claims, "connection_id"),

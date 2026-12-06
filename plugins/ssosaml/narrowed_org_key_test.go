@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -35,15 +36,22 @@ func adminGrant() []string {
 
 func newOrgKeyServer(t *testing.T, au *domain.AuthUser) (*httptest.Server, repo.Repository) {
 	t.Helper()
+	srv, r, _ := newOrgKeyServerWithPlugin(t, au)
+	return srv, r
+}
+
+func newOrgKeyServerWithPlugin(t *testing.T, au *domain.AuthUser) (*httptest.Server, repo.Repository, *ssoSAMLPlugin) {
+	t.Helper()
 	r := memrepo.New()
 	host := newFakeHost(r, "")
 	host.mw.AddResolver(&stubResolver{user: au})
 	mux := http.NewServeMux()
-	newPlugin(t).Routes(host, mux, humaapi.New(mux), "")
+	p := newPlugin(t)
+	p.Routes(host, mux, humaapi.New(mux), "")
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	host.base = srv.URL
-	return srv, r
+	return srv, r, p
 }
 
 func samlConnBody(t *testing.T, defaultRole string, groupToRole map[string]string) map[string]any {
@@ -180,6 +188,41 @@ func TestOrgKeyCannotHaveSAMLSignInsAssignARoleWiderThanItsGrant(t *testing.T) {
 		}
 		if c.DefaultRoleOnJit != auth.RoleMember {
 			t.Fatalf("JIT role changed to %q", c.DefaultRoleOnJit)
+		}
+	})
+
+	t.Run("patch a connection whose stored group map already hands out a wider role", func(t *testing.T) {
+		orgID := uuid.NewString()
+		srv, r, p := newOrgKeyServerWithPlugin(t, orgKeyCaller(orgID, auth.RoleAdmin, nil))
+		idp := newFakeIDP(t)
+		raw, err := marshalSamlConfig(p.cfg.EncryptionKey, SamlConnectionConfig{
+			IdpEntityID: idp.entityID, IdpSsoURL: idp.srv.URL + "/sso", IdpX509Cert: idp.certPEM,
+			AttributeMappings: AttributeMappings{GroupToRole: map[string]string{"finance": wider}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UTC()
+		c, err := r.CreateSsoConnection(context.Background(), domain.NewSsoConnection{
+			ID: uuid.NewString(), OrganizationID: orgID, Kind: domain.ConnectionKindSamlSP,
+			Name: "Okta", Status: domain.ConnectionStatusActive, Config: raw,
+			JitProvisioningEnabled: true, DefaultRoleOnJit: auth.RoleMember, CreatedAt: now, UpdatedAt: now,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := doJSON(t, http.MethodPatch, srv.URL+"/organizations/"+orgID+"/sso/saml/connections/"+c.ID,
+			map[string]any{"name": "Renamed"})
+		res.Body.Close() //nolint:errcheck
+		if res.StatusCode != http.StatusForbidden {
+			t.Fatalf("PATCH leaving a stored wider group map in place = %d, want 403", res.StatusCode)
+		}
+
+		res = doJSON(t, http.MethodPatch, srv.URL+"/organizations/"+orgID+"/sso/saml/connections/"+c.ID,
+			map[string]any{"saml": map[string]any{"attribute_mappings": map[string]any{"group_to_role": map[string]string{"finance": auth.RoleMember}}}})
+		res.Body.Close() //nolint:errcheck
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("PATCH replacing the group map with roles inside the grant = %d, want 200", res.StatusCode)
 		}
 	})
 }

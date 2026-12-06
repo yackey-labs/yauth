@@ -368,6 +368,28 @@ pipe it into a DELETE.
    TOTP from before this rule existed keeps it through a claim; if the person
    who proves the mailbox cannot present it, an admin deletes the account
    (`DELETE /admin/users/{id}`) and they register again.
+12. **Memberships wait for a verified address too.** An account cannot found an
+   org, accept an invitation, be enrolled directly or be handed ownership
+   until its address is verified, unless the org has verified a domain that
+   covers the address. A verification link keeps the account's memberships,
+   so without this whoever registered someone else's address could found or
+   join an org first and keep that org's SSO connection and SCIM key pointed
+   at the owner's account once they verify. Install-wide admins can still
+   enrol an unverified account directly. Memberships an unverified account
+   formed before this rule existed survive a verification link. To review
+   them before upgrading, list the memberships of accounts whose address is
+   still unverified, outside any verified domain of their org:
+
+   ```sql
+   SELECT m.organization_id, m.user_id, m.role, m.created_at
+     FROM yauth_memberships m
+     JOIN yauth_users u ON u.id = m.user_id AND NOT u.email_verified
+     LEFT JOIN yauth_organization_domains d
+       ON d.organization_id = m.organization_id
+      AND d.status = 'verified'
+      AND d.domain_canonical = lower(split_part(u.email, '@', 2))
+    WHERE d.id IS NULL;
+   ```
 
 ## Login-state browser binding (`login_state_binding`)
 

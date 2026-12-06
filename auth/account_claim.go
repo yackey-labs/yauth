@@ -19,7 +19,10 @@ const (
 	// InboxProofConfirmation is a followed verification link. The person
 	// confirming may well be the one who registered, so the password, signed-in
 	// sessions, tokens, OAuth2 consents and org memberships stay; passkeys,
-	// social and SSO links and personal API keys go.
+	// social and SSO links and personal API keys go. plugins/organizations lets
+	// an unverified account found, join or take over an org only where the
+	// org's verified domain covers its address, so a membership kept here
+	// either vouches for the address or predates that rule.
 	InboxProofConfirmation InboxProof = iota + 1
 	// InboxProofTakeover is a password reset, a magic link, or a sign-in
 	// through a provider that vouches for the address. Everything that let the

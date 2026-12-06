@@ -6,6 +6,20 @@ const props = defineProps<{
 	/** Human-readable client name; falls back to clientId. */
 	clientName?: string;
 	clientId?: string;
+	/**
+	 * Host a self-published client serves its metadata document from (the
+	 * consent payload's `client.host`). When set, the screen shows it beside
+	 * the name and marks the client as self-published: nobody on this server
+	 * reviewed the name.
+	 */
+	clientHost?: string;
+	/**
+	 * True when every redirect URI the client lists is on localhost (the
+	 * payload's `client.loopback_redirects_only`). Any program on the user's
+	 * machine can listen there, so the screen warns that the name cannot be
+	 * verified.
+	 */
+	loopbackRedirectsOnly?: boolean;
 	/** Scope identifiers the client requested (from the consent payload). */
 	scopes?: string[];
 	/**
@@ -86,6 +100,26 @@ const handleDecision = async (approved: boolean) => {
 				<strong>{{ displayName }}</strong> is requesting access to your
 				account.
 			</p>
+			<p
+				v-if="clientHost"
+				class="text-xs text-muted-foreground"
+				data-testid="consent-client-host"
+			>
+				Published by <code>{{ clientHost }}</code>
+				<span class="ml-1 rounded border px-1">Self-published</span>
+				<br />
+				This app describes itself; its name has not been reviewed.
+			</p>
+		</div>
+
+		<div
+			v-if="loopbackRedirectsOnly"
+			class="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm"
+			data-testid="consent-loopback-warning"
+		>
+			This app sends you back to a program on your own computer (localhost),
+			so its name cannot be verified. Only continue if you just started it
+			yourself.
 		</div>
 
 		<div

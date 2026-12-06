@@ -87,8 +87,11 @@ func HTMLConsentHandler(ya *yauth.YAuth, cfg ConsentConfig) http.HandlerFunc {
 
 		var payload struct {
 			Client struct {
-				ID   string  `json:"id"`
-				Name *string `json:"name,omitempty"`
+				ID                    string  `json:"id"`
+				Name                  *string `json:"name,omitempty"`
+				Source                string  `json:"source"`
+				Host                  string  `json:"host"`
+				LoopbackRedirectsOnly bool    `json:"loopback_redirects_only"`
 			} `json:"client"`
 			Scopes    []string `json:"scopes"`
 			CSRFToken string   `json:"csrf_token"`
@@ -116,12 +119,25 @@ func HTMLConsentHandler(ya *yauth.YAuth, cfg ConsentConfig) http.HandlerFunc {
 		_ = consentTmpl.Execute(w, map[string]any{
 			"AppName":    appName,
 			"ClientName": clientName,
-			"Scopes":     rows,
-			"CSRFToken":  payload.CSRFToken,
-			"RequestID":  payload.RequestID,
-			"ConsentURL": base + "/oauth2/consent",
+			// A self-published client named itself; show where it is
+			// published so the user can judge the name.
+			"PublishedBy":  publishedBy(payload.Client.Source, payload.Client.Host),
+			"LoopbackOnly": payload.Client.LoopbackRedirectsOnly,
+			"Scopes":       rows,
+			"CSRFToken":    payload.CSRFToken,
+			"RequestID":    payload.RequestID,
+			"ConsentURL":   base + "/oauth2/consent",
 		})
 	}
+}
+
+// publishedBy is the host to show for a client that publishes its own
+// metadata, or "" for a client registered on this server.
+func publishedBy(source, host string) string {
+	if source != "metadata_document" {
+		return ""
+	}
+	return host
 }
 
 type scopeRow struct {
@@ -151,6 +167,10 @@ button{flex:1;padding:.55rem 1rem;border-radius:8px;border:none;cursor:pointer;f
 button:hover{opacity:.85}
 .approve{background:#7c3aed;color:#fff}
 .deny{background:#2a2a40;color:#9999b8}
+.origin{color:#9999b8;font-size:.8rem;margin:-.6rem 0 1.1rem}
+.origin .host{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#e2e2e8}
+.badge{display:inline-block;margin-left:.4rem;padding:.05rem .4rem;border:1px solid #2a2a40;border-radius:4px;color:#c4c4d8;font-size:.72rem}
+.warn{background:#2a1f0a;border:1px solid #6b4f12;color:#f5d38a;border-radius:6px;padding:.5rem .7rem;font-size:.8rem;margin-bottom:1.1rem;line-height:1.45}
 .err{color:#f87171;font-size:.82rem;margin-top:.7rem;display:none}
 </style>
 </head>
@@ -158,6 +178,8 @@ button:hover{opacity:.85}
 <div class="card">
   <h1>Authorize Access</h1>
   <p class="desc"><span class="client">{{.ClientName}}</span> is requesting access to your {{.AppName}} account.</p>
+  {{if .PublishedBy}}<p class="origin">Published by <span class="host">{{.PublishedBy}}</span><span class="badge">Self-published</span><br>This app describes itself; {{.AppName}} has not reviewed its name.</p>{{end}}
+  {{if .LoopbackOnly}}<p class="warn">This app sends you back to a program on your own computer (localhost), so its name cannot be verified. Only continue if you just started it yourself.</p>{{end}}
   <ul class="scopes">{{range .Scopes}}<li><span class="name">{{.Name}}</span>{{if .Description}}<span class="sdesc">{{.Description}}</span>{{end}}</li>{{end}}</ul>
   <div class="actions">
     <button class="approve" onclick="consent(true)">Authorize</button>

@@ -174,11 +174,6 @@ func toClientJSON(c domain.OAuth2Client) clientJSON {
 	}
 }
 
-// errMetadataDocumentClientEdit answers an attempt to edit what a metadata
-// document client's own document decides. The document is fetched again when
-// its cache expires, so an edit here would not hold. A ban, group gating and
-// the fields the document does not set (logout URIs, initiate_login_uri,
-// logo_uri) stay editable.
 // isMetadataDocumentClient reports whether clientID names a metadata document
 // client. An unknown client is not one; any other lookup failure is returned,
 // so an edit guard built on it fails closed.
@@ -193,6 +188,11 @@ func isMetadataDocumentClient(ctx context.Context, host plugin.PluginHost, clien
 	return c.ClientIDMetadataDocument, nil
 }
 
+// errMetadataDocumentClientEdit answers an attempt to edit what a metadata
+// document client's own document decides. The document is fetched again when
+// its cache expires, so an edit here would not hold. A ban, group gating and
+// the fields the document does not set (logout URIs, initiate_login_uri,
+// logo_uri) stay editable.
 func errMetadataDocumentClientEdit() error {
 	return huma.Error409Conflict("this client's client_uri and keys come from its metadata document and cannot be edited here")
 }

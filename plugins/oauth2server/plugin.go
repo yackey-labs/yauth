@@ -24,7 +24,7 @@
 //	GET    {prefix}/oauth2/clients                — admin: list clients (Go-only admin namespace)
 //	POST   {prefix}/oauth2/clients                — admin: register a client (Go-only)
 //	GET    {prefix}/oauth2/clients/{id}           — admin: fetch a client (Go-only)
-//	PATCH  {prefix}/oauth2/clients/{id}           — admin: ban/rotate-key (Go-only)
+//	PATCH  {prefix}/oauth2/clients/{id}           — admin: ban, rotate key, edit redirect_uris/scopes and metadata (Go-only)
 //	DELETE {prefix}/oauth2/clients/{id}           — admin: ban (soft delete) (Go-only)
 //	POST   {prefix}/oauth2/clients/{id}/ban       — admin: ban with reason (Go-only)
 //	POST   {prefix}/oauth2/clients/{id}/unban     — admin: clear ban (Go-only)

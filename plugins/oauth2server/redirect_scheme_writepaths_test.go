@@ -153,8 +153,8 @@ func TestCreateClient_RejectsDataPostLogoutURI(t *testing.T) {
 }
 
 // TestPatchClient_RejectsDataPostLogoutURI: PATCH is the second door onto the
-// same column. (patchClientRequest has no redirect_uris field, so PATCH cannot
-// rewrite those — post_logout is the whole exposure here.)
+// same column. (PATCH's redirect_uris edits are covered in
+// client_registration_edit_test.go.)
 func TestPatchClient_RejectsDataPostLogoutURI(t *testing.T) {
 	h := newHarness(t)
 	_, adminCookie := h.seedUser(t, "admin@idp.test", "admin")

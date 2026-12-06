@@ -217,7 +217,18 @@ func (p *oauth2Plugin) grantAuthCode(host plugin.PluginHost, w http.ResponseWrit
 		}
 	}
 
+	// Re-asked for the same reason: an admin may have removed the code's
+	// redirect_uri or one of its scopes from the registration since it was
+	// issued, and the code must not outlive that edit by its TTL.
+	if !redirectURIAllowed(client, stored.RedirectURI) {
+		writeOAuthError(w, "invalid_grant", "redirect_uri is no longer registered for this client")
+		return
+	}
 	scopes := decodeScopes(stored.Scopes)
+	if !clientScopesAllowed(client, scopes) {
+		writeOAuthError(w, "invalid_grant", "authorization code carries a scope no longer registered for this client")
+		return
+	}
 	resp, err3 := p.mintTokens(r.Context(), host, client, user, scopes, stored.Nonce, stored.ID)
 	if err3 != nil {
 		writeOAuthError(w, "server_error", err3.Error())
@@ -317,10 +328,14 @@ func (p *oauth2Plugin) grantRefreshToken(host plugin.PluginHost, w http.Response
 	scopes := splitScopes(f.Scope)
 	if len(scopes) == 0 {
 		// RFC 6749 §6: omitted scope means "identical to the scope
-		// originally granted".
-		scopes = granted
+		// originally granted", less any scope an admin has since removed from
+		// the client's registration.
+		scopes = narrowToRegisteredScopes(client, granted)
 	} else if !consentCovers(granted, scopes) {
 		writeOAuthError(w, "invalid_scope", "requested scope exceeds the scope granted to this refresh token")
+		return
+	} else if !clientScopesAllowed(client, scopes) {
+		writeOAuthError(w, "invalid_scope", "requested scope is no longer registered for this client")
 		return
 	}
 

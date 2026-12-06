@@ -1062,6 +1062,8 @@ export interface PatchClientRequest {
   logo_uri?: string;
   post_logout_redirect_uris?: string[];
   public_key_pem?: string;
+  redirect_uris?: string[];
+  scopes?: string[];
 }
 
 export interface PatchDomainRequest {

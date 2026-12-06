@@ -50,6 +50,13 @@ func (p *oauth2Plugin) handleIntrospect(host plugin.PluginHost) http.HandlerFunc
 			writeOAuthError(w, e.code, e.desc)
 			return
 		}
+		// Introspection reports on any client's access tokens, which is a
+		// resource server's privilege. Anyone can publish a metadata
+		// document with a key, so such a client is never one.
+		if caller.ClientIDMetadataDocument {
+			writeOAuthError(w, "unauthorized_client", "metadata document clients cannot introspect tokens")
+			return
+		}
 
 		token := r.PostFormValue("token")
 		if token == "" {

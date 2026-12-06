@@ -780,6 +780,16 @@ func addAuthPlugins(builder *YAuthBuilder, cfg *yauthcfg.Config, mailer Mailer, 
 			AllowPrivateBackchannelLogoutURI: p.OAuth2Server.AllowPrivateBackchannelLogoutURI,
 			DCRStaleClientTTL:                p.OAuth2Server.DCRStaleClientTTL,
 			DCRStaleSweepInterval:            p.OAuth2Server.DCRStaleSweepInterval,
+			CIMDEnabled:                      p.OAuth2Server.CIMDEnabled,
+			CIMDAllowedHosts:                 p.OAuth2Server.CIMDAllowedHosts,
+			CIMDDeniedHosts:                  p.OAuth2Server.CIMDDeniedHosts,
+			CIMDMaxDocumentBytes:             p.OAuth2Server.CIMDMaxDocumentBytes,
+			CIMDFetchTimeout:                 p.OAuth2Server.CIMDFetchTimeout,
+			CIMDMinCacheTTL:                  p.OAuth2Server.CIMDMinCacheTTL,
+			CIMDMaxCacheTTL:                  p.OAuth2Server.CIMDMaxCacheTTL,
+			CIMDDefaultCacheTTL:              p.OAuth2Server.CIMDDefaultCacheTTL,
+			CIMDStaleIfError:                 p.OAuth2Server.CIMDStaleIfError,
+			CIMDAllowPrivateNetwork:          p.OAuth2Server.CIMDAllowPrivateNetwork,
 		}))
 	}
 

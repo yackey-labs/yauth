@@ -1,9 +1,11 @@
 package yauthcfg
 
 import (
+	"cmp"
 	"fmt"
 	"net/netip"
 	"strings"
+	"time"
 )
 
 // Validate walks the config and returns the first error encountered.
@@ -114,6 +116,9 @@ func (c *Config) Validate() error {
 		if p.OAuth2Server.AccessTTL < 0 || p.OAuth2Server.BackchannelLogoutTimeout < 0 ||
 			p.OAuth2Server.AuthorizationCodeTTL < 0 || p.OAuth2Server.DeviceCodeTTL < 0 {
 			return fmt.Errorf("plugins.oauth2_server TTL/timeout values must be non-negative")
+		}
+		if err := validateClientIDMetadataDocuments(p.OAuth2Server); err != nil {
+			return err
 		}
 	}
 	// oidc and oauth2_server are one IdP: their issuer / base_path must agree.
@@ -398,4 +403,49 @@ func validateLoginStateBinding(key, mode string) error {
 		return nil
 	}
 	return fmt.Errorf("%s %q is not supported (auto | required | off)", key, mode)
+}
+
+// validateClientIDMetadataDocuments checks the cimd_* settings. The plugin would
+// clamp an out-of-range value; refusing it here tells the operator their
+// number was not used.
+func validateClientIDMetadataDocuments(o OAuth2ServerPluginConfig) error {
+	const key = "plugins.oauth2_server."
+	switch {
+	case o.CIMDMaxDocumentBytes < 0 || o.CIMDMaxDocumentBytes > 64*1024:
+		return fmt.Errorf("%scimd_max_document_bytes must be between 0 and 65536", key)
+	case o.CIMDFetchTimeout < 0 || o.CIMDFetchTimeout > 30*time.Second:
+		return fmt.Errorf("%scimd_fetch_timeout must be between 0 and 30s", key)
+	case o.CIMDMinCacheTTL < 0 || o.CIMDMaxCacheTTL < 0 || o.CIMDDefaultCacheTTL < 0:
+		return fmt.Errorf("%scimd cache lifetimes must be non-negative", key)
+	}
+	// The plugin's defaults for the values left at 0, as the field docs say.
+	minTTL, maxTTL := cmp.Or(o.CIMDMinCacheTTL, time.Minute), cmp.Or(o.CIMDMaxCacheTTL, 24*time.Hour)
+	if minTTL > maxTTL {
+		return fmt.Errorf("%scimd_min_cache_ttl (%s) must not exceed cimd_max_cache_ttl (%s; 0 means 24h)", key, minTTL, maxTTL)
+	}
+	if d := o.CIMDDefaultCacheTTL; d > 0 && (d < minTTL || d > maxTTL) {
+		return fmt.Errorf("%scimd_default_cache_ttl (%s) must lie between cimd_min_cache_ttl (%s) and cimd_max_cache_ttl (%s)", key, d, minTTL, maxTTL)
+	}
+	for name, hosts := range map[string][]string{"cimd_allowed_hosts": o.CIMDAllowedHosts, "cimd_denied_hosts": o.CIMDDeniedHosts} {
+		for _, h := range hosts {
+			if !validHostPattern(h) {
+				return fmt.Errorf("%s%s entry %q must be a host name or *.domain, with no scheme, port or path", key, name, h)
+			}
+		}
+	}
+	return nil
+}
+
+// validHostPattern accepts "example.com" or "*.example.com".
+func validHostPattern(h string) bool {
+	name := strings.TrimPrefix(h, "*.")
+	if name == "" || strings.ContainsAny(name, "*:/?#@ ") {
+		return false
+	}
+	for _, label := range strings.Split(strings.TrimSuffix(name, "."), ".") {
+		if label == "" {
+			return false
+		}
+	}
+	return true
 }

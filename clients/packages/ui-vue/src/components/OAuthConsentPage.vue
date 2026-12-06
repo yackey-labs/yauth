@@ -24,7 +24,15 @@ const props = defineProps<{
  * `scopes` array, per the huma-native Go server's consent response.
  */
 interface ConsentPayload {
-	client?: { id: string; name?: string };
+	client?: {
+		id: string;
+		name?: string;
+		/** "registered" or "metadata_document" (self-published). */
+		source?: string;
+		/** Host a self-published client is published from. */
+		host?: string;
+		loopback_redirect?: boolean;
+	};
 	scopes?: string[];
 	csrf_token: string;
 	request_id: string;
@@ -37,6 +45,8 @@ const error = ref<string | null>(null);
 
 const clientIdOf = (p: ConsentPayload) => p.client?.id;
 const clientNameOf = (p: ConsentPayload) => p.client?.name;
+const clientHostOf = (p: ConsentPayload) =>
+	p.client?.source === "metadata_document" ? p.client.host : undefined;
 const scopesOf = (p: ConsentPayload): string[] => (Array.isArray(p.scopes) ? p.scopes : []);
 
 onMounted(async () => {
@@ -98,6 +108,8 @@ onMounted(async () => {
 		:auth-base-url="baseUrl"
 		:client-id="clientIdOf(payload)"
 		:client-name="clientNameOf(payload)"
+		:client-host="clientHostOf(payload)"
+		:loopback-redirect="payload.client?.loopback_redirect === true"
 		:scopes="scopesOf(payload)"
 		:scope-descriptions="scopeDescriptions"
 		:request-id="payload.request_id"

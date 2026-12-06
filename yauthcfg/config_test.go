@@ -581,3 +581,73 @@ X-Frame-Options = "SAMEORIGIN"
 		t.Errorf("override[X-Frame-Options] = %q", got)
 	}
 }
+
+func TestLoadYAML_ClientIDMetadataDocumentSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "yauth.yaml")
+	body := []byte(`database:
+  driver: sqlite
+  dsn: "file::memory:?cache=shared"
+plugins:
+  oauth2_server:
+    enabled: true
+    cimd_enabled: false
+    cimd_allowed_hosts: ["*.example.com"]
+    cimd_denied_hosts: ["bad.example.com"]
+    cimd_fetch_timeout: 3s
+    cimd_max_cache_ttl: 6h
+`)
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	o := cfg.Plugins.OAuth2Server
+	if o.CIMDEnabled == nil || *o.CIMDEnabled {
+		t.Errorf("cimd_enabled = %v, want false", o.CIMDEnabled)
+	}
+	if len(o.CIMDAllowedHosts) != 1 || o.CIMDAllowedHosts[0] != "*.example.com" || len(o.CIMDDeniedHosts) != 1 {
+		t.Errorf("host lists = %v / %v", o.CIMDAllowedHosts, o.CIMDDeniedHosts)
+	}
+	if o.CIMDFetchTimeout != 3*time.Second || o.CIMDMaxCacheTTL != 6*time.Hour {
+		t.Errorf("timeout %v max cache %v", o.CIMDFetchTimeout, o.CIMDMaxCacheTTL)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	if Default().Plugins.OAuth2Server.CIMDEnabled != nil {
+		t.Error("the default config sets cimd_enabled; omitted must mean on")
+	}
+}
+
+func TestValidate_RefusesClientIDMetadataDocumentSettingsItWouldIgnore(t *testing.T) {
+	cases := map[string]func(*OAuth2ServerPluginConfig){
+		"document cap above 64KiB":          func(o *OAuth2ServerPluginConfig) { o.CIMDMaxDocumentBytes = 1 << 20 },
+		"negative document cap":             func(o *OAuth2ServerPluginConfig) { o.CIMDMaxDocumentBytes = -1 },
+		"fetch timeout above 30s":           func(o *OAuth2ServerPluginConfig) { o.CIMDFetchTimeout = time.Minute },
+		"negative cache lifetime":           func(o *OAuth2ServerPluginConfig) { o.CIMDDefaultCacheTTL = -time.Second },
+		"minimum above maximum":             func(o *OAuth2ServerPluginConfig) { o.CIMDMinCacheTTL = 2 * time.Hour; o.CIMDMaxCacheTTL = time.Hour },
+		"minimum above the default maximum": func(o *OAuth2ServerPluginConfig) { o.CIMDMinCacheTTL = 48 * time.Hour },
+		"maximum below the default minimum": func(o *OAuth2ServerPluginConfig) { o.CIMDMaxCacheTTL = 30 * time.Second },
+		"default below the minimum": func(o *OAuth2ServerPluginConfig) {
+			o.CIMDMinCacheTTL = 10 * time.Minute
+			o.CIMDDefaultCacheTTL = time.Minute
+		},
+		"default above the default maximum": func(o *OAuth2ServerPluginConfig) { o.CIMDDefaultCacheTTL = 48 * time.Hour },
+		"allowed host with a scheme":        func(o *OAuth2ServerPluginConfig) { o.CIMDAllowedHosts = []string{"https://example.com"} },
+		"denied host with a path":           func(o *OAuth2ServerPluginConfig) { o.CIMDDeniedHosts = []string{"example.com/x"} },
+		"wildcard in the middle":            func(o *OAuth2ServerPluginConfig) { o.CIMDAllowedHosts = []string{"app.*.example.com"} },
+		"bare wildcard":                     func(o *OAuth2ServerPluginConfig) { o.CIMDAllowedHosts = []string{"*"} },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := Default()
+			c.Plugins.OAuth2Server.Enabled = true
+			mutate(&c.Plugins.OAuth2Server)
+			if err := c.Validate(); err == nil {
+				t.Fatal("validated")
+			}
+		})
+	}
+}

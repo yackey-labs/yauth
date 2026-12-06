@@ -44,6 +44,17 @@ type clientJSON struct {
 	InitiateLoginURI *string `json:"initiate_login_uri,omitempty"`
 	ClientURI        *string `json:"client_uri,omitempty"`
 	LogoURI          *string `json:"logo_uri,omitempty"`
+
+	// Source says how the client came to exist: "registered" (admin API,
+	// dynamic registration, federation) or "metadata_document" (its
+	// client_id is a URL serving its own metadata). A metadata document
+	// client's name, redirect URIs, grants, scopes and keys come from that
+	// document and cannot be edited here.
+	Source string `json:"source" enum:"registered,metadata_document"`
+	// MetadataFetchedAt and MetadataExpiresAt say when a metadata document
+	// client's document was last read and when it will be read again.
+	MetadataFetchedAt *time.Time `json:"metadata_fetched_at,omitempty"`
+	MetadataExpiresAt *time.Time `json:"metadata_expires_at,omitempty"`
 }
 
 // createClientRequest is the body for POST /oauth2/clients. It is a native
@@ -156,7 +167,41 @@ func toClientJSON(c domain.OAuth2Client) clientJSON {
 		InitiateLoginURI: c.InitiateLoginURI,
 		ClientURI:        c.ClientURI,
 		LogoURI:          c.LogoURI,
+
+		Source:            clientSource(&c),
+		MetadataFetchedAt: c.MetadataFetchedAt,
+		MetadataExpiresAt: c.MetadataExpiresAt,
 	}
+}
+
+// isMetadataDocumentClient reports whether clientID names a metadata document
+// client. An unknown client is not one; any other lookup failure is returned,
+// so an edit guard built on it fails closed.
+func isMetadataDocumentClient(ctx context.Context, host plugin.PluginHost, clientID string) (bool, error) {
+	c, err := host.Repo().GetOAuth2ClientByClientID(ctx, clientID)
+	switch {
+	case errors.Is(err, yautherr.ErrNotFound):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return c.ClientIDMetadataDocument, nil
+}
+
+// errMetadataDocumentClientEdit answers an attempt to edit what a metadata
+// document client's own document decides. The document is fetched again when
+// its cache expires, so an edit here would not hold. A ban, group gating and
+// the fields the document does not set (logout URIs, initiate_login_uri,
+// logo_uri) stay editable.
+func errMetadataDocumentClientEdit() error {
+	return huma.Error409Conflict("this client's client_uri and keys come from its metadata document and cannot be edited here")
+}
+
+// editsDocumentDerivedFields reports whether req changes a field a metadata
+// document client's document decides. A public_key_pem would also take
+// precedence over the document's keys.
+func (req patchClientRequest) editsDocumentDerivedFields() bool {
+	return req.PublicKeyPEM != nil || req.ClientURI != nil
 }
 
 // handleCreateClient registers a new OAuth2 client. For confidential
@@ -321,6 +366,16 @@ func (p *oauth2Plugin) handlePatchClient(host plugin.PluginHost) func(context.Co
 	return func(ctx context.Context, in *patchClientInput) (*clientOutput, error) {
 		req := in.Body
 		id := in.ID
+
+		if req.editsDocumentDerivedFields() {
+			isDocument, err := isMetadataDocumentClient(ctx, host, id)
+			if err != nil {
+				return nil, huma.Error500InternalServerError("client lookup failed")
+			}
+			if isDocument {
+				return nil, errMetadataDocumentClientEdit()
+			}
+		}
 
 		// Validate the redirect targets BEFORE any repo write: this handler
 		// applies several independent mutations in sequence, and a 400 raised
@@ -519,6 +574,15 @@ func (p *oauth2Plugin) handleRotatePublicKey(host plugin.PluginHost) http.Handle
 			return
 		}
 		id := r.PathValue("id")
+		isDocument, err := isMetadataDocumentClient(r.Context(), host, id)
+		if err != nil {
+			writeOAuthError(w, "server_error", "client lookup failed")
+			return
+		}
+		if isDocument {
+			writeJSON(w, http.StatusConflict, oauthError{Error: "invalid_request", ErrorDescription: "this client's keys come from its metadata document and cannot be rotated here"})
+			return
+		}
 		pem := req.PublicKeyPEM
 		ok, err := host.Repo().RotateOAuth2ClientPublicKey(r.Context(), id, &pem)
 		if err != nil {

@@ -181,6 +181,53 @@ type Config struct {
 	// software_statement verification. Default: a 15s client. Override in tests
 	// or to reach loopback issuers.
 	DCRTrustedIssuerHTTPClient *http.Client
+
+	// CIMDEnabled turns OAuth Client ID Metadata Documents on or off. With
+	// them on, a client_id that is an https URL names a JSON document the
+	// client publishes there; a signed-in user starting /oauth/authorize with
+	// such a client_id makes the server fetch it, and the user can consent to
+	// that client without anyone registering it first. nil (the default)
+	// means ON.
+	//
+	// SECURITY NOTE: on means any signed-in user can authorize any client on
+	// the internet to act for them, as with any public OAuth provider. To
+	// limit it, list the hosts you trust in CIMDAllowedHosts; to stop it, set
+	// this to a pointer to false.
+	CIMDEnabled *bool
+	// CIMDAllowedHosts, when non-empty, limits metadata document clients to
+	// these hosts. An entry is an exact host name or "*.example.com", which
+	// matches any name under example.com but not example.com itself.
+	CIMDAllowedHosts []string
+	// CIMDDeniedHosts refuses metadata document clients from these hosts,
+	// with the same patterns as CIMDAllowedHosts. It wins over the allow list.
+	CIMDDeniedHosts []string
+	// CIMDMaxDocumentBytes caps how much of a document is read. Default 5120
+	// (the draft's recommendation); at most 65536.
+	CIMDMaxDocumentBytes int64
+	// CIMDFetchTimeout bounds one document fetch. Default 5s; at most 30s.
+	CIMDFetchTimeout time.Duration
+	// CIMDMinCacheTTL and CIMDMaxCacheTTL bound how long a fetched document is
+	// used before it is fetched again, whatever its Cache-Control says.
+	// Defaults 1m and 24h. CIMDDefaultCacheTTL applies when the response has
+	// no max-age. Default 1h.
+	CIMDMinCacheTTL     time.Duration
+	CIMDMaxCacheTTL     time.Duration
+	CIMDDefaultCacheTTL time.Duration
+	// CIMDStaleIfError is how long past its expiry a stored document keeps a
+	// client working while its host times out or answers 5xx. Default 24h; a
+	// negative value means not at all. A 404, an invalid document or a
+	// client_id mismatch stops the client at once.
+	CIMDStaleIfError time.Duration
+	// CIMDAllowPrivateNetwork lets client_id URLs name loopback and private
+	// addresses, and http://localhost, for development. Link-local addresses
+	// such as the cloud metadata service stay refused. Never set it in
+	// production.
+	CIMDAllowPrivateNetwork bool
+	// CIMDHTTPClient, when set, fetches metadata documents in place of the
+	// default guarded client. Redirects and cookies are switched off on a
+	// copy of it whatever it is configured with, and its timeout is held to
+	// CIMDFetchTimeout. Its dial policy is the operator's.
+	CIMDHTTPClient *http.Client
 }
 
 // oauth2Plugin is the unexported plugin.Plugin implementation.
@@ -212,6 +259,9 @@ type oauth2Plugin struct {
 	// federation handshake (see federate_handshake.go).
 	fedGrantsOnce sync.Once
 	fedGrantsRef  *federationGrantStore
+
+	// cimd fetches Client ID Metadata Documents.
+	cimd *metadataDocumentResolver
 }
 
 // New constructs the oauth2-server plugin.
@@ -243,11 +293,13 @@ func New(cfg Config) plugin.Plugin {
 	if cfg.DCRStaleClientTTL > 0 && cfg.DCRStaleSweepInterval <= 0 {
 		cfg.DCRStaleSweepInterval = 24 * time.Hour
 	}
+	applyMetadataDocumentDefaults(&cfg)
 	return &oauth2Plugin{
 		cfg:       cfg,
 		pending:   map[string]*pendingRequest{},
 		jwks:      map[string]*jwksEntry{},
 		bclClient: newBackchannelLogoutClient(cfg),
+		cimd:      newMetadataDocumentResolver(cfg),
 	}
 }
 

@@ -887,6 +887,39 @@ type OAuth2ServerPluginConfig struct {
 	DCRStaleClientTTL time.Duration `yaml:"dcr_stale_client_ttl" toml:"dcr_stale_client_ttl"`
 	// DCRStaleSweepInterval is how often the stale-client sweep runs. Default 24h.
 	DCRStaleSweepInterval time.Duration `yaml:"dcr_stale_sweep_interval" toml:"dcr_stale_sweep_interval"`
+
+	// CIMDEnabled turns Client ID Metadata Documents on or off. With it on (the
+	// default), a client whose client_id is an https URL is registered from the
+	// JSON document at that URL the first time a signed-in user starts an
+	// authorization with it, so any such user can consent to an internet-hosted
+	// client. Restrict that with cimd_allowed_hosts, or set false to turn it off.
+	CIMDEnabled *bool `yaml:"cimd_enabled,omitempty" toml:"cimd_enabled,omitempty" doc:"Accept OAuth clients whose client_id is an https URL serving their own metadata (Client ID Metadata Documents). Omitted means true: any signed-in user can then consent to an internet-hosted client. Restrict hosts with cimd_allowed_hosts, or set false to turn it off."`
+	// CIMDAllowedHosts, when non-empty, limits metadata document clients to
+	// these hosts. "*.example.com" matches every name under example.com, not
+	// example.com itself.
+	CIMDAllowedHosts []string `yaml:"cimd_allowed_hosts" toml:"cimd_allowed_hosts" doc:"Only accept metadata document clients from these hosts. Exact names, or *.example.com for any subdomain (not example.com itself). Empty allows every public host."`
+	// CIMDDeniedHosts refuses metadata document clients from these hosts, with
+	// the same patterns. A host on both lists is refused.
+	CIMDDeniedHosts []string `yaml:"cimd_denied_hosts" toml:"cimd_denied_hosts" doc:"Refuse metadata document clients from these hosts (same patterns as cimd_allowed_hosts). Wins over cimd_allowed_hosts."`
+	// CIMDMaxDocumentBytes caps a fetched document. Default 5120, at most 65536.
+	CIMDMaxDocumentBytes int64 `yaml:"cimd_max_document_bytes" toml:"cimd_max_document_bytes" doc:"Largest metadata document accepted, in bytes. 0 means 5120; capped at 65536."`
+	// CIMDFetchTimeout bounds one document fetch. Default 5s, at most 30s.
+	CIMDFetchTimeout time.Duration `yaml:"cimd_fetch_timeout" toml:"cimd_fetch_timeout" doc:"Time limit for fetching one metadata document. 0 means 5s; capped at 30s."`
+	// CIMDMinCacheTTL and CIMDMaxCacheTTL bound how long a fetched document is
+	// used before it is fetched again, whatever its Cache-Control says.
+	// Defaults 1m and 24h.
+	CIMDMinCacheTTL time.Duration `yaml:"cimd_min_cache_ttl" toml:"cimd_min_cache_ttl" doc:"Shortest time a metadata document is cached, whatever its Cache-Control says. 0 means 1m."`
+	CIMDMaxCacheTTL time.Duration `yaml:"cimd_max_cache_ttl" toml:"cimd_max_cache_ttl" doc:"Longest time a metadata document is cached, whatever its Cache-Control says. 0 means 24h."`
+	// CIMDDefaultCacheTTL is used when a document sends no max-age. Default 1h.
+	CIMDDefaultCacheTTL time.Duration `yaml:"cimd_default_cache_ttl" toml:"cimd_default_cache_ttl" doc:"How long a metadata document without a Cache-Control max-age is cached. 0 means 1h."`
+	// CIMDStaleIfError is how long past its expiry a cached document still
+	// serves while its host is unreachable or failing. Default 24h; negative
+	// turns this off.
+	CIMDStaleIfError time.Duration `yaml:"cimd_stale_if_error" toml:"cimd_stale_if_error" doc:"How long an expired metadata document keeps working while its host is down or erroring. 0 means 24h; a negative value turns this off."`
+	// CIMDAllowPrivateNetwork lets metadata documents be fetched from loopback
+	// and private addresses, and over http on loopback. Development only.
+	// Cloud metadata and other link-local addresses stay refused.
+	CIMDAllowPrivateNetwork bool `yaml:"cimd_allow_private_network" toml:"cimd_allow_private_network" doc:"Development only: fetch metadata documents from loopback and private addresses (and http on loopback). Link-local and cloud metadata addresses stay refused."`
 }
 
 // OrganizationsPluginConfig configures the multi-tenant organizations plugin

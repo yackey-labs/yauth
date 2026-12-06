@@ -540,8 +540,9 @@ type loginOutput struct {
 // timing/enumeration mitigation (DummyVerify on user-not-found and no-password,
 // identical 401 detail), the ban/suspend/staged gates, the optional email-
 // verification gate, MFA step-up, remember-me TTL, session issuance, and the
-// Set-Cookie. The Block decisions return huma.NewError so a dynamic status
-// (e.g. a lockout 429) is preserved; all other errors are problem+json.
+// Set-Cookie. The Block decisions return huma.NewError so a handler's own
+// status is preserved (lockout refuses a locked account here with the same
+// 401 an unknown address gets); all other errors are problem+json.
 func (p *emailPasswordPlugin) registerLogin(host plugin.PluginHost, api huma.API, prefix string, rl func(http.Handler) http.Handler) {
 	huma.Register(api, huma.Operation{
 		OperationID: "emailPasswordLogin",

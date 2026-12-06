@@ -314,6 +314,7 @@ export type ClientJSONSource = typeof ClientJSONSource[keyof typeof ClientJSONSo
 
 export const ClientJSONSource = {
   registered: 'registered',
+  dynamic_registration: 'dynamic_registration',
   metadata_document: 'metadata_document',
 } as const;
 
@@ -333,6 +334,7 @@ export interface ClientJSON {
   initiate_login_uri?: string;
   is_public: boolean;
   jwks_uri?: string;
+  last_used_at?: string;
   logo_uri?: string;
   metadata_expires_at?: string;
   metadata_fetched_at?: string;
@@ -382,6 +384,7 @@ export interface ConsentRequest {
 
 export interface CreateClientRequest {
   backchannel_logout_session_required?: boolean;
+  /** OIDC Back-Channel Logout endpoint: an https URL, or http to a loopback host, without a fragment. */
   backchannel_logout_uri?: string;
   client_uri?: string;
   enforce_group_assignment?: boolean;
@@ -1065,6 +1068,7 @@ export interface PasskeyRegisterFinishResponse {
 
 export interface PatchClientRequest {
   backchannel_logout_session_required?: boolean;
+  /** OIDC Back-Channel Logout endpoint: an https URL, or http to a loopback host, without a fragment. An empty string turns back-channel logout off. */
   backchannel_logout_uri?: string;
   banned?: boolean;
   banned_reason?: string;
@@ -1072,6 +1076,8 @@ export interface PatchClientRequest {
   enforce_group_assignment?: boolean;
   initiate_login_uri?: string;
   logo_uri?: string;
+  /** Renames the client. Surrounding space is trimmed and an empty string clears the name; at most 200 characters, with no control characters. A metadata document client's name comes from its document and cannot be changed here. */
+  name?: string;
   post_logout_redirect_uris?: string[];
   public_key_pem?: string;
   /** Replaces the client's registered redirect URIs. Each must pass the rules registration applies: an absolute URI using https, http to a loopback host, or a native-app custom scheme, never a script scheme such as javascript:. Cannot be empty for a client that may use the authorization_code grant. Authorization codes and consent prompts issued for a removed URI are refused. */
@@ -3761,6 +3767,31 @@ export const getOauth2RotatePublicKeyUrl = (id: string,) => {
 export const oauth2RotatePublicKey = async (id: string, options?: Parameters<typeof customFetch>[1]): Promise<void> => {
 
   return customFetch<void>(getOauth2RotatePublicKeyUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+export const getOauth2RotateClientSecretUrl = (id: string,) => {
+
+
+
+
+  return `/oauth2/clients/${id}/rotate-secret`
+}
+
+/**
+ * Replaces a confidential client's secret and returns the new one once. The old secret stops working at once. Refused with 409 for public, private_key_jwt and metadata document clients.
+ * @summary Rotate an OAuth2 client's secret
+ */
+export const oauth2RotateClientSecret = async (id: string, options?: Parameters<typeof customFetch>[1]): Promise<CreateClientResponse> => {
+
+  return customFetch<CreateClientResponse>(getOauth2RotateClientSecretUrl(id),
   {
     ...options,
     method: 'POST'

@@ -616,6 +616,25 @@ func (q *Queries) RotateOAuth2ClientPublicKey(ctx context.Context, arg RotateOAu
 	return result.RowsAffected(), nil
 }
 
+const rotateOAuth2ClientSecret = `-- name: RotateOAuth2ClientSecret :execrows
+UPDATE yauth_oauth2_clients
+SET client_secret_hash = $1
+WHERE client_id = $2 AND NOT is_public AND NOT client_id_metadata_document
+`
+
+type RotateOAuth2ClientSecretParams struct {
+	ClientSecretHash *string
+	ClientID         string
+}
+
+func (q *Queries) RotateOAuth2ClientSecret(ctx context.Context, arg RotateOAuth2ClientSecretParams) (int64, error) {
+	result, err := q.db.Exec(ctx, rotateOAuth2ClientSecret, arg.ClientSecretHash, arg.ClientID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setOAuth2ClientBanned = `-- name: SetOAuth2ClientBanned :one
 UPDATE yauth_oauth2_clients
 SET banned_at = $2, banned_reason = $3
@@ -727,6 +746,25 @@ func (q *Queries) SetOAuth2ClientLogout(ctx context.Context, arg SetOAuth2Client
 		arg.BackchannelLogoutUri,
 		arg.BackchannelLogoutSessionRequired,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setOAuth2ClientName = `-- name: SetOAuth2ClientName :execrows
+UPDATE yauth_oauth2_clients
+SET client_name = $1
+WHERE client_id = $2 AND NOT client_id_metadata_document
+`
+
+type SetOAuth2ClientNameParams struct {
+	ClientName *string
+	ClientID   string
+}
+
+func (q *Queries) SetOAuth2ClientName(ctx context.Context, arg SetOAuth2ClientNameParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setOAuth2ClientName, arg.ClientName, arg.ClientID)
 	if err != nil {
 		return 0, err
 	}

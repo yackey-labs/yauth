@@ -16,6 +16,16 @@ SET redirect_uris = COALESCE(sqlc.narg('redirect_uris'), redirect_uris),
     scopes = COALESCE(sqlc.narg('scopes'), scopes)
 WHERE client_id = sqlc.arg('client_id');
 
+-- name: SetOAuth2ClientName :execrows
+UPDATE yauth_oauth2_clients
+SET client_name = sqlc.narg('client_name')
+WHERE client_id = sqlc.arg('client_id') AND NOT client_id_metadata_document;
+
+-- name: RotateOAuth2ClientSecret :execrows
+UPDATE yauth_oauth2_clients
+SET client_secret_hash = sqlc.arg('client_secret_hash')
+WHERE client_id = sqlc.arg('client_id') AND NOT is_public AND NOT client_id_metadata_document;
+
 -- name: SetOAuth2ClientLogout :execrows
 UPDATE yauth_oauth2_clients
 SET post_logout_redirect_uris = $2, backchannel_logout_uri = $3, backchannel_logout_session_required = $4

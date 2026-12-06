@@ -181,16 +181,6 @@ func (p *oauth2Plugin) handleDCRRegister(host plugin.PluginHost, prefix string) 
 			scopes = splitScopes(*req.Scope)
 		}
 
-		// RFC 7591 / OIDC launcher metadata: parse + validate the optional
-		// client_uri, logo_uri and initiate_login_uri. initiate_login_uri must
-		// be https; the other two must be absolute URLs. Empty values are
-		// treated as unset.
-		initiateLoginURI, clientURI, logoURI, metaReason := normalizeLaunchMetadata(req.InitiateLoginURI, req.ClientURI, req.LogoURI)
-		if metaReason != "" {
-			writeDCRError(w, http.StatusBadRequest, "invalid_client_metadata", metaReason)
-			return
-		}
-
 		isPublic := authMethod == "none"
 
 		// Registration policy (see Config.DCREnabled): a public client whose
@@ -207,7 +197,9 @@ func (p *oauth2Plugin) handleDCRRegister(host plugin.PluginHost, prefix string) 
 		userDelegated := onlyUserDelegatedGrants(grantTypes)
 		anonymousAllowed := isPublic && allLoopback && userDelegated && !p.cfg.DCRRequireAdminForLoopback
 		trustedAllowed := trusted != nil && (userDelegated || trusted.GrantTypes != nil)
+		vetted := trusted != nil
 		if !anonymousAllowed && !trustedAllowed {
+			vetted = true
 			au, err := host.Middleware().ResolveAdmin(r)
 			if err != nil {
 				if errors.Is(err, yautherr.ErrForbidden) {
@@ -246,6 +238,25 @@ func (p *oauth2Plugin) handleDCRRegister(host plugin.PluginHost, prefix string) 
 			// escape hatches from the response.
 			if host.Middleware().RefuseCrossSiteWrite(r, au) {
 				writeDCRError(w, http.StatusForbidden, "access_denied", middleware.CrossSiteWriteDetail)
+				return
+			}
+		} else if !vetted {
+			vetted = adminIsRegistering(r, host)
+		}
+
+		// RFC 7591 / OIDC launcher metadata: client_uri, logo_uri and
+		// initiate_login_uri put a link, an image and a launch target in front
+		// of other users, so only a registration someone vouched for (an admin
+		// or a trusted statement) keeps them. An anonymous registration drops
+		// them unread rather than refusing, since MCP clients send them as a
+		// matter of course. A vetted value must be valid: initiate_login_uri
+		// https, the other two absolute http(s) URLs; empty means unset.
+		var initiateLoginURI, clientURI, logoURI *string
+		if vetted {
+			var metaReason string
+			initiateLoginURI, clientURI, logoURI, metaReason = normalizeLaunchMetadata(req.InitiateLoginURI, req.ClientURI, req.LogoURI)
+			if metaReason != "" {
+				writeDCRError(w, http.StatusBadRequest, "invalid_client_metadata", metaReason)
 				return
 			}
 		}
@@ -348,6 +359,18 @@ func (p *oauth2Plugin) handleDCRRegister(host plugin.PluginHost, prefix string) 
 		}
 		writeJSON(w, http.StatusCreated, resp)
 	}
+}
+
+// adminIsRegistering reports whether a registration that needs no credential
+// was nonetheless made by an admin who could have made one that does: the
+// same checks the admin-gated path applies, answered quietly instead of
+// refusing.
+func adminIsRegistering(r *http.Request, host plugin.PluginHost) bool {
+	au, err := host.Middleware().ResolveAdmin(r)
+	if err != nil {
+		return false
+	}
+	return !middleware.MustRotatePassword(au) && !host.Middleware().RefuseCrossSiteWrite(r, au)
 }
 
 // derefString returns the pointed-to string, or "" when p is nil.
@@ -558,6 +581,37 @@ func initiateLoginURIReason(raw string) string {
 		return "initiate_login_uri must be an https URL with a host"
 	}
 	return ""
+}
+
+// normalizeBackchannelLogoutURI trims an admin-supplied backchannel_logout_uri.
+// nil stays nil, and an empty value becomes nil (no back-channel logout). Any
+// other value must be an https URL, or http to a loopback host, with no
+// fragment (OIDC Back-Channel Logout 1.0 §2.2); otherwise a reason is
+// returned. Delivery separately refuses private addresses unless the operator
+// allows them.
+func normalizeBackchannelLogoutURI(raw *string) (*string, string) {
+	if raw == nil {
+		return nil, ""
+	}
+	s := strings.TrimSpace(sanitizeURL(*raw))
+	if s == "" {
+		return nil, ""
+	}
+	const rule = "backchannel_logout_uri must be an https URL, or http to a loopback host, without a fragment"
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" || strings.Contains(s, "#") {
+		return nil, rule
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+	case "http":
+		if !isLoopbackHost(u.Hostname()) {
+			return nil, rule
+		}
+	default:
+		return nil, rule
+	}
+	return &s, ""
 }
 
 // normalizeLaunchMetadata sanitizes and validates the three launcher metadata

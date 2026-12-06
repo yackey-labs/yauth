@@ -1409,6 +1409,26 @@ func (r *Repo) SetOAuth2ClientRedirectURIsAndScopes(ctx context.Context, clientI
 	return n > 0, nil
 }
 
+// SetOAuth2ClientName replaces a client's display name; nil clears it. A
+// metadata document client is left alone.
+func (r *Repo) SetOAuth2ClientName(ctx context.Context, clientID string, name *string) (bool, error) {
+	n, err := r.q.SetOAuth2ClientName(ctx, pgxgen.SetOAuth2ClientNameParams{ClientID: clientID, ClientName: name})
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// RotateOAuth2ClientSecret replaces a confidential, non-document client's
+// secret hash.
+func (r *Repo) RotateOAuth2ClientSecret(ctx context.Context, clientID, secretHash string) (bool, error) {
+	n, err := r.q.RotateOAuth2ClientSecret(ctx, pgxgen.RotateOAuth2ClientSecretParams{ClientID: clientID, ClientSecretHash: &secretHash})
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // ListOAuth2ClientsWithBackchannelLogoutURI returns clients that registered a
 // back-channel logout endpoint (for logout_token fan-out).
 func (r *Repo) ListOAuth2ClientsWithBackchannelLogoutURI(ctx context.Context) ([]*domain.OAuth2Client, error) {

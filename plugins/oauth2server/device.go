@@ -364,6 +364,7 @@ func (p *oauth2Plugin) grantDeviceCode(host plugin.PluginHost, w http.ResponseWr
 		writeOAuthError(w, "server_error", "unable to issue tokens")
 		return
 	}
+	recordClientUse(r.Context(), host, client)
 	writeJSON(w, http.StatusOK, resp)
 }
 

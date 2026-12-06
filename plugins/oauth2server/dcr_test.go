@@ -536,17 +536,17 @@ func TestDCR_RedirectURI_NewlineSanitized(t *testing.T) {
 	}
 }
 
-func TestDCR_LaunchMetadata_PersistedAndEchoed(t *testing.T) {
+const launchMetadataFields = `"client_uri":"https://app.example.com",` +
+	`"logo_uri":"https://app.example.com/logo.png",` +
+	`"initiate_login_uri":"https://app.example.com/launch"`
+
+func TestDCR_AdminRegistrationKeepsLaunchMetadata(t *testing.T) {
 	h := newDCRHarness(t, true)
-	body := `{"redirect_uris":["http://127.0.0.1:53517/cb"],"token_endpoint_auth_method":"none",` +
-		`"client_uri":"https://app.example.com",` +
-		`"logo_uri":"https://app.example.com/logo.png",` +
-		`"initiate_login_uri":"https://app.example.com/launch"}`
-	status, b := h.register(t, body, "")
+	body := `{"redirect_uris":["http://127.0.0.1:53517/cb"],"token_endpoint_auth_method":"none",` + launchMetadataFields + `}`
+	status, b := h.register(t, body, h.adminCookie(t))
 	if status != http.StatusCreated {
 		t.Fatalf("expected 201, got %d body=%v", status, b)
 	}
-	// Echoed in the registration response.
 	if got, _ := b["client_uri"].(string); got != "https://app.example.com" {
 		t.Fatalf("client_uri echo: %q", got)
 	}
@@ -556,7 +556,6 @@ func TestDCR_LaunchMetadata_PersistedAndEchoed(t *testing.T) {
 	if got, _ := b["initiate_login_uri"].(string); got != "https://app.example.com/launch" {
 		t.Fatalf("initiate_login_uri echo: %q", got)
 	}
-	// Persisted on the client row.
 	clientID, _ := b["client_id"].(string)
 	c, err := h.repo.GetOAuth2ClientByClientID(context.Background(), clientID)
 	if err != nil || c == nil {
@@ -570,6 +569,45 @@ func TestDCR_LaunchMetadata_PersistedAndEchoed(t *testing.T) {
 	}
 	if c.InitiateLoginURI == nil || *c.InitiateLoginURI != "https://app.example.com/launch" {
 		t.Fatalf("initiate_login_uri persist: %v", c.InitiateLoginURI)
+	}
+}
+
+func TestDCR_AnonymousRegistrationDropsLaunchMetadata(t *testing.T) {
+	h := newDCRHarness(t, true)
+	for _, fields := range []string{
+		launchMetadataFields,
+		`"client_uri":"/relative","logo_uri":"javascript://x/%0Aalert(1)","initiate_login_uri":"http://app.example.com/launch"`,
+	} {
+		status, b := h.register(t, `{"redirect_uris":["http://127.0.0.1:53517/cb"],"token_endpoint_auth_method":"none",`+fields+`}`, "")
+		if status != http.StatusCreated {
+			t.Fatalf("anonymous registration sending %s: %d %v, want 201", fields, status, b)
+		}
+		for _, f := range []string{"client_uri", "logo_uri", "initiate_login_uri"} {
+			if v, present := b[f]; present {
+				t.Fatalf("anonymous registration echoed %s = %v", f, v)
+			}
+		}
+		clientID, _ := b["client_id"].(string)
+		c, _ := h.repo.GetOAuth2ClientByClientID(context.Background(), clientID)
+		if c == nil || c.ClientURI != nil || c.LogoURI != nil || c.InitiateLoginURI != nil {
+			t.Fatalf("anonymous registration stored launch metadata: %+v", c)
+		}
+	}
+}
+
+func TestDCR_StatementBackedRegistrationKeepsLaunchMetadata(t *testing.T) {
+	peer := newPeerIssuer(t)
+	srv, r := trustedDCRServer(t, []string{peer.srv.URL})
+	stmt := peer.sign(t, peer.srv.URL, []string{"https://app.test/cb"})
+	status, out := postRegister(t, srv, `{"software_statement":"`+stmt+`",`+launchMetadataFields+`}`)
+	if status != http.StatusCreated {
+		t.Fatalf("register: %d %v", status, out)
+	}
+	clientID, _ := out["client_id"].(string)
+	c, _ := r.GetOAuth2ClientByClientID(context.Background(), clientID)
+	if c == nil || c.LogoURI == nil || *c.LogoURI != "https://app.example.com/logo.png" ||
+		c.ClientURI == nil || c.InitiateLoginURI == nil {
+		t.Fatalf("statement-backed registration dropped launch metadata: %+v", c)
 	}
 }
 
@@ -594,7 +632,7 @@ func TestDCR_InitiateLoginURI_NonHTTPS_Rejected(t *testing.T) {
 	h := newDCRHarness(t, true)
 	body := `{"redirect_uris":["http://127.0.0.1:53517/cb"],"token_endpoint_auth_method":"none",` +
 		`"initiate_login_uri":"http://app.example.com/launch"}`
-	status, b := h.register(t, body, "")
+	status, b := h.register(t, body, h.adminCookie(t))
 	if status != http.StatusBadRequest {
 		t.Fatalf("expected 400 for non-https initiate_login_uri, got %d body=%v", status, b)
 	}
@@ -607,7 +645,7 @@ func TestDCR_ClientURI_NotAbsolute_Rejected(t *testing.T) {
 	h := newDCRHarness(t, true)
 	body := `{"redirect_uris":["http://127.0.0.1:53517/cb"],"token_endpoint_auth_method":"none",` +
 		`"client_uri":"/relative/path"}`
-	status, b := h.register(t, body, "")
+	status, b := h.register(t, body, h.adminCookie(t))
 	if status != http.StatusBadRequest {
 		t.Fatalf("expected 400 for relative client_uri, got %d body=%v", status, b)
 	}
@@ -618,7 +656,8 @@ func TestDCR_ClientURI_NotAbsolute_Rejected(t *testing.T) {
 
 // Dangerous URL schemes carry a host, so they pass a scheme!="" && host!=""
 // check — but client_uri/logo_uri become a link href / img src in a launcher,
-// so non-http(s) schemes must be rejected to prevent stored XSS.
+// so non-http(s) schemes must be rejected to prevent stored XSS. These run as
+// an admin: an anonymous registration ignores the fields altogether.
 func TestDCR_LaunchMetadata_DangerousScheme_Rejected(t *testing.T) {
 	for _, tc := range []struct{ field, val string }{
 		{"client_uri", "javascript://x/%0Aalert(1)"},
@@ -631,7 +670,7 @@ func TestDCR_LaunchMetadata_DangerousScheme_Rejected(t *testing.T) {
 			h := newDCRHarness(t, true)
 			body := `{"redirect_uris":["http://127.0.0.1:53517/cb"],"token_endpoint_auth_method":"none",` +
 				`"` + tc.field + `":"` + tc.val + `"}`
-			status, b := h.register(t, body, "")
+			status, b := h.register(t, body, h.adminCookie(t))
 			if status != http.StatusBadRequest {
 				t.Fatalf("expected 400 for %s=%s, got %d body=%v", tc.field, tc.val, status, b)
 			}

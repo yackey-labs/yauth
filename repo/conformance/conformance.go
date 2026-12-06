@@ -1744,6 +1744,74 @@ var oauth2ClientCases = []testCase{
 			t.Fatalf("unknown client: ok=%v err=%v", ok, err)
 		}
 	}},
+	{"rotate_secret_replaces_only_a_confidential_registered_clients_secret", func(t *testing.T, r repo.Repository) {
+		now := nowUTC()
+		_ = r.CreateOAuth2Client(ctx(), domain.NewOAuth2Client{
+			ID: "c1", ClientID: "client_conf", ClientSecretHash: ptr("old-hash"),
+			RedirectURIs: json.RawMessage(`[]`), GrantTypes: json.RawMessage(`["client_credentials"]`),
+			Scopes: json.RawMessage(`["read"]`), CreatedAt: now,
+		})
+		_ = r.CreateOAuth2Client(ctx(), domain.NewOAuth2Client{
+			ID: "c2", ClientID: "client_pub", IsPublic: true,
+			RedirectURIs: json.RawMessage(`["https://a.example/cb"]`), GrantTypes: json.RawMessage(`["authorization_code"]`),
+			Scopes: json.RawMessage(`["openid"]`), CreatedAt: now,
+		})
+		if _, err := r.UpsertMetadataDocumentClient(ctx(), documentClient("doc-1", "Example App", now)); err != nil {
+			t.Fatalf("upsert document client: %v", err)
+		}
+
+		ok, err := r.RotateOAuth2ClientSecret(ctx(), "client_conf", "new-hash")
+		if err != nil || !ok {
+			t.Fatalf("rotate confidential: ok=%v err=%v", ok, err)
+		}
+		if got, _ := r.GetOAuth2ClientByClientID(ctx(), "client_conf"); got.ClientSecretHash == nil || *got.ClientSecretHash != "new-hash" {
+			t.Fatalf("secret hash after rotation = %v", got.ClientSecretHash)
+		}
+		for _, id := range []string{"client_pub", documentClientID, "nope"} {
+			ok, err := r.RotateOAuth2ClientSecret(ctx(), id, "sneaky-hash")
+			if err != nil || ok {
+				t.Fatalf("rotate %s: ok=%v err=%v, want false", id, ok, err)
+			}
+			if got, err := r.GetOAuth2ClientByClientID(ctx(), id); err == nil && got.ClientSecretHash != nil {
+				t.Fatalf("rotate %s gave it a secret hash", id)
+			}
+		}
+	}},
+	{"set_name_renames_and_clears_a_registered_client_only", func(t *testing.T, r repo.Repository) {
+		now := nowUTC()
+		_ = r.CreateOAuth2Client(ctx(), domain.NewOAuth2Client{
+			ID: "c1", ClientID: "client_named", ClientName: ptr("Before"),
+			RedirectURIs: json.RawMessage(`[]`), GrantTypes: json.RawMessage(`["client_credentials"]`),
+			Scopes: json.RawMessage(`["read"]`), CreatedAt: now,
+		})
+		if _, err := r.UpsertMetadataDocumentClient(ctx(), documentClient("doc-1", "Example App", now)); err != nil {
+			t.Fatalf("upsert document client: %v", err)
+		}
+
+		ok, err := r.SetOAuth2ClientName(ctx(), "client_named", ptr("After"))
+		if err != nil || !ok {
+			t.Fatalf("rename: ok=%v err=%v", ok, err)
+		}
+		if got, _ := r.GetOAuth2ClientByClientID(ctx(), "client_named"); got.ClientName == nil || *got.ClientName != "After" {
+			t.Fatalf("name after rename = %v", got.ClientName)
+		}
+		ok, err = r.SetOAuth2ClientName(ctx(), "client_named", nil)
+		if err != nil || !ok {
+			t.Fatalf("clear: ok=%v err=%v", ok, err)
+		}
+		if got, _ := r.GetOAuth2ClientByClientID(ctx(), "client_named"); got.ClientName != nil {
+			t.Fatalf("name after clear = %q", *got.ClientName)
+		}
+		for _, id := range []string{documentClientID, "nope"} {
+			ok, err := r.SetOAuth2ClientName(ctx(), id, ptr("Renamed"))
+			if err != nil || ok {
+				t.Fatalf("rename %s: ok=%v err=%v, want false", id, ok, err)
+			}
+		}
+		if got, _ := r.GetOAuth2ClientByClientID(ctx(), documentClientID); *got.ClientName != "Example App" {
+			t.Fatalf("document client renamed to %q", *got.ClientName)
+		}
+	}},
 	{"set_banned_clears", func(t *testing.T, r repo.Repository) {
 		now := nowUTC()
 		_ = r.CreateOAuth2Client(ctx(), domain.NewOAuth2Client{

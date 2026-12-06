@@ -307,6 +307,15 @@ type OAuth2ClientRepository interface {
 	// and scopes, each a JSON array. A nil value leaves that column as it is.
 	// Returns false when no client has clientID.
 	SetOAuth2ClientRedirectURIsAndScopes(ctx context.Context, clientID string, redirectURIs, scopes json.RawMessage) (bool, error)
+	// SetOAuth2ClientName replaces a client's display name; nil clears it. A
+	// metadata document client's name comes from its document, so it is
+	// never changed here. Returns false when no other client has clientID.
+	SetOAuth2ClientName(ctx context.Context, clientID string, name *string) (bool, error)
+	// RotateOAuth2ClientSecret replaces a client's secret hash, so the old
+	// secret stops authenticating at once. Only a confidential client that is
+	// not a metadata document client has a secret to replace. Returns false
+	// when no such client has clientID.
+	RotateOAuth2ClientSecret(ctx context.Context, clientID, secretHash string) (bool, error)
 	// ListOAuth2ClientsWithBackchannelLogoutURI returns clients that registered
 	// a back-channel logout endpoint, for logout_token fan-out.
 	ListOAuth2ClientsWithBackchannelLogoutURI(ctx context.Context) ([]*domain.OAuth2Client, error)

@@ -239,8 +239,7 @@ func (p *oauth2Plugin) grantAuthCode(host plugin.PluginHost, w http.ResponseWrit
 		writeOAuthError(w, "invalid_grant", "authorization code is invalid or already used")
 		return
 	}
-	// Mark the client used so the stale-client sweep keeps it alive.
-	_ = repo.TouchOAuth2ClientLastUsed(r.Context(), client.ClientID, time.Now().UTC())
+	recordClientUse(r.Context(), host, client)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -425,8 +424,7 @@ func (p *oauth2Plugin) grantRefreshToken(host plugin.PluginHost, w http.Response
 		writeOAuthError(w, "server_error", err3.Error())
 		return
 	}
-	// Mark the client used so the stale-client sweep keeps it alive.
-	_ = repo.TouchOAuth2ClientLastUsed(r.Context(), client.ClientID, time.Now().UTC())
+	recordClientUse(r.Context(), host, client)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -477,12 +475,29 @@ func (p *oauth2Plugin) grantClientCredentials(host plugin.PluginHost, w http.Res
 		writeOAuthError(w, "server_error", err2.Error())
 		return
 	}
+	recordClientUse(r.Context(), host, client)
 	writeJSON(w, http.StatusOK, tokenResponse{
 		AccessToken: access,
 		TokenType:   "Bearer",
 		ExpiresIn:   int(p.cfg.AccessTTL.Seconds()),
 		Scope:       strings.Join(scopes, " "),
 	})
+}
+
+// clientUseResolution is how stale a client's last_used_at may be before a
+// token grant writes it again. The stamp keeps the stale-client sweep (which
+// counts in days) off a client in use and tells an admin roughly when it last
+// asked for a token; neither needs a write on every request.
+const clientUseResolution = time.Minute
+
+// recordClientUse stamps client's last_used_at after a successful grant,
+// unless the row it was loaded from is already recent enough.
+func recordClientUse(ctx context.Context, host plugin.PluginHost, client *domain.OAuth2Client) {
+	now := time.Now().UTC()
+	if client.LastUsedAt != nil && now.Sub(*client.LastUsedAt) < clientUseResolution {
+		return
+	}
+	_ = host.Repo().TouchOAuth2ClientLastUsed(ctx, client.ClientID, now)
 }
 
 // mintTokens issues access + refresh + (optional) id_token for a grant being

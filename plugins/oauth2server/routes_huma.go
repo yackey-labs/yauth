@@ -315,6 +315,16 @@ func (p *oauth2Plugin) registerRoutes(host plugin.PluginHost, api huma.API, mw *
 	regID("oauth2-ban-client", http.MethodPost, "/oauth2/clients/{id}/ban", "Ban an OAuth2 client", sessionSec, admin, p.handleBanClient(host))
 	regID("oauth2-unban-client", http.MethodPost, "/oauth2/clients/{id}/unban", "Unban an OAuth2 client", sessionSec, admin, p.handleUnbanClient(host))
 	regID("oauth2-rotate-public-key", http.MethodPost, "/oauth2/clients/{id}/rotate-public-key", "Rotate an OAuth2 client's public key", sessionSec, admin, p.handleRotatePublicKey(host))
+	huma.Register(api, huma.Operation{
+		OperationID: "oauth2-rotate-client-secret",
+		Method:      http.MethodPost,
+		Path:        prefix + "/oauth2/clients/{id}/rotate-secret",
+		Summary:     "Rotate an OAuth2 client's secret",
+		Description: "Replaces a confidential client's secret and returns the new one once. The old secret stops working at once. Refused with 409 for public, private_key_jwt and metadata document clients.",
+		Tags:        tag,
+		Security:    sessionSec,
+		Middlewares: adminNative,
+	}, p.handleRotateClientSecret(host))
 
 	// --- application group assignments ---
 	regID("oauth2-list-client-groups", http.MethodGet, "/oauth2/clients/{id}/groups", "List groups assigned to an OAuth2 client", sessionSec, admin, p.handleListClientGroups(host))

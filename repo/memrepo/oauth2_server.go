@@ -195,6 +195,40 @@ func (r *Repo) SetOAuth2ClientRedirectURIsAndScopes(ctx context.Context, clientI
 	return true, nil
 }
 
+func (r *Repo) SetOAuth2ClientName(ctx context.Context, clientID string, name *string) (bool, error) {
+	_ = ensureCtx(ctx)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id, ok := r.oauth2ClientIDIdx[clientID]
+	if !ok || r.oauth2Clients[id].ClientIDMetadataDocument {
+		return false, nil
+	}
+	if name == nil {
+		r.oauth2Clients[id].ClientName = nil
+	} else {
+		v := *name
+		r.oauth2Clients[id].ClientName = &v
+	}
+	return true, nil
+}
+
+func (r *Repo) RotateOAuth2ClientSecret(ctx context.Context, clientID, secretHash string) (bool, error) {
+	_ = ensureCtx(ctx)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id, ok := r.oauth2ClientIDIdx[clientID]
+	if !ok {
+		return false, nil
+	}
+	c := r.oauth2Clients[id]
+	if c.IsPublic || c.ClientIDMetadataDocument {
+		return false, nil
+	}
+	h := secretHash
+	c.ClientSecretHash = &h
+	return true, nil
+}
+
 func (r *Repo) ListOAuth2ClientsWithBackchannelLogoutURI(ctx context.Context) ([]*domain.OAuth2Client, error) {
 	_ = ensureCtx(ctx)
 	r.mu.RLock()

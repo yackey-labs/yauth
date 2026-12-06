@@ -70,8 +70,9 @@ const metadataDocumentUnavailable = "the client's metadata document could not be
 const metadataDocumentKeysUnavailable = "the client's published keys could not be retrieved"
 
 const (
-	clientSourceRegistered       = "registered"
-	clientSourceMetadataDocument = "metadata_document"
+	clientSourceRegistered          = "registered"
+	clientSourceDynamicRegistration = "dynamic_registration"
+	clientSourceMetadataDocument    = "metadata_document"
 )
 
 // lookupMode says how far a client lookup may go to resolve a metadata
@@ -927,12 +928,17 @@ func (p *oauth2Plugin) auditMetadataDocument(ctx context.Context, host plugin.Pl
 }
 
 // clientSource names how a client came to exist, for the consent payload and
-// the admin API.
+// the admin API. A metadata document client is also marked dynamically
+// registered (so the stale-client sweep reclaims it), so that is asked first.
 func clientSource(c *domain.OAuth2Client) string {
-	if c.ClientIDMetadataDocument {
+	switch {
+	case c.ClientIDMetadataDocument:
 		return clientSourceMetadataDocument
+	case c.DynamicallyRegistered:
+		return clientSourceDynamicRegistration
+	default:
+		return clientSourceRegistered
 	}
-	return clientSourceRegistered
 }
 
 // clientIDHost is the host a metadata document client is published from,

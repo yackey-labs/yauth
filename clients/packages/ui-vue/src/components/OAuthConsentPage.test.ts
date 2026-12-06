@@ -59,6 +59,16 @@ describe("OAuthConsentPage", () => {
 		);
 	});
 
+	it("falls back to redirect_to when the redirect parameter is empty", async () => {
+		vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json({}, 401)));
+		mount(OAuthConsentPage, { props: { redirectParam: "" } });
+		await flushPromises();
+
+		expect(assign).toHaveBeenCalledWith(
+			`/login?redirect_to=${encodeURIComponent(`/authorize${authorizeQuery}`)}`,
+		);
+	});
+
 	it("sends the user to sign in again when the session expires before they answer", async () => {
 		const fetchMock = vi
 			.fn()

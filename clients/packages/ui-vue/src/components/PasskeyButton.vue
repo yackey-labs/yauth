@@ -88,6 +88,7 @@ const handleRegister = async () => {
 		credential: credential as unknown as Record<string, unknown>,
 		name: nameForNewPasskey(),
 	});
+	typedName.value = "";
 	props.onSuccess?.(undefined as unknown as AuthUser);
 };
 

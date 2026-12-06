@@ -65,6 +65,15 @@ describe("PasskeyButton naming", () => {
 		expect(registerFinish).toHaveBeenCalledWith(expect.objectContaining({ name: "My phone" }));
 	});
 
+	it("clears the typed name once the passkey is registered", async () => {
+		const wrapper = mountRegister({ askForName: true });
+		await wrapper.find("input").setValue("My phone");
+		await wrapper.find("button").trigger("click");
+		await flushPromises();
+
+		expect((wrapper.find("input").element as HTMLInputElement).value).toBe("");
+	});
+
 	it("falls back to the default name when the user leaves it blank", async () => {
 		const wrapper = mountRegister({ askForName: true, passkeyName: "Laptop" });
 		await wrapper.find("input").setValue("   ");

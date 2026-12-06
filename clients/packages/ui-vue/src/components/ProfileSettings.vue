@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { nextTick, onMounted, ref } from "vue";
 import { useYAuth } from "../provider";
 
 const { client, user, loading: userLoading } = useYAuth();
@@ -10,8 +10,27 @@ const passkeys = ref<
 >([]);
 const passkeysLoading = ref(true);
 const passkeyError = ref<string | null>(null);
-const deletingPasskey = ref<string | null>(null);
+const deletingPasskeys = ref(new Set<string>());
 const confirmingPasskey = ref<string | null>(null);
+const passkeyList = ref<HTMLElement | null>(null);
+
+const askToDeletePasskey = async (id: string) => {
+	confirmingPasskey.value = id;
+	await nextTick();
+	passkeyList.value
+		?.querySelector<HTMLElement>("[data-passkey-delete-cancel]")
+		?.focus();
+};
+
+const keepPasskey = async (id: string) => {
+	confirmingPasskey.value = null;
+	await nextTick();
+	const deleteButtons =
+		passkeyList.value?.querySelectorAll<HTMLElement>("[data-passkey-delete]") ?? [];
+	for (const button of deleteButtons) {
+		if (button.dataset.passkeyDelete === id) button.focus();
+	}
+};
 
 // OAuth accounts
 const oauthAccounts = ref<Array<{ provider: string; created_at: string }>>([]);
@@ -79,7 +98,7 @@ const handleDeletePasskey = async (id: string) => {
 	if (!client.passkey) return;
 	confirmingPasskey.value = null;
 	passkeyError.value = null;
-	deletingPasskey.value = id;
+	deletingPasskeys.value.add(id);
 
 	try {
 		await client.passkey.delete(id);
@@ -88,7 +107,7 @@ const handleDeletePasskey = async (id: string) => {
 		const e = err instanceof Error ? err : new Error(String(err));
 		passkeyError.value = e.message;
 	} finally {
-		deletingPasskey.value = null;
+		deletingPasskeys.value.delete(id);
 	}
 };
 
@@ -230,7 +249,7 @@ const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 						No passkeys registered.
 					</p>
 
-					<ul v-else class="space-y-2">
+					<ul v-else ref="passkeyList" class="space-y-2">
 						<li
 							v-for="passkey in passkeys"
 							:key="passkey.id"
@@ -254,13 +273,14 @@ const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 								</div>
 								<button
 									v-if="confirmingPasskey !== passkey.id"
+									:data-passkey-delete="passkey.id"
 									class="inline-flex h-8 cursor-pointer items-center justify-center rounded-md border border-input bg-background px-3 text-xs font-medium shadow-sm transition-colors hover:bg-destructive hover:text-destructive-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
 									type="button"
-									:disabled="deletingPasskey === passkey.id"
-									@click="confirmingPasskey = passkey.id"
+									:disabled="deletingPasskeys.has(passkey.id)"
+									@click="askToDeletePasskey(passkey.id)"
 								>
 									{{
-										deletingPasskey === passkey.id
+										deletingPasskeys.has(passkey.id)
 											? "Deleting..."
 											: "Delete"
 									}}
@@ -282,7 +302,8 @@ const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 									<button
 										class="inline-flex h-8 cursor-pointer items-center justify-center rounded-md border border-input bg-background px-3 text-xs font-medium shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
 										type="button"
-										@click="confirmingPasskey = null"
+										data-passkey-delete-cancel
+										@click="keepPasskey(passkey.id)"
 									>
 										Cancel
 									</button>

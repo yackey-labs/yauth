@@ -33,7 +33,10 @@ interface ConsentPayload {
 		id: string;
 		name?: string;
 		logo_uri?: string;
-		/** "registered" or "metadata_document" (self-published). */
+		/**
+		 * "registered", "dynamic_registration", or "metadata_document"
+		 * (self-published).
+		 */
 		source?: string;
 		/** Host a self-published client is published from. */
 		host?: string;
@@ -64,7 +67,7 @@ const scopesOf = (p: ConsentPayload): string[] => (Array.isArray(p.scopes) ? p.s
 function sendToLogin() {
 	const here = window.location.pathname + window.location.search;
 	const loginPath = props.loginPath ?? "/login";
-	const param = encodeURIComponent(props.redirectParam ?? "redirect_to");
+	const param = encodeURIComponent(props.redirectParam || "redirect_to");
 	const separator = loginPath.includes("?") ? "&" : "?";
 	window.location.assign(`${loginPath}${separator}${param}=${encodeURIComponent(here)}`);
 }

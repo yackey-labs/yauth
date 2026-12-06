@@ -21,6 +21,7 @@ function mountWithPasskeys(remove = vi.fn().mockResolvedValue(undefined)) {
 		flagMustChangePassword: vi.fn(),
 	} satisfies YAuthContext;
 	const wrapper = mount(ProfileSettings, {
+		attachTo: document.body,
 		global: { provide: { [YAuthKey as symbol]: ctx } },
 	});
 	return { wrapper, remove };
@@ -55,5 +56,19 @@ describe("ProfileSettings passkeys", () => {
 		expect(remove).not.toHaveBeenCalled();
 		expect(wrapper.find("[data-testid='passkey-delete-confirm']").exists()).toBe(false);
 		expect(wrapper.text()).toContain("Work laptop");
+	});
+
+	it("moves focus into the confirmation, and back to Delete on cancel", async () => {
+		const { wrapper } = mountWithPasskeys();
+		await flushPromises();
+
+		await button(wrapper, "Delete")!.trigger("click");
+		await flushPromises();
+		expect(document.activeElement).toBe(button(wrapper, "Cancel")!.element);
+
+		await button(wrapper, "Cancel")!.trigger("click");
+		await flushPromises();
+		expect(document.activeElement).toBe(button(wrapper, "Delete")!.element);
+		wrapper.unmount();
 	});
 });

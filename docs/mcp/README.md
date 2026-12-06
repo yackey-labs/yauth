@@ -236,13 +236,15 @@ already has a query string keeps it. It does the same when the session expires
 before the user answers. While the payload loads it shows a `role="status"`
 placeholder and on failure a `role="alert"` error; replace either with the
 `loading` and `error` slots (the `error` slot receives `{ error }`). The screen
-shows the app's name, its logo when `client.logo_uri` is an http(s) URL, and the
-signed-in user.
+shows the app's name, its logo when `client.logo_uri` is an https URL, and the
+signed-in user. The server sends `logo_uri` only for a client whose launch
+metadata an admin or trusted statement vouched for.
 
 `ConsentScreen` is the presentational half if you want to drive the GET
 yourself — pass `requestId`, `csrfToken`, `scopes`, and `scopeDescriptions`,
 plus `clientLogoUri`, `userName` and `userEmail` to show the logo and who is
-signed in. It emits `sessionExpired` when the decision is refused with 401.
+signed in. When the decision is refused with 401 it emits `sessionExpired`, then
+`error`, and keeps both buttons disabled.
 
 > Keep `scopeDescriptions` in sync with the Go `mcpauth.Config.Scopes` catalog —
 > same keys, same wording.

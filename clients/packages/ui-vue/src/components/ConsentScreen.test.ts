@@ -37,7 +37,7 @@ describe("ConsentScreen", () => {
 });
 
 describe("ConsentScreen app and account", () => {
-	it("shows the app's logo when it is an http(s) URL", () => {
+	it("shows the app's logo when it is an https URL", () => {
 		const wrapper = mount(ConsentScreen, {
 			props: { ...base, clientName: "Payroll", clientLogoUri: "https://app.example/logo.png" },
 		});
@@ -47,7 +47,12 @@ describe("ConsentScreen app and account", () => {
 	});
 
 	it("shows no logo for any other kind of URL", () => {
-		for (const uri of ["javascript:alert(1)", "data:image/svg+xml,<svg/>", "not a url"]) {
+		for (const uri of [
+			"http://app.example/logo.png",
+			"javascript:alert(1)",
+			"data:image/svg+xml,<svg/>",
+			"not a url",
+		]) {
 			const wrapper = mount(ConsentScreen, { props: { ...base, clientLogoUri: uri } });
 			expect(wrapper.find("img").exists()).toBe(false);
 		}
@@ -67,6 +72,21 @@ describe("ConsentScreen app and account", () => {
 		expect(wrapper.find("[data-testid='consent-signed-in-user']").text()).toContain(
 			"alice@example.com",
 		);
+	});
+
+	it("treats a blank name as no name", () => {
+		for (const userName of ["", "   "]) {
+			const wrapper = mount(ConsentScreen, {
+				props: { ...base, userName, userEmail: "alice@example.com" },
+			});
+			const text = wrapper.find("[data-testid='consent-signed-in-user']").text();
+			expect(text).toBe("Signed in as alice@example.com");
+		}
+	});
+
+	it("names the client by its id when its name is blank", () => {
+		const wrapper = mount(ConsentScreen, { props: { ...base, clientName: "" } });
+		expect(wrapper.find("h2").text()).toBe("Authorize client-1");
 	});
 });
 
@@ -100,5 +120,27 @@ describe("ConsentScreen decisions", () => {
 
 		expect(wrapper.emitted("sessionExpired")).toHaveLength(1);
 		expect(wrapper.find("[role='alert']").text()).toContain("Sign in again");
+	});
+
+	it("still emits error on an expired session, for hosts that only listen to it", async () => {
+		vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 401 })));
+		const wrapper = mount(ConsentScreen, { props: base });
+		await wrapper.findAll("button").find((b) => b.text() === "Authorize")!.trigger("click");
+		await flushPromises();
+
+		const errors = wrapper.emitted("error") as Error[][];
+		expect(errors).toHaveLength(1);
+		expect(errors[0]?.[0]?.message).toContain("Sign in again");
+	});
+
+	it("keeps both buttons disabled once the session has expired", async () => {
+		vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 401 })));
+		const wrapper = mount(ConsentScreen, { props: base });
+		await wrapper.findAll("button").find((b) => b.text() === "Authorize")!.trigger("click");
+		await flushPromises();
+
+		for (const button of wrapper.findAll("button")) {
+			expect(button.attributes("disabled")).toBeDefined();
+		}
 	});
 });

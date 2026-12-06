@@ -296,8 +296,13 @@ itself. The Go fields are `CIMDEnabled`, `CIMDAllowedHosts`,
   removed URI or scope are refused. Stored consent is per client and scope, so a
   removed scope also stops being granted on refresh.
 - `backchannel_logout_uri` (here and on create) must be `https`, or `http` to a
-  loopback host, with no fragment; `""` clears it. Delivery still refuses
-  private addresses unless `AllowPrivateBackchannelLogoutURI` is set.
+  loopback host, with no fragment or userinfo; `""` clears it. Delivery still
+  refuses private addresses unless `AllowPrivateBackchannelLogoutURI` is set.
+  That setting no longer admits plain `http` to an in-cluster host: such a
+  value now gets `400`, so serve the RP's endpoint over `https`. Values stored
+  before this check keep working.
+- `initiate_login_uri`, `client_uri` and `logo_uri` set here mark the client's
+  launch metadata as vetted, so its logo shows on the consent screen.
 - Logout, launcher, ban, group and key fields as before.
 
 A refused field writes nothing, including the other fields in the same body.
@@ -307,7 +312,8 @@ with the previous and new values.
 `POST /oauth2/clients/{id}/rotate-secret` gives a confidential client a new
 secret, returned once as `{client, client_secret}`. The old secret stops working
 at once; tokens already issued are kept, and refreshing them needs the new
-secret. Public, `private_key_jwt` and metadata document clients answer `409`.
+secret. Two rotations at the same moment both answer `200`, but only the secret
+from the one written last works. Public, `private_key_jwt` and metadata document clients answer `409`.
 Each rotation is audited as `oauth2.client.secret_rotated` (without the secret).
 
 Only an install admin can call these routes. A dynamically registered client
@@ -326,6 +332,12 @@ Besides the request's scopes and signed `request_id`/`csrf_token`, the payload
 carries `client` (`id`, `name`, `logo_uri`, `source`, `host`, `redirect_host`,
 `loopback_redirect`) and `user` (`id`, `email`, `display_name`): who is signed in
 and about to grant access.
+
+`logo_uri` is sent only when someone vouched for it: the client was created by
+an admin, by an admin's or trusted statement's dynamic registration, or an admin
+set its launch metadata with PATCH. A dynamically registered client from before
+this release starts unvetted, because it may have registered anonymously, and
+its logo stays off the consent screen until an admin sets it.
 
 ## Related
 

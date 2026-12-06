@@ -308,6 +308,7 @@ func (p *oauth2Plugin) handleCreateClient(host plugin.PluginHost) func(context.C
 			InitiateLoginURI:                 initiateLoginURI,
 			ClientURI:                        clientURI,
 			LogoURI:                          logoURI,
+			LaunchMetadataVetted:             true,
 		}
 		if err := host.Repo().CreateOAuth2Client(ctx, newClient); err != nil {
 			return nil, huma.Error500InternalServerError("create client: " + sanitizeErr(err))
@@ -407,6 +408,10 @@ func (p *oauth2Plugin) handlePatchClient(host plugin.PluginHost) func(context.Co
 		if err != nil {
 			return nil, err
 		}
+		launch, err := planLaunchMetadataEdit(ctx, host, id, req.InitiateLoginURI, req.ClientURI, req.LogoURI)
+		if err != nil {
+			return nil, err
+		}
 
 		if req.Banned != nil {
 			now := time.Now().UTC()
@@ -459,35 +464,8 @@ func (p *oauth2Plugin) handlePatchClient(host plugin.PluginHost) func(context.Co
 				return nil, huma.Error500InternalServerError(err.Error())
 			}
 		}
-		if req.InitiateLoginURI != nil || req.ClientURI != nil || req.LogoURI != nil {
-			// Merge against current values for the launcher fields not provided.
-			// A provided empty string clears the field; a non-empty value is
-			// validated (initiate_login_uri must be https; client_uri/logo_uri
-			// must be absolute URLs).
-			cur, err := host.Repo().GetOAuth2ClientByClientID(ctx, id)
-			if err != nil {
-				if errors.Is(err, yautherr.ErrNotFound) {
-					return nil, huma.Error400BadRequest("client not found")
-				}
-				return nil, huma.Error500InternalServerError(err.Error())
-			}
-			initiate := cur.InitiateLoginURI
-			if req.InitiateLoginURI != nil {
-				initiate = req.InitiateLoginURI
-			}
-			clientURI := cur.ClientURI
-			if req.ClientURI != nil {
-				clientURI = req.ClientURI
-			}
-			logoURI := cur.LogoURI
-			if req.LogoURI != nil {
-				logoURI = req.LogoURI
-			}
-			nInitiate, nClient, nLogo, metaReason := normalizeLaunchMetadata(initiate, clientURI, logoURI)
-			if metaReason != "" {
-				return nil, huma.Error400BadRequest(metaReason)
-			}
-			if _, err := host.Repo().SetOAuth2ClientLaunchMetadata(ctx, id, nInitiate, nClient, nLogo); err != nil {
+		if launch != nil {
+			if _, err := host.Repo().SetOAuth2ClientLaunchMetadata(ctx, id, launch.initiateLoginURI, launch.clientURI, launch.logoURI); err != nil {
 				return nil, huma.Error500InternalServerError(err.Error())
 			}
 		}
@@ -503,6 +481,43 @@ func (p *oauth2Plugin) handlePatchClient(host plugin.PluginHost) func(context.Co
 		}
 		return &clientOutput{Body: toClientJSON(*c)}, nil
 	}
+}
+
+// launchMetadata is a client's launcher links as they will be saved.
+type launchMetadata struct {
+	initiateLoginURI, clientURI, logoURI *string
+}
+
+// planLaunchMetadataEdit merges the launcher fields a PATCH sent with the
+// client's current values and validates the result, before anything is
+// written: an empty string clears a field, initiate_login_uri must be https,
+// and client_uri and logo_uri absolute URLs. It returns nil when the body
+// sent none of the three.
+func planLaunchMetadataEdit(ctx context.Context, host plugin.PluginHost, id string, initiateLoginURI, clientURI, logoURI *string) (*launchMetadata, error) {
+	if initiateLoginURI == nil && clientURI == nil && logoURI == nil {
+		return nil, nil
+	}
+	cur, err := host.Repo().GetOAuth2ClientByClientID(ctx, id)
+	if err != nil {
+		if errors.Is(err, yautherr.ErrNotFound) {
+			return nil, huma.Error400BadRequest("client not found")
+		}
+		return nil, huma.Error500InternalServerError(err.Error())
+	}
+	if initiateLoginURI == nil {
+		initiateLoginURI = cur.InitiateLoginURI
+	}
+	if clientURI == nil {
+		clientURI = cur.ClientURI
+	}
+	if logoURI == nil {
+		logoURI = cur.LogoURI
+	}
+	nInitiate, nClient, nLogo, reason := normalizeLaunchMetadata(initiateLoginURI, clientURI, logoURI)
+	if reason != "" {
+		return nil, huma.Error400BadRequest(reason)
+	}
+	return &launchMetadata{initiateLoginURI: nInitiate, clientURI: nClient, logoURI: nLogo}, nil
 }
 
 // banRequest is the body for POST /oauth2/clients/{id}/ban.

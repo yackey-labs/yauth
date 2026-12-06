@@ -570,6 +570,9 @@ func TestDCR_AdminRegistrationKeepsLaunchMetadata(t *testing.T) {
 	if c.InitiateLoginURI == nil || *c.InitiateLoginURI != "https://app.example.com/launch" {
 		t.Fatalf("initiate_login_uri persist: %v", c.InitiateLoginURI)
 	}
+	if !c.LaunchMetadataVetted {
+		t.Fatal("an admin's registration is not marked vetted")
+	}
 }
 
 func TestDCR_AnonymousRegistrationDropsLaunchMetadata(t *testing.T) {
@@ -589,7 +592,7 @@ func TestDCR_AnonymousRegistrationDropsLaunchMetadata(t *testing.T) {
 		}
 		clientID, _ := b["client_id"].(string)
 		c, _ := h.repo.GetOAuth2ClientByClientID(context.Background(), clientID)
-		if c == nil || c.ClientURI != nil || c.LogoURI != nil || c.InitiateLoginURI != nil {
+		if c == nil || c.ClientURI != nil || c.LogoURI != nil || c.InitiateLoginURI != nil || c.LaunchMetadataVetted {
 			t.Fatalf("anonymous registration stored launch metadata: %+v", c)
 		}
 	}
@@ -606,7 +609,7 @@ func TestDCR_StatementBackedRegistrationKeepsLaunchMetadata(t *testing.T) {
 	clientID, _ := out["client_id"].(string)
 	c, _ := r.GetOAuth2ClientByClientID(context.Background(), clientID)
 	if c == nil || c.LogoURI == nil || *c.LogoURI != "https://app.example.com/logo.png" ||
-		c.ClientURI == nil || c.InitiateLoginURI == nil {
+		c.ClientURI == nil || c.InitiateLoginURI == nil || !c.LaunchMetadataVetted {
 		t.Fatalf("statement-backed registration dropped launch metadata: %+v", c)
 	}
 }

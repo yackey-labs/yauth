@@ -309,6 +309,7 @@ func (p *oauth2Plugin) handleDCRRegister(host plugin.PluginHost, prefix string) 
 			InitiateLoginURI:      initiateLoginURI,
 			ClientURI:             clientURI,
 			LogoURI:               logoURI,
+			LaunchMetadataVetted:  vetted,
 		}
 		if err := host.Repo().CreateOAuth2Client(r.Context(), newClient); err != nil {
 			writeDCRError(w, http.StatusInternalServerError, "server_error", "create client: "+sanitizeErr(err)) // nosemgrep: go.lang.security.injection.tainted-sql-string.tainted-sql-string
@@ -586,7 +587,8 @@ func initiateLoginURIReason(raw string) string {
 // normalizeBackchannelLogoutURI trims an admin-supplied backchannel_logout_uri.
 // nil stays nil, and an empty value becomes nil (no back-channel logout). Any
 // other value must be an https URL, or http to a loopback host, with no
-// fragment (OIDC Back-Channel Logout 1.0 §2.2); otherwise a reason is
+// fragment (OIDC Back-Channel Logout 1.0 §2.2) and no userinfo, since the
+// endpoint is called without credentials of its own; otherwise a reason is
 // returned. Delivery separately refuses private addresses unless the operator
 // allows them.
 func normalizeBackchannelLogoutURI(raw *string) (*string, string) {
@@ -597,15 +599,15 @@ func normalizeBackchannelLogoutURI(raw *string) (*string, string) {
 	if s == "" {
 		return nil, ""
 	}
-	const rule = "backchannel_logout_uri must be an https URL, or http to a loopback host, without a fragment"
+	const rule = "backchannel_logout_uri must be an https URL, or http to a loopback host, without a fragment or userinfo"
 	u, err := url.Parse(s)
-	if err != nil || u.Host == "" || strings.Contains(s, "#") {
+	if err != nil || u.Host == "" || u.User != nil || strings.Contains(s, "#") {
 		return nil, rule
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "https":
 	case "http":
-		if !isLoopbackHost(u.Hostname()) {
+		if !isLoopbackHost(strings.ToLower(u.Hostname())) {
 			return nil, rule
 		}
 	default:

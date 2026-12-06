@@ -203,6 +203,7 @@ type YauthOauth2Client struct {
 	MetadataFetchedAt                pgtype.Timestamptz
 	MetadataExpiresAt                pgtype.Timestamptz
 	Jwks                             *string
+	LaunchMetadataVetted             bool
 }
 
 type YauthOauthAccount struct {

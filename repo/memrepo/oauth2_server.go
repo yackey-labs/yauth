@@ -44,6 +44,7 @@ func (r *Repo) CreateOAuth2Client(ctx context.Context, input domain.NewOAuth2Cli
 		InitiateLoginURI:                 input.InitiateLoginURI,
 		ClientURI:                        input.ClientURI,
 		LogoURI:                          input.LogoURI,
+		LaunchMetadataVetted:             input.LaunchMetadataVetted,
 	}
 	if len(input.PostLogoutRedirectURIs) > 0 {
 		c.PostLogoutRedirectURIs = append([]byte(nil), input.PostLogoutRedirectURIs...)
@@ -174,6 +175,7 @@ func (r *Repo) SetOAuth2ClientLaunchMetadata(ctx context.Context, clientID strin
 	c.InitiateLoginURI = strPtrCopy(initiateLoginURI)
 	c.ClientURI = strPtrCopy(clientURI)
 	c.LogoURI = strPtrCopy(logoURI)
+	c.LaunchMetadataVetted = true
 	return true, nil
 }
 

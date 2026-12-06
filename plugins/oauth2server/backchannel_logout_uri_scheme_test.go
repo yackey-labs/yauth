@@ -1,7 +1,8 @@
 package oauth2server_test
 
 // backchannel_logout_uri, set by an admin on create or PATCH, follows the same
-// scheme rule as the other URI fields: https, or http to a loopback host.
+// scheme rule as the other URI fields: https, or http to a loopback host, in
+// any letter case. It carries no userinfo: the endpoint gets no credentials.
 
 import (
 	"context"
@@ -18,6 +19,8 @@ var refusedBackchannelLogoutURIs = []string{
 	"/relative/logout",
 	"https://",
 	"https://rp.example/logout#frag",
+	"https://user:pass@rp.example/logout",
+	"http://user@localhost/logout",
 }
 
 var acceptedBackchannelLogoutURIs = []string{
@@ -26,6 +29,7 @@ var acceptedBackchannelLogoutURIs = []string{
 	"http://localhost:8080/logout",
 	"http://127.0.0.1/logout",
 	"http://[::1]:9000/logout",
+	"http://LocalHost:8080/logout",
 }
 
 func TestCreateClient_BackchannelLogoutURIMustBeHTTPSOrLoopback(t *testing.T) {

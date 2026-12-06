@@ -1685,6 +1685,30 @@ var oauth2ClientCases = []testCase{
 			t.Fatalf("unknown client: ok=%v err=%v", ok, err)
 		}
 	}},
+	{"launch_metadata_is_vetted_only_when_created_so_or_set_by_an_admin", func(t *testing.T, r repo.Repository) {
+		for _, c := range []struct {
+			clientID string
+			vetted   bool
+		}{{"client_vetted", true}, {"client_unvetted", false}} {
+			_ = r.CreateOAuth2Client(ctx(), domain.NewOAuth2Client{
+				ID: c.clientID, ClientID: c.clientID,
+				RedirectURIs: json.RawMessage(`[]`), GrantTypes: json.RawMessage(`[]`), Scopes: json.RawMessage(`[]`),
+				CreatedAt: nowUTC(), LogoURI: ptr("https://x.example.com/i.png"),
+				LaunchMetadataVetted: c.vetted,
+			})
+			got, err := r.GetOAuth2ClientByClientID(ctx(), c.clientID)
+			if err != nil || got == nil || got.LaunchMetadataVetted != c.vetted {
+				t.Fatalf("%s: vetted round-trip: %+v err=%v", c.clientID, got, err)
+			}
+		}
+		if ok, err := r.SetOAuth2ClientLaunchMetadata(ctx(), "client_unvetted", nil, nil, ptr("https://x.example.com/j.png")); err != nil || !ok {
+			t.Fatalf("set: ok=%v err=%v", ok, err)
+		}
+		got, _ := r.GetOAuth2ClientByClientID(ctx(), "client_unvetted")
+		if got == nil || !got.LaunchMetadataVetted {
+			t.Fatalf("setting launch metadata did not vet it: %+v", got)
+		}
+	}},
 	{"set_redirect_uris_and_scopes", func(t *testing.T, r repo.Repository) {
 		now := nowUTC()
 		_ = r.CreateOAuth2Client(ctx(), domain.NewOAuth2Client{
@@ -1756,7 +1780,10 @@ var oauth2ClientCases = []testCase{
 			RedirectURIs: json.RawMessage(`["https://a.example/cb"]`), GrantTypes: json.RawMessage(`["authorization_code"]`),
 			Scopes: json.RawMessage(`["openid"]`), CreatedAt: now,
 		})
-		if _, err := r.UpsertMetadataDocumentClient(ctx(), documentClient("doc-1", "Example App", now)); err != nil {
+		confidentialDocument := documentClient("doc-1", "Example App", now)
+		confidentialDocument.IsPublic = false
+		confidentialDocument.TokenEndpointAuthMethod = ptr("private_key_jwt")
+		if _, err := r.UpsertMetadataDocumentClient(ctx(), confidentialDocument); err != nil {
 			t.Fatalf("upsert document client: %v", err)
 		}
 

@@ -142,6 +142,9 @@ func TestRotateClientSecret_RefusedForMetadataDocumentClient(t *testing.T) {
 	if status != http.StatusConflict {
 		t.Fatalf("rotate: %d %v, want 409", status, body)
 	}
+	if detail, _ := body["detail"].(string); !strings.Contains(detail, "metadata document") {
+		t.Fatalf("rotate refusal detail = %q, want it to name the metadata document", detail)
+	}
 	if c, _ := h.repo.GetOAuth2ClientByClientID(context.Background(), appClientID); c.ClientSecretHash != nil {
 		t.Fatal("a metadata document client was given a secret")
 	}

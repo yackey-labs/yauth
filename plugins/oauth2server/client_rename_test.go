@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/yackey-labs/yauth/domain"
@@ -135,5 +136,48 @@ func TestMetadataDocumentClient_AdminCannotEditNameRedirectsOrScopes(t *testing.
 	if *after.ClientName != *before.ClientName || string(after.RedirectURIs) != string(before.RedirectURIs) ||
 		string(after.Scopes) != string(before.Scopes) || after.EnforceGroupAssignment {
 		t.Fatalf("a refused edit wrote to the document client: %+v", after)
+	}
+}
+
+func TestPatchClient_RefusedLaunchMetadataWritesNothing(t *testing.T) {
+	h := newHarness(t)
+	_, admin := h.seedUser(t, "admin@idp.test", "admin")
+	clientID, _, _ := h.createClient(t, admin, machineClientBody)
+
+	body := `{"banned":true,"enforce_group_assignment":true,"name":"Renamed","logo_uri":"javascript:alert(1)"}`
+	if status, out := h.adminPatch(t, "/api/auth/oauth2/clients/"+clientID, admin, body); status != http.StatusBadRequest {
+		t.Fatalf("bad logo_uri: %d %v, want 400", status, out)
+	}
+	c, _ := h.repo.GetOAuth2ClientByClientID(context.Background(), clientID)
+	if c.BannedAt != nil || c.EnforceGroupAssignment || c.ClientName == nil || *c.ClientName != "m2m" || c.LogoURI != nil {
+		t.Fatalf("a refused logo_uri wrote: banned=%v enforce=%v name=%v logo=%v", c.BannedAt, c.EnforceGroupAssignment, c.ClientName, c.LogoURI)
+	}
+}
+
+func TestPatchClient_RefusesNameWithControlOrFormattingCharacters(t *testing.T) {
+	h := newHarness(t)
+	_, admin := h.seedUser(t, "admin@idp.test", "admin")
+	clientID, _, _ := h.createClient(t, admin, machineClientBody)
+
+	for _, name := range []string{"Pay\nroll", "Pay\u0007roll", "Pay\u202eroll", "Pay\u200broll"} {
+		body := `{"name":"` + name + `"}`
+		if status, out := h.adminPatch(t, "/api/auth/oauth2/clients/"+clientID, admin, body); status != http.StatusBadRequest {
+			t.Fatalf("name %s: %d %v, want 400", name, status, out)
+		}
+	}
+	if c, _ := h.repo.GetOAuth2ClientByClientID(context.Background(), clientID); c.ClientName == nil || *c.ClientName != "m2m" {
+		t.Fatalf("a refused name wrote %v", c.ClientName)
+	}
+}
+
+func TestPatchClient_AcceptsANameOfExactlyTheLimit(t *testing.T) {
+	h := newHarness(t)
+	_, admin := h.seedUser(t, "admin@idp.test", "admin")
+	clientID, _, _ := h.createClient(t, admin, machineClientBody)
+
+	name := strings.Repeat("é", 200)
+	body, _ := json.Marshal(map[string]any{"name": name})
+	if status, out := h.adminPatch(t, "/api/auth/oauth2/clients/"+clientID, admin, string(body)); status != http.StatusOK || out["name"] != name {
+		t.Fatalf("200-character name: %d %v", status, out)
 	}
 }

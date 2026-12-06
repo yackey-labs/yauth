@@ -65,8 +65,8 @@ type consentUser struct {
 type consentClient struct {
 	ID   string  `json:"id"`
 	Name *string `json:"name,omitempty"`
-	// LogoURI is the client's logo, when it has one. An anonymous dynamic
-	// registration never stores one.
+	// LogoURI is the client's logo, sent only when an administrator or a
+	// trusted software statement vouched for it.
 	LogoURI *string `json:"logo_uri,omitempty"`
 	// Source is "registered" for a client an administrator created,
 	// "dynamic_registration" for one created through POST /oauth/register or
@@ -88,10 +88,12 @@ type consentClient struct {
 // newConsentClient describes client for the consent screen.
 func newConsentClient(client *domain.OAuth2Client, redirectURI string) consentClient {
 	cc := consentClient{
-		ID:      client.ClientID,
-		Name:    client.ClientName,
-		LogoURI: client.LogoURI,
-		Source:  clientSource(client),
+		ID:     client.ClientID,
+		Name:   client.ClientName,
+		Source: clientSource(client),
+	}
+	if client.LaunchMetadataVetted {
+		cc.LogoURI = client.LogoURI
 	}
 	if client.ClientIDMetadataDocument {
 		cc.Host = clientIDHost(client.ClientID)

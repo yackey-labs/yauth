@@ -1,13 +1,26 @@
 -- name: CreateOrganizationDomain :one
+-- Inserts nothing (no row returned) when the organization already claims the
+-- domain or another organization holds it verified.
 INSERT INTO yauth_organization_domains (id, organization_id, domain, domain_canonical, status, verification_token, verified_at, last_checked_at, auto_join_on_signup, default_role_on_auto_join, require_email_verified, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+SELECT sqlc.arg('id')::text, sqlc.arg('organization_id')::text, sqlc.arg('domain')::text, sqlc.arg('domain_canonical')::text,
+       sqlc.arg('status')::text, sqlc.arg('verification_token')::text, sqlc.narg('verified_at')::timestamptz,
+       sqlc.narg('last_checked_at')::timestamptz, sqlc.arg('auto_join_on_signup')::boolean,
+       sqlc.arg('default_role_on_auto_join')::text, sqlc.arg('require_email_verified')::boolean,
+       sqlc.arg('created_at')::timestamptz, sqlc.arg('updated_at')::timestamptz
+WHERE NOT EXISTS (
+    SELECT 1 FROM yauth_organization_domains existing
+    WHERE existing.domain_canonical = sqlc.arg('domain_canonical')::text
+      AND (existing.organization_id = sqlc.arg('organization_id')::text OR existing.status = 'verified')
+)
 RETURNING *;
 
 -- name: GetOrganizationDomainByID :one
 SELECT * FROM yauth_organization_domains WHERE id = $1 LIMIT 1;
 
 -- name: GetOrganizationDomainByDomain :one
-SELECT * FROM yauth_organization_domains WHERE domain_canonical = $1 LIMIT 1;
+SELECT * FROM yauth_organization_domains WHERE domain_canonical = $1
+ORDER BY (status = 'verified') DESC, created_at ASC, id ASC
+LIMIT 1;
 
 -- name: ListOrganizationDomainsByOrg :many
 SELECT * FROM yauth_organization_domains WHERE organization_id = $1 ORDER BY created_at ASC, id ASC;

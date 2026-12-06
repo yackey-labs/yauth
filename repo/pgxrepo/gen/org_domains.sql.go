@@ -13,7 +13,16 @@ import (
 
 const createOrganizationDomain = `-- name: CreateOrganizationDomain :one
 INSERT INTO yauth_organization_domains (id, organization_id, domain, domain_canonical, status, verification_token, verified_at, last_checked_at, auto_join_on_signup, default_role_on_auto_join, require_email_verified, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+SELECT $1::text, $2::text, $3::text, $4::text,
+       $5::text, $6::text, $7::timestamptz,
+       $8::timestamptz, $9::boolean,
+       $10::text, $11::boolean,
+       $12::timestamptz, $13::timestamptz
+WHERE NOT EXISTS (
+    SELECT 1 FROM yauth_organization_domains existing
+    WHERE existing.domain_canonical = $4::text
+      AND (existing.organization_id = $2::text OR existing.status = 'verified')
+)
 RETURNING id, organization_id, domain, domain_canonical, status, verification_token, verified_at, last_checked_at, auto_join_on_signup, default_role_on_auto_join, require_email_verified, created_at, updated_at
 `
 
@@ -33,6 +42,8 @@ type CreateOrganizationDomainParams struct {
 	UpdatedAt             pgtype.Timestamptz
 }
 
+// Inserts nothing (no row returned) when the organization already claims the
+// domain or another organization holds it verified.
 func (q *Queries) CreateOrganizationDomain(ctx context.Context, arg CreateOrganizationDomainParams) (YauthOrganizationDomain, error) {
 	row := q.db.QueryRow(ctx, createOrganizationDomain,
 		arg.ID,
@@ -144,7 +155,9 @@ func (q *Queries) DeleteOrganizationPolicy(ctx context.Context, organizationID s
 }
 
 const getOrganizationDomainByDomain = `-- name: GetOrganizationDomainByDomain :one
-SELECT id, organization_id, domain, domain_canonical, status, verification_token, verified_at, last_checked_at, auto_join_on_signup, default_role_on_auto_join, require_email_verified, created_at, updated_at FROM yauth_organization_domains WHERE domain_canonical = $1 LIMIT 1
+SELECT id, organization_id, domain, domain_canonical, status, verification_token, verified_at, last_checked_at, auto_join_on_signup, default_role_on_auto_join, require_email_verified, created_at, updated_at FROM yauth_organization_domains WHERE domain_canonical = $1
+ORDER BY (status = 'verified') DESC, created_at ASC, id ASC
+LIMIT 1
 `
 
 func (q *Queries) GetOrganizationDomainByDomain(ctx context.Context, domainCanonical string) (YauthOrganizationDomain, error) {

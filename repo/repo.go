@@ -523,36 +523,40 @@ type InvitationRepository interface {
 //
 // Invariants every backend MUST honor:
 //
-//   - CreateOrganizationDomain MUST reject a duplicate Domain (a row
-//     whose canonicalized domain string already exists, regardless of
-//     organization_id) with yautherr.ErrConflict. This is the
-//     app-wide UNIQUE(domain) anti-abuse gate.
+//   - A claim proves nothing until it is verified, so several
+//     organizations may hold a claim on the same domain. At most one claim
+//     per domain may be verified.
+//   - CreateOrganizationDomain MUST reject, with yautherr.ErrConflict, a
+//     claim on a domain (case-insensitive) that the same organization
+//     already claims or that any organization holds verified.
 //   - GetOrganizationDomainByDomain is case-insensitive and MUST match
-//     against the canonical lowercase form.
+//     against the canonical lowercase form. With several claims it returns
+//     the verified one, else the oldest.
 //   - SetOrganizationDomainVerification atomically updates
-//     (status, verified_at, last_checked_at, updated_at).
+//     (status, verified_at, last_checked_at, updated_at), and MUST return
+//     yautherr.ErrConflict rather than mark a claim verified while another
+//     claim on the same domain is verified.
 //   - DeleteOrganizationDomain is idempotent — a non-existent id
 //     returns nil.
 //   - Deleting an Organization cascades to its domain rows (FK ON
 //     DELETE CASCADE / explicit in memrepo).
 type OrganizationDomainRepository interface {
-	// CreateOrganizationDomain returns yautherr.ErrConflict on
-	// duplicate Domain (app-wide uniqueness, case-insensitive).
+	// CreateOrganizationDomain returns yautherr.ErrConflict when the
+	// organization already claims the domain or another organization holds
+	// it verified (case-insensitive).
 	CreateOrganizationDomain(ctx context.Context, input domain.NewOrganizationDomain) (domain.OrganizationDomain, error)
 	GetOrganizationDomainByID(ctx context.Context, id string) (*domain.OrganizationDomain, error)
 	// GetOrganizationDomainByDomain is case-insensitive on the
-	// domain key. Returns (nil, yautherr.ErrNotFound) when no row
-	// matches.
+	// domain key and prefers the verified claim, then the oldest. Returns
+	// (nil, yautherr.ErrNotFound) when no row matches.
 	GetOrganizationDomainByDomain(ctx context.Context, domainStr string) (*domain.OrganizationDomain, error)
 	// ListOrganizationDomainsByOrg returns every domain row for orgID
 	// in deterministic order (created_at ascending, id ascending).
 	ListOrganizationDomainsByOrg(ctx context.Context, organizationID string) ([]*domain.OrganizationDomain, error)
 	// ListVerifiedAutoJoinOrganizationDomains returns every verified
 	// row whose Domain matches domainStr (case-insensitive) AND has
-	// AutoJoinOnSignup = true. Order is created_at ascending. With
-	// the app-wide UNIQUE(domain) invariant this returns 0 or 1 row,
-	// but the slice shape leaves room for relaxing the constraint
-	// later without churning callers.
+	// AutoJoinOnSignup = true. Order is created_at ascending. Only one
+	// claim per domain can be verified, so this returns 0 or 1 row.
 	ListVerifiedAutoJoinOrganizationDomains(ctx context.Context, domainStr string) ([]*domain.OrganizationDomain, error)
 	// UpdateOrganizationDomain applies a partial update. Returns
 	// yautherr.ErrNotFound when no row matches id.
@@ -561,7 +565,8 @@ type OrganizationDomainRepository interface {
 	// verification triple (status, verified_at, last_checked_at) and
 	// bumps updated_at to now. Pass verifiedAt = nil to express "did
 	// not verify"; pass non-nil only for status == verified. Returns
-	// yautherr.ErrNotFound when no row matches id.
+	// yautherr.ErrNotFound when no row matches id, and yautherr.ErrConflict
+	// when marking it verified while another claim on the domain is.
 	SetOrganizationDomainVerification(ctx context.Context, id string, status domain.DomainStatus, verifiedAt *time.Time, lastCheckedAt time.Time) (domain.OrganizationDomain, error)
 	// DeleteOrganizationDomain is idempotent.
 	DeleteOrganizationDomain(ctx context.Context, id string) error

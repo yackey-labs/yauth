@@ -138,13 +138,9 @@ type Repo struct {
 	invitations        map[string]*domain.Invitation
 	invitationTokenIdx map[string]string
 
-	// OrganizationDomains keyed by ID; orgDomainNameIdx maps the
-	// lowercased canonical domain string to the row id. This is the
-	// app-wide UNIQUE(domain) index from yauth #90 — duplicate-domain
-	// inserts surface as ErrConflict here in the in-memory shape, and
-	// as a unique-violation in pgxrepo.
-	orgDomains       map[string]*domain.OrganizationDomain
-	orgDomainNameIdx map[string]string
+	// OrganizationDomains keyed by ID. Several orgs may claim one domain;
+	// at most one claim per domain may be verified.
+	orgDomains map[string]*domain.OrganizationDomain
 
 	// OrganizationPolicies keyed by organization_id (one row per org
 	// — there is no separate primary id). yauth #92 / yauth-go #21.
@@ -227,7 +223,6 @@ func New() *Repo {
 		invitations:            make(map[string]*domain.Invitation),
 		invitationTokenIdx:     make(map[string]string),
 		orgDomains:             make(map[string]*domain.OrganizationDomain),
-		orgDomainNameIdx:       make(map[string]string),
 		orgPolicies:            make(map[string]*domain.OrganizationPolicy),
 		ssoConnections:         make(map[string]*domain.SsoConnection),
 		extIdentities:          make(map[string]*domain.ExternalIdentity),

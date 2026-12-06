@@ -109,6 +109,30 @@ type patchDomainInput struct {
 
 // --- helpers ---
 
+// pendingDomainClaimLifetime is how long an unverified claim stays verifiable.
+// After that the org must claim the domain again, which issues a fresh token.
+const pendingDomainClaimLifetime = 7 * 24 * time.Hour
+
+func claimExpired(d *domain.OrganizationDomain, now time.Time) bool {
+	return d.Status != domain.DomainVerified && now.Sub(d.CreatedAt) > pendingDomainClaimLifetime
+}
+
+// releaseExpiredClaim deletes orgID's own unverified claim on name once it
+// has expired, so claiming the domain again starts over with a fresh token.
+func releaseExpiredClaim(ctx context.Context, host plugin.PluginHost, orgID, name string, now time.Time) error {
+	rows, err := host.Repo().ListOrganizationDomainsByOrg(ctx, orgID)
+	if err != nil {
+		return err
+	}
+	canon := strings.ToLower(strings.TrimSpace(name))
+	for _, d := range rows {
+		if d != nil && d.Domain == canon && claimExpired(d, now) {
+			return host.Repo().DeleteOrganizationDomain(ctx, d.ID)
+		}
+	}
+	return nil
+}
+
 // generateDomainVerificationToken returns a fresh high-entropy token to
 // publish in the DNS TXT record. URL-safe base64 keeps it copy-pasteable
 // without quoting concerns when admins paste into the DNS console.
@@ -209,6 +233,9 @@ func (p *orgsPlugin) registerCreateOrgDomain(host plugin.PluginHost, api huma.AP
 		}
 
 		now := time.Now().UTC()
+		if err := releaseExpiredClaim(ctx, host, orgID, req.Domain, now); err != nil {
+			return nil, huma.Error500InternalServerError("domain lookup failed")
+		}
 		d, err := host.Repo().CreateOrganizationDomain(ctx, domain.NewOrganizationDomain{
 			ID:                    uuid.NewString(),
 			OrganizationID:        orgID,
@@ -223,7 +250,7 @@ func (p *orgsPlugin) registerCreateOrgDomain(host plugin.PluginHost, api huma.AP
 		})
 		if err != nil {
 			if errors.Is(err, yautherr.ErrConflict) {
-				return nil, huma.Error409Conflict("domain already claimed")
+				return nil, huma.Error409Conflict("domain already claimed by this organization or verified by another")
 			}
 			return nil, huma.Error500InternalServerError("create domain failed")
 		}
@@ -319,8 +346,11 @@ func (p *orgsPlugin) registerVerifyOrgDomain(host plugin.PluginHost, api huma.AP
 		if err != nil {
 			return nil, err
 		}
-		matched, err := auth.VerifyDomainTXT(ctx, p.txtResolver(), d.Domain, d.VerificationToken)
 		now := time.Now().UTC()
+		if claimExpired(d, now) {
+			return nil, huma.Error410Gone("this claim has expired; claim the domain again to get a fresh verification token")
+		}
+		matched, err := auth.VerifyDomainTXT(ctx, p.txtResolver(), d.Domain, d.VerificationToken)
 		// On DNS failure we record the attempt time but keep the
 		// status the row already had if it was previously verified —
 		// a transient resolver hiccup shouldn't downgrade a working
@@ -343,6 +373,9 @@ func (p *orgsPlugin) registerVerifyOrgDomain(host plugin.PluginHost, api huma.AP
 			nextStatus = domain.DomainFailed
 		}
 		updated, setErr := host.Repo().SetOrganizationDomainVerification(ctx, d.ID, nextStatus, verifiedAt, now)
+		if errors.Is(setErr, yautherr.ErrConflict) {
+			return nil, huma.Error409Conflict("domain is already verified by another organization")
+		}
 		if setErr != nil {
 			return nil, huma.Error500InternalServerError("persist verification failed")
 		}

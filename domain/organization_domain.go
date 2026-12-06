@@ -54,10 +54,11 @@ func ParseDomainStatus(s string) (DomainStatus, bool) {
 // Invariants:
 //
 //   - Domain is canonicalized: trimmed, lowercased.
-//   - Domain is UNIQUE app-wide — one organization may claim a given
-//     domain at most once across the whole deployment. This is the
-//     anti-abuse gate from the spec ("'my IT bought ACME first'
-//     attacks").
+//   - A claim proves nothing until DNS verifies it, so several
+//     organizations may hold pending claims on one domain and none of
+//     them blocks the others. At most one claim per domain is verified
+//     across the deployment; once one is, no other organization may claim
+//     or verify it. An organization holds at most one claim per domain.
 //   - VerificationToken is high-entropy and one-time-use per claim.
 //     Rotating it requires deleting + re-creating the row.
 //   - AutoJoinOnSignup defaults to false (admin opt-in).

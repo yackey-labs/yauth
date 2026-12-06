@@ -27,8 +27,13 @@ func (r *Repo) CreateOrganizationDomain(ctx context.Context, input domain.NewOrg
 		return domain.OrganizationDomain{}, yautherr.ErrConflict
 	}
 	canon := canonicalDomain(input.Domain)
-	if _, dup := r.orgDomainNameIdx[canon]; dup {
-		return domain.OrganizationDomain{}, yautherr.ErrConflict
+	for _, existing := range r.orgDomains {
+		if existing.Domain != canon {
+			continue
+		}
+		if existing.OrganizationID == input.OrganizationID || existing.Status == domain.DomainVerified {
+			return domain.OrganizationDomain{}, yautherr.ErrConflict
+		}
 	}
 
 	now := time.Now().UTC()
@@ -54,7 +59,6 @@ func (r *Repo) CreateOrganizationDomain(ctx context.Context, input domain.NewOrg
 		UpdatedAt:             updated.UTC(),
 	}
 	r.orgDomains[d.ID] = d
-	r.orgDomainNameIdx[canon] = d.ID
 	return *cloneOrgDomain(d), nil
 }
 
@@ -73,11 +77,33 @@ func (r *Repo) GetOrganizationDomainByDomain(ctx context.Context, domainStr stri
 	_ = ensureCtx(ctx)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	id, ok := r.orgDomainNameIdx[canonicalDomain(domainStr)]
-	if !ok {
+	canon := canonicalDomain(domainStr)
+	var best *domain.OrganizationDomain
+	for _, d := range r.orgDomains {
+		if d.Domain != canon {
+			continue
+		}
+		if best == nil || claimRanksBefore(d, best) {
+			best = d
+		}
+	}
+	if best == nil {
 		return nil, yautherr.ErrNotFound
 	}
-	return cloneOrgDomain(r.orgDomains[id]), nil
+	return cloneOrgDomain(best), nil
+}
+
+// claimRanksBefore orders claims on one domain: the verified claim first,
+// then the oldest.
+func claimRanksBefore(a, b *domain.OrganizationDomain) bool {
+	aVerified, bVerified := a.Status == domain.DomainVerified, b.Status == domain.DomainVerified
+	if aVerified != bVerified {
+		return aVerified
+	}
+	if !a.CreatedAt.Equal(b.CreatedAt) {
+		return a.CreatedAt.Before(b.CreatedAt)
+	}
+	return a.ID < b.ID
 }
 
 func (r *Repo) ListOrganizationDomainsByOrg(ctx context.Context, organizationID string) ([]*domain.OrganizationDomain, error) {
@@ -101,10 +127,8 @@ func (r *Repo) ListOrganizationDomainsByOrg(ctx context.Context, organizationID 
 
 // ListVerifiedAutoJoinOrganizationDomains is the routing query used by
 // the auto-join hook. It returns rows for which domain matches AND
-// status == verified AND auto_join_on_signup == true. With the app-wide
-// UNIQUE(domain) constraint this is 0..1 rows, but we return a slice so
-// the contract survives a future "multiple orgs can co-claim a domain"
-// relaxation without churning callers.
+// status == verified AND auto_join_on_signup == true. Only one claim per
+// domain can be verified, so this is 0..1 rows.
 func (r *Repo) ListVerifiedAutoJoinOrganizationDomains(ctx context.Context, domainStr string) ([]*domain.OrganizationDomain, error) {
 	_ = ensureCtx(ctx)
 	r.mu.RLock()
@@ -165,6 +189,13 @@ func (r *Repo) SetOrganizationDomainVerification(ctx context.Context, id string,
 	if !ok {
 		return domain.OrganizationDomain{}, yautherr.ErrNotFound
 	}
+	if status == domain.DomainVerified {
+		for otherID, other := range r.orgDomains {
+			if otherID != id && other.Domain == d.Domain && other.Status == domain.DomainVerified {
+				return domain.OrganizationDomain{}, yautherr.ErrConflict
+			}
+		}
+	}
 	d.Status = status
 	d.VerifiedAt = ptrUTC(verifiedAt)
 	t := lastCheckedAt.UTC()
@@ -177,11 +208,9 @@ func (r *Repo) DeleteOrganizationDomain(ctx context.Context, id string) error {
 	_ = ensureCtx(ctx)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	d, ok := r.orgDomains[id]
-	if !ok {
+	if _, ok := r.orgDomains[id]; !ok {
 		return nil
 	}
-	delete(r.orgDomainNameIdx, canonicalDomain(d.Domain))
 	delete(r.orgDomains, id)
 	return nil
 }

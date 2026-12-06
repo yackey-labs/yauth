@@ -103,6 +103,7 @@ var groups = []group{
 	{name: "org_cascade", cases: orgCascadeCases},
 	{name: "group_membership_status", cases: groupMembershipStatusCases},
 	{name: "email_identity", cases: emailIdentityCases},
+	{name: "org_domains", cases: orgDomainCases},
 }
 
 // ----- helpers -----

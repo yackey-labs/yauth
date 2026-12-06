@@ -9450,7 +9450,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Add a user to an organization (admin, idempotent)",
+        "summary": "Add a user to an organization (idempotent)",
         "tags": [
           "organizations"
         ]

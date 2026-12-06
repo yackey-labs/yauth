@@ -100,7 +100,8 @@ func (p *orgsPlugin) registerChangeMemberRole(host plugin.PluginHost, api huma.A
 		if orgID == "" || targetUserID == "" {
 			return nil, huma.Error400BadRequest("org id and user id are required")
 		}
-		if _, err := requireOrgPermission(ctx, host, orgID, au, auth.PermMembersChangeRole); err != nil {
+		caller, err := requireOrgPermission(ctx, host, orgID, au, auth.PermMembersChangeRole)
+		if err != nil {
 			return nil, err
 		}
 		req := in.Body
@@ -109,6 +110,9 @@ func (p *orgsPlugin) registerChangeMemberRole(host plugin.PluginHost, api huma.A
 		}
 		if req.Role == auth.RoleOwner {
 			return nil, huma.Error400BadRequest("use POST /organizations/{id}/transfer-ownership to promote an owner")
+		}
+		if err := requireRoleWithinKeyGrant(au, caller.grants, req.Role); err != nil {
+			return nil, err
 		}
 
 		// Look up the target membership.

@@ -206,8 +206,8 @@ func VerifiedDomainCoversEmail(ctx context.Context, lookup repo.OrganizationDoma
 	}
 	// GetOrganizationDomainByDomain is case-insensitive and returns the
 	// verified claim when there is one, so this both finds the claim and
-	// tells us which org holds it. Backends signal a miss with ErrNotFound (pgx) and some
-	// return (nil, nil); both mean "nobody has claimed it".
+	// tells us which org holds it. Backends signal a miss with ErrNotFound
+	// (pgx) and some return (nil, nil); both mean "nobody has claimed it".
 	d, err := lookup.GetOrganizationDomainByDomain(ctx, domainPart)
 	if err != nil {
 		if errors.Is(err, yautherr.ErrNotFound) {

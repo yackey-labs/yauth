@@ -9,10 +9,9 @@
 //
 // All routes require settings:write in the target org. Cross-tenant
 // isolation is enforced by gating on requireOrgPermission BEFORE any
-// domain-row lookup, and by additionally
-// asserting that any URL-supplied domain id belongs to the URL-supplied
-// org id (otherwise an admin in one org could see/modify another org's
-// domain rows just by knowing the id).
+// domain-row lookup, and by additionally asserting that any URL-supplied
+// domain id belongs to the URL-supplied org id (otherwise an admin in one
+// org could see/modify another org's domain rows just by knowing the id).
 package organizations
 
 import (
@@ -199,7 +198,8 @@ func (p *orgsPlugin) registerCreateOrgDomain(host plugin.PluginHost, api huma.AP
 			return nil, err
 		}
 		orgID := in.ID
-		if _, err := requireOrgPermission(ctx, host, orgID, au, auth.PermSettingsWrite); err != nil {
+		caller, err := requireOrgPermission(ctx, host, orgID, au, auth.PermSettingsWrite)
+		if err != nil {
 			return nil, err
 		}
 		req := in.Body
@@ -226,6 +226,11 @@ func (p *orgsPlugin) registerCreateOrgDomain(host plugin.PluginHost, api huma.AP
 		// so "owner" here is an org admin minting owners by email address.
 		if err := auth.ValidateAssignableRole(role); err != nil {
 			return nil, huma.Error400BadRequest("default_role_on_auto_join cannot be owner; use transfer-ownership")
+		}
+		if autoJoin {
+			if err := requireRoleWithinKeyGrant(au, caller.grants, role); err != nil {
+				return nil, err
+			}
 		}
 		requireVerified := true
 		if req.RequireEmailVerified != nil {
@@ -448,11 +453,13 @@ func (p *orgsPlugin) registerPatchOrgDomain(host plugin.PluginHost, api huma.API
 			return nil, err
 		}
 		orgID := in.ID
-		if _, err := requireOrgPermission(ctx, host, orgID, au, auth.PermSettingsWrite); err != nil {
+		caller, err := requireOrgPermission(ctx, host, orgID, au, auth.PermSettingsWrite)
+		if err != nil {
 			return nil, err
 		}
 		domainID := in.DID
-		if _, err := resolveDomainForOrg(ctx, host, orgID, domainID); err != nil {
+		current, err := resolveDomainForOrg(ctx, host, orgID, domainID)
+		if err != nil {
 			return nil, err
 		}
 		req := in.Body
@@ -460,6 +467,20 @@ func (p *orgsPlugin) registerPatchOrgDomain(host plugin.PluginHost, api huma.API
 		if req.DefaultRoleOnAutoJoin != nil {
 			if err := auth.ValidateAssignableRole(*req.DefaultRoleOnAutoJoin); err != nil {
 				return nil, huma.Error400BadRequest("default_role_on_auto_join cannot be owner; use transfer-ownership")
+			}
+		}
+		if req.AutoJoinOnSignup != nil || req.DefaultRoleOnAutoJoin != nil {
+			autoJoin, role := current.AutoJoinOnSignup, current.DefaultRoleOnAutoJoin
+			if req.AutoJoinOnSignup != nil {
+				autoJoin = *req.AutoJoinOnSignup
+			}
+			if req.DefaultRoleOnAutoJoin != nil {
+				role = *req.DefaultRoleOnAutoJoin
+			}
+			if autoJoin {
+				if err := requireRoleWithinKeyGrant(au, caller.grants, role); err != nil {
+					return nil, err
+				}
 			}
 		}
 		changes := domain.UpdateOrganizationDomain{

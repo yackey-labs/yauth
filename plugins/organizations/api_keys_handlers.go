@@ -26,8 +26,12 @@
 //   - Requested `permissions` must be a subset of what the caller holds.
 //   - The minted key's effective grant (its role narrowed by its
 //     permissions) must fit inside the caller's own grant, so a narrowed
-//     key cannot mint a wider one. Rotating or revoking a key is held to
-//     the same rule: rotation hands back a secret with the old key's grant.
+//     key cannot mint a wider one. Rotating is held to the same rule,
+//     because rotation hands back a secret with the old key's grant.
+//   - An org API key may hand on an application-defined scope only if its
+//     own permission list carries it, when minting or rotating.
+//   - An org API key may revoke only a key whose built-in grant fits inside
+//     its own. People with settings:write may revoke any key in the org.
 //
 // Rotation flow:
 //
@@ -250,6 +254,30 @@ func keyGrantFitsInside(grants auth.PermissionSet, role string, permissions []st
 	return true
 }
 
+// appScopeMissingFromCallerKey returns the first application-defined scope in
+// permissions that an org API key caller does not carry in its own list, or
+// "" when there is none. People are not held to this: yauth does not reason
+// about application scopes for them, and they ride through as before.
+func appScopeMissingFromCallerKey(au *domain.AuthUser, permissions []string) string {
+	if !au.Principal.IsServiceAccount() {
+		return ""
+	}
+	held := make(map[string]struct{}, len(au.Principal.Scopes))
+	for _, s := range au.Principal.Scopes {
+		held[strings.TrimSpace(s)] = struct{}{}
+	}
+	for _, p := range permissions {
+		p = strings.TrimSpace(p)
+		if p == "" || isBuiltinPermission(auth.Permission(p)) {
+			continue
+		}
+		if _, ok := held[p]; !ok {
+			return p
+		}
+	}
+	return ""
+}
+
 // isBuiltinPermission reports whether p is one of the catalogued
 // permission strings defined in auth/rbac.go.
 func isBuiltinPermission(p auth.Permission) bool {
@@ -283,9 +311,8 @@ func apiKeyGuards(api huma.API, mw *middleware.Middleware) huma.Middlewares {
 
 // handleCreateOrgAPIKey mints a new org-scoped API key.
 //
-// The freshly-generated plaintext is
-// emitted exactly once in the response `secret` field; subsequent
-// reads return metadata only.
+// The freshly-generated plaintext is emitted exactly once in the response
+// `secret` field; subsequent reads return metadata only.
 func (p *orgsPlugin) registerCreateOrgAPIKey(host plugin.PluginHost, api huma.API, mw *middleware.Middleware, prefix, prefixTag string) {
 	type output struct {
 		Body createOrgAPIKeyResponse
@@ -326,6 +353,9 @@ func (p *orgsPlugin) registerCreateOrgAPIKey(host plugin.PluginHost, api huma.AP
 		}
 		if !keyGrantFitsInside(caller.grants, derefOrEmpty(req.Role), req.Permissions) {
 			return nil, huma.Error403Forbidden("cannot mint a key with permissions you do not hold")
+		}
+		if scope := appScopeMissingFromCallerKey(au, req.Permissions); scope != "" {
+			return nil, huma.Error403Forbidden("cannot grant permission '" + scope + "' — the calling key does not hold it")
 		}
 
 		var expiresAt *time.Time
@@ -478,8 +508,8 @@ func (p *orgsPlugin) registerDeleteOrgAPIKey(host plugin.PluginHost, api huma.AP
 			}
 			return nil, huma.Error500InternalServerError("unable to look up api key")
 		}
-		if !keyGrantFitsInside(caller.grants, derefOrEmpty(target.Role), auth.DecodeScopes(target.Scopes)) {
-			return nil, huma.Error403Forbidden("cannot revoke a key with permissions you do not hold")
+		if au.Principal.IsServiceAccount() && !keyGrantFitsInside(caller.grants, derefOrEmpty(target.Role), auth.DecodeScopes(target.Scopes)) {
+			return nil, huma.Error403Forbidden("an API key cannot revoke a key with permissions it does not hold")
 		}
 		if err := host.Repo().DeleteAPIKey(ctx, keyID); err != nil {
 			if errors.Is(err, yautherr.ErrNotFound) {
@@ -538,8 +568,12 @@ func (p *orgsPlugin) registerRotateOrgAPIKey(host plugin.PluginHost, api huma.AP
 			}
 			return nil, huma.Error500InternalServerError("unable to look up api key")
 		}
-		if !keyGrantFitsInside(caller.grants, derefOrEmpty(old.Role), auth.DecodeScopes(old.Scopes)) {
+		oldScopes := auth.DecodeScopes(old.Scopes)
+		if !keyGrantFitsInside(caller.grants, derefOrEmpty(old.Role), oldScopes) {
 			return nil, huma.Error403Forbidden("cannot rotate a key with permissions you do not hold")
+		}
+		if scope := appScopeMissingFromCallerKey(au, oldScopes); scope != "" {
+			return nil, huma.Error403Forbidden("cannot rotate a key holding '" + scope + "' — the calling key does not hold it")
 		}
 		now := time.Now().UTC()
 		// Rotation copies the old key's LIMITS forward, and an expiry is

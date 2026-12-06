@@ -216,20 +216,47 @@ func requireOrgPermission(ctx context.Context, host plugin.PluginHost, orgID str
 }
 
 // requireOrgRead admits any member of orgID, and additionally requires an org
-// API key to hold perm. People keep reading with any role, custom roles
-// included, as before; a key reads only what its role and permission list
-// cover. A key minted with neither (the shape of keys minted before either
-// control existed) keeps the membership-only reads it always had.
+// API key that carries a permission list to hold perm. People keep reading
+// with any role, custom roles included, and so does a key with no list: it
+// reads exactly as a person with its role would, as it always has. Only a key
+// an operator narrowed with a list is held to it.
 func requireOrgRead(ctx context.Context, host plugin.PluginHost, orgID string, au *domain.AuthUser, perm auth.Permission) error {
 	m, err := requireOrgMember(ctx, host, orgID, au)
 	if err != nil {
 		return err
 	}
-	if !au.Principal.IsServiceAccount() || auth.KeyIsUnrestricted(m.Role, au.Principal.Scopes) {
+	if !au.Principal.IsServiceAccount() || !keyHasPermissionList(au.Principal.Scopes) {
 		return nil
 	}
 	if !middleware.MembershipGrants(au, m).Has(perm) {
 		return huma.Error403Forbidden("organization permission " + string(perm) + " required")
+	}
+	return nil
+}
+
+func keyHasPermissionList(scopes []string) bool {
+	for _, s := range scopes {
+		if strings.TrimSpace(s) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// requireRoleWithinKeyGrant refuses an org API key that would hand out role
+// when the role carries a built-in permission the key itself does not hold.
+// Inviting, enrolling or re-roling someone as admin is minting an admin, so a
+// key narrowed to members:invite must not be able to do it. People are not
+// held to this: an admin may assign billing_admin, whose billing permissions
+// the admin role lacks, as before.
+func requireRoleWithinKeyGrant(au *domain.AuthUser, grants auth.PermissionSet, role string) error {
+	if !au.Principal.IsServiceAccount() {
+		return nil
+	}
+	for p := range auth.DefaultPermissions(role) {
+		if !grants.Has(p) {
+			return huma.Error403Forbidden("an API key cannot assign the " + role + " role: it grants " + string(p) + ", which the key does not hold")
+		}
 	}
 	return nil
 }
@@ -678,7 +705,7 @@ func (p *orgsPlugin) registerAddMember(host plugin.PluginHost, api huma.API, mw 
 		OperationID:   "organizations-add-member",
 		Method:        http.MethodPost,
 		Path:          prefix + "/organizations/{id}/members",
-		Summary:       "Add a user to an organization (admin, idempotent)",
+		Summary:       "Add a user to an organization (idempotent)",
 		Description:   "Directly enrolls an existing user as a member — no invitation round-trip. Caller must hold members:invite in the organization or be an install-wide admin. Unless the caller is an install-wide admin, the organization must hold a VERIFIED domain covering the target's email address (or the deployment must set plugins.organizations.allow_direct_member_enrollment); otherwise 403 — use POST /organizations/{id}/invitations, which the target consents to. Idempotent: enrolling an existing member returns 200 with the current membership untouched (role is NOT changed; use the role endpoint).",
 		Tags:          []string{"organizations"},
 		Security:      []map[string][]string{{"sessionCookie": {}}},
@@ -709,7 +736,8 @@ func (p *orgsPlugin) registerAddMember(host plugin.PluginHost, api huma.API, mw 
 		if err != nil && !errors.Is(err, yautherr.ErrForbidden) && !errors.Is(err, yautherr.ErrUnauthorized) {
 			return nil, huma.Error500InternalServerError("membership lookup failed")
 		}
-		isOrgAdmin := caller != nil && middleware.MembershipGrants(au, caller).Has(auth.PermMembersInvite)
+		callerGrants := middleware.MembershipGrants(au, caller)
+		isOrgAdmin := caller != nil && callerGrants.Has(auth.PermMembersInvite)
 		// The install-wide admin escape hatch is for HUMANS only. On a
 		// service-account principal au.User is the human who minted the key,
 		// so au.User.Role is THEIR global role — honouring it here would let
@@ -718,7 +746,10 @@ func (p *orgsPlugin) registerAddMember(host plugin.PluginHost, api huma.API, mw 
 		// elsewhere.
 		isInstallAdmin := !au.Principal.IsServiceAccount() && au.User.Role == auth.RoleAdmin
 		if !isOrgAdmin && !isInstallAdmin {
-			return nil, huma.Error403Forbidden("organization admin role required")
+			return nil, huma.Error403Forbidden("organization permission " + string(auth.PermMembersInvite) + " required")
+		}
+		if err := requireRoleWithinKeyGrant(au, callerGrants, role); err != nil {
+			return nil, err
 		}
 
 		// The org must exist (an install-wide admin bypasses the membership
@@ -846,7 +877,8 @@ func (p *orgsPlugin) registerCreateInvitation(host plugin.PluginHost, api huma.A
 			return nil, err
 		}
 		id := in.ID
-		if _, err := requireOrgPermission(ctx, host, id, au, auth.PermMembersInvite); err != nil {
+		caller, err := requireOrgPermission(ctx, host, id, au, auth.PermMembersInvite)
+		if err != nil {
 			return nil, err
 		}
 		req := in.Body
@@ -863,6 +895,9 @@ func (p *orgsPlugin) registerCreateInvitation(host plugin.PluginHost, api huma.A
 		// colluding address as one.
 		if err := auth.ValidateAssignableRole(role); err != nil {
 			return nil, huma.Error400BadRequest("use POST /organizations/{id}/transfer-ownership to set an owner")
+		}
+		if err := requireRoleWithinKeyGrant(au, caller.grants, role); err != nil {
+			return nil, err
 		}
 		token, tokenHash, err := generateInvitationToken()
 		if err != nil {

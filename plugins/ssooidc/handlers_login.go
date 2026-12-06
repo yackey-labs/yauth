@@ -724,11 +724,12 @@ func (p *ssoOIDCPlugin) resolveOrJITUser(ctx context.Context, host plugin.Plugin
 		// with unverified addresses lets an attacker register
 		// victim@corp.example there and be bound to the victim's existing
 		// yauth account, password and all. Refuse the adoption unless the IdP
-		// says it verified the address. Creating a NEW user from an unverified
-		// address takes over nothing and is not gated on this claim (the
-		// address is stored with email_verified=false); it is gated instead on
-		// the connection vouching for the address, below.
-		if !emailVerified {
+		// says it verified the address, or the connection belongs to an org
+		// that has proved by DNS it owns the address's domain: such an org's
+		// directory is the authority on its own addresses whether or not its
+		// IdP sends email_verified. An install-wide connection has no such
+		// proof, so its IdP's word is all there is.
+		if !emailVerified && !orgOwnsAddress(ctx, host, conn, existing.Email) {
 			return "", false, errUnverifiedEmail
 		}
 		if existing.Banned {
@@ -764,7 +765,7 @@ func (p *ssoOIDCPlugin) resolveOrJITUser(ctx context.Context, host plugin.Plugin
 			ID:            uuid.NewString(),
 			Email:         email,
 			DisplayName:   displayName,
-			EmailVerified: emailVerified,
+			EmailVerified: emailVerified || conn.OrganizationID != "",
 			Role:          "user",
 			CreatedAt:     now,
 			UpdatedAt:     now,
@@ -795,6 +796,16 @@ func (p *ssoOIDCPlugin) resolveOrJITUser(ctx context.Context, host plugin.Plugin
 		return ident.UserID, false, nil
 	}
 	return userID, isNew, nil
+}
+
+// orgOwnsAddress reports whether conn belongs to an org that has verified by
+// DNS the domain email sits under. Lookup errors count as no.
+func orgOwnsAddress(ctx context.Context, host plugin.PluginHost, conn *domain.SsoConnection, email string) bool {
+	if conn == nil || conn.OrganizationID == "" {
+		return false
+	}
+	ok, err := auth.VerifiedDomainCoversEmail(ctx, host.Repo(), conn.OrganizationID, email)
+	return err == nil && ok
 }
 
 // upsertMembership creates a membership in (orgID, userID) with the

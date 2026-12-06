@@ -25,6 +25,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/yackey-labs/yauth/auth"
 	"github.com/yackey-labs/yauth/domain"
 	"github.com/yackey-labs/yauth/repo"
 	"github.com/yackey-labs/yauth/yautherr"
@@ -158,10 +159,11 @@ func TestSsoCallback_AdoptsOnVerifiedEmail(t *testing.T) {
 	}
 }
 
-// The create-new-user branch is deliberately untouched: an unverified address
-// takes over nothing when no account exists here, and it must land with
-// email_verified=false rather than inheriting the IdP's word.
-func TestSsoCallback_UnverifiedEmailStillJITsANewUser(t *testing.T) {
+// An org that has proved by DNS it owns the address's domain is the authority
+// on that address whether or not its IdP sends email_verified (Entra, for one,
+// does not). Storing the account unverified would let any later password reset
+// or magic link remove its SSO link as if a squatter had made it.
+func TestSsoCallback_OrgThatOwnsTheDomainJITsAVerifiedAccountWhateverTheIdPSays(t *testing.T) {
 	const email = "newcomer@corp.example"
 	_, srv, r, conn, idp := setupForLogin(t)
 	verifyDomainFor(t, r, conn.OrganizationID, "corp.example")
@@ -183,11 +185,89 @@ func TestSsoCallback_UnverifiedEmailStillJITsANewUser(t *testing.T) {
 	if err != nil || u == nil {
 		t.Fatalf("expected a JIT user, got %v", err)
 	}
-	if u.EmailVerified {
-		t.Errorf("an unverified provider address must not land as email_verified=true")
+	if !u.EmailVerified {
+		t.Errorf("an account created by an org that owns the address's domain must land as email_verified=true")
 	}
 	if ident := ssoLinkFor(t, r, idp, "newcomer-sub-1"); ident == nil {
 		t.Fatalf("JIT user was not linked")
+	}
+}
+
+// An install-wide connection has no domain proof behind it, so an IdP that says
+// it did not verify the address still creates an unverified account.
+func TestSsoCallback_GlobalConnectionStoresAnAddressItsIdPDidNotVerifyAsUnverified(t *testing.T) {
+	const email = "newcomer@elsewhere.example"
+	p, srv, r, _, idp := setupForLogin(t)
+	globalConn, err := SeedConnection(context.Background(), r, p.cfg.EncryptionKey, SeedConnectionInput{
+		Name: "Global IdP", JitProvisioningEnabled: true,
+		OIDC: OidcConnectionConfig{DiscoveryURL: idp.issuer + "/.well-known/openid-configuration", ClientID: "rp-1", ClientSecret: "rp-secret"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	idp.emailUnverified = true
+	idp.overrideEmail = email
+	idp.overrideExtraSub = "global-newcomer-sub"
+
+	state, nonce := beginLoginConn(t, srv, globalConn.ID)
+	idp.overrideNonce = nonce
+	resp := callback(t, srv, state)
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("JIT through an install-wide connection was refused: %d %s", resp.StatusCode, body)
+	}
+	u, err := r.GetUserByEmail(context.Background(), email)
+	if err != nil || u == nil {
+		t.Fatalf("expected a JIT user, got %v", err)
+	}
+	if u.EmailVerified {
+		t.Error("an install-wide IdP's unverified address must not land as email_verified=true")
+	}
+}
+
+// An account a domain-owning org's connection created before it stored such
+// accounts as verified loses its SSO link when its mailbox is claimed. The
+// connection must be able to link it again even though its IdP does not send
+// email_verified.
+func TestSsoCallback_OrgThatOwnsTheDomainRelinksAnAccountAfterItsMailboxIsClaimed(t *testing.T) {
+	const email = "longtime@corp.example"
+	_, srv, r, conn, idp := setupForLogin(t)
+	verifyDomainFor(t, r, conn.OrganizationID, "corp.example")
+	ctx := context.Background()
+	now := time.Now().UTC()
+	u, err := r.CreateUser(ctx, domain.NewUser{ID: uuid.NewString(), Email: email, Role: "user", CreatedAt: now, UpdatedAt: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.CreateExternalIdentity(ctx, domain.NewExternalIdentity{
+		ID: uuid.NewString(), UserID: u.ID, Provider: "oidc:" + IssuerKeyFromDiscoveryURL(idp.issuer+"/.well-known/openid-configuration"),
+		ExternalID: "longtime-sub", LinkedAt: now, LastLoginAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := auth.ClaimUnverifiedAccount(ctx, r, &u, auth.InboxProofTakeover); err != nil {
+		t.Fatal(err)
+	}
+	if ssoLinkFor(t, r, idp, "longtime-sub") != nil {
+		t.Fatal("precondition: the claim removes the SSO link")
+	}
+
+	idp.emailUnverified = true
+	idp.overrideEmail = email
+	idp.overrideExtraSub = "longtime-sub"
+	state, nonce := beginLogin(t, srv, "acme")
+	idp.overrideNonce = nonce
+	resp := callback(t, srv, state)
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("the org that owns the domain could not sign its user in again: %d %s", resp.StatusCode, body)
+	}
+	if ident := ssoLinkFor(t, r, idp, "longtime-sub"); ident == nil || ident.UserID != u.ID {
+		t.Fatalf("the account was not linked again: %+v", ident)
 	}
 }
 

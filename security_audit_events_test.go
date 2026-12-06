@@ -296,7 +296,8 @@ func TestAudit_LoginAttempt_RecordedOnlyWhenBlocked(t *testing.T) {
 }
 
 // A login.attempt whose handler errored refuses the sign-in just as a Block
-// does, so it is the same case: nothing else records the refusal.
+// does, so it is the same case: nothing else records the refusal, and the
+// row says it was a refusal.
 func TestAudit_LoginAttemptRefusedOnHandlerError_IsRecorded(t *testing.T) {
 	listener := &erroringListener{on: events.EventLoginAttempt}
 	env := newAuditEnv(t, listener)
@@ -315,7 +316,83 @@ func TestAudit_LoginAttemptRefusedOnHandlerError_IsRecorded(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("a login.attempt refused on a handler error must be recorded, got %d rows", len(rows))
 	}
-	if m := meta(t, rows[0]); m["handler_error"] == nil {
+	assertRecordedAsUndecided(t, meta(t, rows[0]))
+}
+
+// A login.succeeded whose handler errored was refused with a 500. Its row
+// must not read like a finished login.
+func TestAudit_LoginSucceededRefusedOnHandlerError_RecordsTheBlock(t *testing.T) {
+	listener := &erroringListener{on: events.EventLoginSucceeded}
+	env := newAuditEnv(t, listener)
+	env.register(t, "jun@example.test")
+
+	listener.armed.Store(true)
+	res := env.post(t, "/api/auth/login", map[string]any{
+		"email": "jun@example.test", "password": auditTestPassword,
+	})
+	res.Body.Close()
+	if res.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("login: %d, want 500", res.StatusCode)
+	}
+
+	rows := env.rows(t, string(events.EventLoginSucceeded))
+	if len(rows) != 1 {
+		t.Fatalf("want 1 login.succeeded row, got %d", len(rows))
+	}
+	assertRecordedAsUndecided(t, meta(t, rows[0]))
+}
+
+// A handler that refuses with its own status and also errors keeps that
+// status in the row, as it does on the wire.
+func TestAudit_HandlerRefusalWithAnError_RecordsTheHandlersStatus(t *testing.T) {
+	listener := &erroringListener{
+		on:       events.EventLoginAttempt,
+		decision: events.Block(http.StatusUnauthorized, "invalid email or password"),
+	}
+	env := newAuditEnv(t, listener)
+	env.register(t, "kai@example.test")
+
+	listener.armed.Store(true)
+	res := env.post(t, "/api/auth/login", map[string]any{
+		"email": "kai@example.test", "password": auditTestPassword,
+	})
+	res.Body.Close()
+
+	rows := env.rows(t, string(events.EventLoginAttempt))
+	if len(rows) != 1 {
+		t.Fatalf("want 1 login.attempt row, got %d", len(rows))
+	}
+	m := meta(t, rows[0])
+	if m["decision"] != "block" || m["block_status"] != float64(http.StatusUnauthorized) || m["handler_error"] == nil {
+		t.Fatalf("want decision block, block_status 401 and handler_error, got %v", m)
+	}
+}
+
+// An observer-only event whose handler errored went ahead, so its row keeps
+// no decision: only the sign-in events are refused on a handler error.
+func TestAudit_ObserverEventHandlerError_RecordsNoDecision(t *testing.T) {
+	listener := &erroringListener{on: events.EventLogout}
+	env := newAuditEnv(t, listener)
+
+	listener.armed.Store(true)
+	uid := "user-1"
+	_, _ = env.ya.Emit(context.Background(), events.AuthEvent{Type: events.EventLogout, UserID: &uid})
+
+	rows := env.rows(t, string(events.EventLogout))
+	if len(rows) != 1 {
+		t.Fatalf("want 1 logout row, got %d", len(rows))
+	}
+	if m := meta(t, rows[0]); m["decision"] != nil || m["handler_error"] == nil {
+		t.Fatalf("want handler_error and no decision, got %v", m)
+	}
+}
+
+func assertRecordedAsUndecided(t *testing.T, m map[string]any) {
+	t.Helper()
+	if m["decision"] != "block" || m["block_status"] != float64(http.StatusInternalServerError) {
+		t.Fatalf("a sign-in refused on a handler error must be recorded as a 500 block, got %v", m)
+	}
+	if m["handler_error"] == nil {
 		t.Fatalf("the row does not say a handler failed: %v", m)
 	}
 }

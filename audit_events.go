@@ -102,13 +102,28 @@ var sensitiveMetaKeyFragments = []string{
 	"token",
 }
 
+// signInOutcome is the decision yauth's sign-in routes act on, which is
+// what the audit row records: on login.attempt and login.succeeded a handler
+// error refuses the sign-in (see plugin.EmitFailClosed), so unless the
+// handler already refused, the row says events.Undecided(). Every other
+// event went ahead whatever its handlers returned.
+func signInOutcome(ev events.AuthEvent, dec events.Decision, handlerErr error) events.Decision {
+	if handlerErr == nil || dec.Kind == events.DecisionKindBlock {
+		return dec
+	}
+	if ev.Type == events.EventLoginAttempt || ev.Type == events.EventLoginSucceeded {
+		return events.Undecided()
+	}
+	return dec
+}
+
 // auditableEvent reports whether ev should produce an audit row given the
 // decision the pipeline reached. See the package comment for the reasoning.
-func auditableEvent(ev events.AuthEvent, dec events.Decision, handlerErr error) bool {
+func auditableEvent(ev events.AuthEvent, dec events.Decision) bool {
 	if ev.Type != events.EventLoginAttempt {
 		return true
 	}
-	return dec.Kind == events.DecisionKindBlock || handlerErr != nil
+	return dec.Kind == events.DecisionKindBlock
 }
 
 // recordAuthAudit writes the audit row for an emitted event and notifies
@@ -116,7 +131,7 @@ func auditableEvent(ev events.AuthEvent, dec events.Decision, handlerErr error) 
 // audit-log failure must not turn a successful login into a 500. Failures
 // are logged at WARN, which is the signal an operator alerts on.
 func (y *YAuth) recordAuthAudit(ctx context.Context, ev events.AuthEvent, dec events.Decision, handlerErr error) {
-	if y == nil || y.repo == nil || !auditableEvent(ev, dec, handlerErr) {
+	if y == nil || y.repo == nil || !auditableEvent(ev, dec) {
 		return
 	}
 

@@ -391,7 +391,8 @@ func (y *YAuth) Config() YAuthConfig { return y.cfg }
 //
 // Emit also writes the event's audit-log row — see audit_events.go. That
 // happens AFTER the pipeline and whatever the decision, so a login a gate
-// refused is recorded as refused rather than not at all, and so every
+// refused, or one refused because a handler errored, is recorded as refused
+// rather than not at all or as a success, and so every
 // credential plugin is covered by the single choke point they all already
 // pass through.
 func (y *YAuth) Emit(ctx context.Context, event events.AuthEvent) (events.Decision, error) {
@@ -399,7 +400,7 @@ func (y *YAuth) Emit(ctx context.Context, event events.AuthEvent) (events.Decisi
 		event.Timestamp = time.Now().UTC()
 	}
 	dec, err := y.dispatchEvent(ctx, event)
-	y.recordAuthAudit(ctx, event, dec, err)
+	y.recordAuthAudit(ctx, event, signInOutcome(event, dec, err), err)
 	return dec, err
 }
 

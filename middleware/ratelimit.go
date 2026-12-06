@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
@@ -111,13 +112,20 @@ func noteRateLimitError(name string, err error) {
 // on it handed the whole internet ONE shared bucket: any single client
 // could exhaust it for everybody else, and an attacker's own budget was
 // whatever happened to be left in it.
+//
+// An IPv6 client is counted by its /64, not its full address: a single
+// subscriber is routinely handed a whole /64 and can rotate through it at
+// will, so per-address buckets gave one client an unbounded supply of fresh
+// ones. IPv4 clients are still counted per address. The grouping applies to
+// the bucket key only; audit rows, sessions and IP binding see the full
+// address.
 func RateLimit(r repo.RateLimitRepository, name string, max int, window time.Duration) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		if r == nil || max <= 0 || window <= 0 {
 			return next
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			key := name + ":" + clientIP(req)
+			key := name + ":" + rateLimitSubject(clientIP(req))
 			// Wrap the rate-limit check in an INTERNAL span derived from the
 			// request context so the UpsertRateLimit SQL nests under a named
 			// yauth.ratelimit span instead of appearing bare. No-op under the
@@ -155,4 +163,15 @@ func RateLimit(r repo.RateLimitRepository, name string, max int, window time.Dur
 			next.ServeHTTP(w, req)
 		})
 	}
+}
+
+// rateLimitSubject is the part of the rate-limit key that identifies the
+// client: the /64 for an IPv6 address, the address itself for IPv4, and the
+// input unchanged when it is not an address at all.
+func rateLimitSubject(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil || !a.Is6() {
+		return ip
+	}
+	return netip.PrefixFrom(a.WithZone(""), 64).Masked().String()
 }

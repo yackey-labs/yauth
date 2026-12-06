@@ -143,12 +143,15 @@ func containsAddr(prefixes []netip.Prefix, addr netip.Addr) bool {
 //     are ignored, so a direct client cannot name itself.
 //  3. Otherwise consume X-Forwarded-For right-to-left (the rightmost entry
 //     was appended by the closest proxy and is the most trustworthy) and
-//     return the first entry that is not itself a trusted proxy.
+//     return the first entry that is not itself a trusted proxy. Several
+//     X-Forwarded-For lines are read as one list in order (RFC 9110 §5.3),
+//     so a proxy that adds its own line cannot be outvoted by a client's.
 //  4. If every hop in the chain is trusted, the leftmost entry is the
 //     client — this is the case for an all-private deployment, and it is
 //     also what [TrustedProxiesAll] degrades to, which is exactly the old
 //     unconditional behaviour.
-//  5. With no X-Forwarded-For, X-Real-IP is honoured from a trusted peer.
+//  5. With no X-Forwarded-For, X-Real-IP is honoured from a trusted peer,
+//     but only when it carries exactly one address.
 //
 // Unparseable X-Forwarded-For entries are skipped rather than returned, so
 // junk in the header can never reach an audit row. The result is the
@@ -173,7 +176,7 @@ func (t TrustedProxies) ClientIP(r *http.Request) string {
 		return peer.String()
 	}
 
-	if xff := r.Header.Get("X-Forwarded-For"); strings.TrimSpace(xff) != "" {
+	if xff := strings.Join(r.Header.Values("X-Forwarded-For"), ","); strings.TrimSpace(xff) != "" {
 		parts := strings.Split(xff, ",")
 		var leftmost string
 		found := false
@@ -195,12 +198,21 @@ func (t TrustedProxies) ClientIP(r *http.Request) string {
 		return peer.String()
 	}
 
-	if v := r.Header.Get("X-Real-IP"); strings.TrimSpace(v) != "" {
-		if a, ok := parseForwardedAddr(v); ok {
-			return a.String()
-		}
+	if a, ok := singleRealIP(r.Header); ok {
+		return a.String()
 	}
 	return peer.String()
+}
+
+// singleRealIP returns X-Real-IP's address when the header holds exactly one.
+// It is a single-address header, so several values (more than one line, or a
+// comma list) mean at least one came from the client, and none is believed.
+func singleRealIP(h http.Header) (netip.Addr, bool) {
+	vals := h.Values("X-Real-IP")
+	if len(vals) != 1 || strings.Contains(vals[0], ",") {
+		return netip.Addr{}, false
+	}
+	return parseForwardedAddr(vals[0])
 }
 
 // hostOnly strips the port from a host:port pair, tolerating a bare host and

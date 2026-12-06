@@ -87,8 +87,10 @@ const CrossSiteNavigationDetail = "refused: this action must be started from a p
 //	c. GET / HEAD / OPTIONS         -> allow (not a state change)
 //	d. Sec-Fetch-Site says same-origin / same-site / none -> allow
 //	e. no Sec-Fetch-Site AND no Origin -> allow (not a browser)
-//	f. Origin's host == r.Host      -> allow (same origin, old browser)
-//	f2. Origin's host == Config.SelfOrigin's host -> allow (proxied/SSR)
+//	f. no Sec-Fetch-Site and Origin's host == r.Host -> allow (same origin,
+//	   old browser)
+//	f2. Origin == Config.SelfOrigin -> allow (proxied/SSR); host only when
+//	   there is no Sec-Fetch-Site, scheme and host when there is
 //	g. Origin on the effective allow-list -> allow
 //	h. otherwise refuse.
 //
@@ -152,22 +154,29 @@ func RefuseCrossSiteWrite(cfg Config, r *http.Request, au *domain.AuthUser) bool
 
 	originHost := hostOfOrigin(origin)
 
-	// (f) Origin echoes the host this request was addressed to. This is the
-	// pre-Fetch-Metadata browser making a same-origin POST. Compare the HOST
-	// only and ignore the scheme: behind a TLS-terminating proxy r.TLS is nil
-	// and the scheme is unknowable from here — the same reasoning
-	// security_headers.go already applies to HSTS.
-	if originHost != "" && originHost == strings.ToLower(r.Host) {
-		return false
-	}
-
-	// (f2) Origin matches the deployment's own BaseURL. Two first-party
-	// callers land here and would otherwise be refused by (f): a proxy that
-	// rewrites Host to an upstream name, and an SSR/BFF that forwards the
-	// browser's request verbatim — httputil.ReverseProxy forwards Origin —
-	// together with the session cookie. Host-only comparison again, for the
-	// same reason as (f).
-	if originHost != "" && originHost == hostOfOrigin(cfg.SelfOrigin) {
+	if secFetchSite == "" {
+		// (f) Origin echoes the host this request was addressed to. This is
+		// the pre-Fetch-Metadata browser making a same-origin POST. Compare
+		// the HOST only and ignore the scheme: behind a TLS-terminating proxy
+		// r.TLS is nil and the scheme is unknowable from here — the same
+		// reasoning security_headers.go already applies to HSTS.
+		if originHost != "" && originHost == strings.ToLower(r.Host) {
+			return false
+		}
+		// (f2) Origin matches the deployment's own BaseURL. Two first-party
+		// callers land here and would otherwise be refused by (f): a proxy
+		// that rewrites Host to an upstream name, and an SSR/BFF that
+		// forwards the browser's request verbatim — httputil.ReverseProxy
+		// forwards Origin — together with the session cookie. Host-only
+		// comparison again, for the same reason as (f).
+		if originHost != "" && originHost == hostOfOrigin(cfg.SelfOrigin) {
+			return false
+		}
+	} else if self := serializedOrigin(cfg.SelfOrigin); self != "" && serializedOrigin(origin) == self {
+		// (f2) with Fetch Metadata. The browser compares schemes, so a
+		// same-host Origin it still calls cross-site is a page served over
+		// the other scheme (an http page on our https host). Only the
+		// deployment's exact origin is first-party here; (f) does not apply.
 		return false
 	}
 
@@ -290,6 +299,19 @@ func crossSiteOriginAllowed(cfg Config, origin string) bool {
 		}
 	}
 	return false
+}
+
+// serializedOrigin returns the lowercased scheme://host[:port] of origin, or
+// "" when it has none, as [hostOfOrigin] does for the host alone.
+func serializedOrigin(origin string) string {
+	if origin == "" {
+		return ""
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
 }
 
 // hostOfOrigin returns the lowercased host[:port] of a serialized origin, or

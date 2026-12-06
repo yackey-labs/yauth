@@ -11,9 +11,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/lestrrat-go/jwx/v3/jwa"
-	"github.com/lestrrat-go/jwx/v3/jwt"
-
 	yauth "github.com/yackey-labs/yauth"
 	"github.com/yackey-labs/yauth/domain"
 	"github.com/yackey-labs/yauth/plugins/apikey"
@@ -22,26 +19,32 @@ import (
 	"github.com/yackey-labs/yauth/repo/memrepo"
 )
 
-// signFederationRequest signs a guided-federation request (a software_statement
-// with a return_uri) with the peer's key.
+// opIssuer is the issuer opServerWithAdmin runs as, and therefore the audience
+// a federation_request for it must name.
+const opIssuer = "http://op.test"
+
+// federationRequestClaims is a well-formed guided-federation request for
+// opServerWithAdmin.
+func federationRequestClaims(iss, returnURI string, redirectURIs []string) map[string]any {
+	now := time.Now()
+	return map[string]any{
+		"iss":           iss,
+		"aud":           []string{opIssuer},
+		"iat":           now.Unix(),
+		"exp":           now.Add(10 * time.Minute).Unix(),
+		"jti":           uuid.NewString(),
+		"token_use":     "federation_request",
+		"redirect_uris": redirectURIs,
+		"client_name":   "Peer App",
+		"scope":         "openid email profile groups",
+		"return_uri":    returnURI,
+	}
+}
+
+// signFederationRequest signs a guided-federation request with the peer's key.
 func (p *peerIssuer) signFederationRequest(t *testing.T, iss, returnURI string, redirectURIs []string) string {
 	t.Helper()
-	now := time.Now()
-	tok, err := jwt.NewBuilder().
-		Issuer(iss).IssuedAt(now).Expiration(now.Add(10*time.Minute)).
-		Claim("redirect_uris", redirectURIs).
-		Claim("client_name", "Peer App").
-		Claim("scope", "openid email profile groups").
-		Claim("return_uri", returnURI).
-		Build()
-	if err != nil {
-		t.Fatal(err)
-	}
-	signed, err := jwt.Sign(tok, jwt.WithKey(jwa.RS256(), p.key))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(signed)
+	return p.signClaims(t, federationRequestClaims(iss, returnURI, redirectURIs))
 }
 
 // opServerWithAdmin builds an OP (DCR + handshake routes) with an admin api-key.
@@ -67,7 +70,7 @@ func opServerWithAdmin(t *testing.T) (*httptest.Server, string) {
 		WithJWTSecret([]byte("test-only-jwt-secret-please-change-32b")).
 		WithPlugin(bearer.New(bearer.Config{})).
 		WithPlugin(apikey.New(apikey.Config{})).
-		WithPlugin(oauth2server.New(oauth2server.Config{Issuer: "http://op.test", BasePath: "/api/auth", DCREnabled: true, AllowPrivateNetworkJWKSURI: true})).
+		WithPlugin(oauth2server.New(oauth2server.Config{Issuer: opIssuer, BasePath: "/api/auth", DCREnabled: true, AllowPrivateNetworkJWKSURI: true})).
 		Build()
 	if err != nil {
 		t.Fatal(err)

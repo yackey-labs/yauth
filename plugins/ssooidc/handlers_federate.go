@@ -100,7 +100,7 @@ func (p *ssoOIDCPlugin) registerFederate(host plugin.PluginHost, api huma.API, m
 		// Prefer keyless issuer trust: sign a software_statement with our own key.
 		var stmt string
 		if signer := host.JWTSigner(); signer != nil && strings.TrimSpace(p.cfg.SelfIssuer) != "" {
-			s, serr := SignSoftwareStatement(signer, p.cfg.SelfIssuer, []string{redirect}, appName, strings.Join(scopes, " "), 5*time.Minute)
+			s, serr := SignSoftwareStatement(signer, p.cfg.SelfIssuer, IssuerFromDiscoveryURL(req.DiscoveryURL), []string{redirect}, appName, strings.Join(scopes, " "), 5*time.Minute)
 			if serr != nil {
 				return nil, huma.Error500InternalServerError("sign software_statement failed")
 			}

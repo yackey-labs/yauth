@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/lestrrat-go/jwx/v3/jwa"
 	"github.com/lestrrat-go/jwx/v3/jwk"
 	"github.com/lestrrat-go/jwx/v3/jwt"
@@ -60,19 +61,40 @@ func newPeerIssuer(t *testing.T) *peerIssuer {
 	return &peerIssuer{srv: srv, key: key}
 }
 
+// trustedDCRIssuer is the issuer trustedDCRServer runs as, and therefore the
+// audience a software_statement for it must name.
+const trustedDCRIssuer = "http://idp.test"
+
+// statementClaims is a well-formed software_statement for trustedDCRServer.
+// Tests that probe one property copy it and change or delete that claim.
+func statementClaims(iss string, redirectURIs []string) map[string]any {
+	now := time.Now()
+	return map[string]any{
+		"iss":           iss,
+		"aud":           []string{trustedDCRIssuer},
+		"iat":           now.Unix(),
+		"exp":           now.Add(5 * time.Minute).Unix(),
+		"jti":           uuid.NewString(),
+		"token_use":     "software_statement",
+		"redirect_uris": redirectURIs,
+		"client_name":   "Peer App",
+		"scope":         "openid email",
+	}
+}
+
 func (p *peerIssuer) sign(t *testing.T, iss string, redirectURIs []string) string {
 	t.Helper()
-	now := time.Now()
-	tok, err := jwt.NewBuilder().
-		Issuer(iss).
-		IssuedAt(now).
-		Expiration(now.Add(5*time.Minute)).
-		Claim("redirect_uris", redirectURIs).
-		Claim("client_name", "Peer App").
-		Claim("scope", "openid email").
-		Build()
-	if err != nil {
-		t.Fatal(err)
+	return p.signClaims(t, statementClaims(iss, redirectURIs))
+}
+
+// signClaims signs exactly the given claim set with the peer's key.
+func (p *peerIssuer) signClaims(t *testing.T, claims map[string]any) string {
+	t.Helper()
+	tok := jwt.New()
+	for k, v := range claims {
+		if err := tok.Set(k, v); err != nil {
+			t.Fatalf("set %s: %v", k, err)
+		}
 	}
 	signed, err := jwt.Sign(tok, jwt.WithKey(jwa.RS256(), p.key))
 	if err != nil {
@@ -89,7 +111,7 @@ func trustedDCRServer(t *testing.T, trusted []string) (*httptest.Server, *memrep
 		WithJWTSecret([]byte("test-only-jwt-secret-please-change-32b")).
 		WithPlugin(bearer.New(bearer.Config{})).
 		WithPlugin(oauth2server.New(oauth2server.Config{
-			Issuer:                     "http://idp.test",
+			Issuer:                     trustedDCRIssuer,
 			BasePath:                   "/api/auth",
 			DCREnabled:                 true,
 			DCRTrustedIssuers:          trusted,

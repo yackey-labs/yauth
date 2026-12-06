@@ -65,7 +65,7 @@ oauth2server.Config{ DCRTrustedIssuers: []string{"https://app/api/auth"},
 // so the OP can fetch the RP's JWKS; the RP must be serving before it federates.
 ssooidc.Federate(ctx, repo, encKey, ssooidc.FederateInput{
     DiscoveryURL:      "https://idp/.well-known/openid-configuration",
-    SoftwareStatement: stmt,                 // ssooidc.SignSoftwareStatement(signer, issuer, redirectURIs, appName, scope, ttl)
+    SoftwareStatement: stmt,                 // ssooidc.SignSoftwareStatement(signer, issuer, idpIssuer, redirectURIs, appName, scope, ttl)
     OrganizationID:    anchorOrgID,
     ConnectionName:    "tiny-idp",            // local name (the IdP)
     ClientName:        "My App",              // our name in the IdP's launcher
@@ -75,6 +75,25 @@ ssooidc.Federate(ctx, repo, encKey, ssooidc.FederateInput{
     GroupToRole: map[string]string{"platform-admins": "owner"},
 })
 ```
+
+What the OP accepts as a statement. The OP verifies the signature, then
+requires:
+
+- `token_use: "software_statement"` (`"federation_request"` for the guided
+  handshake below), so an id_token or access token the same issuer signed
+  is refused;
+- an `aud` naming the OP: its issuer, or issuer + `BasePath`;
+- an `exp` no more than 15 minutes ahead;
+- a `jti`. Each statement registers at most one client; a replay is refused.
+  On the handshake, `/federate/approve` spends the `jti` and `/federate/review`
+  does not, so a request can be reviewed any number of times and approved once.
+
+`redirect_uris` must be signed. Where the statement signs `redirect_uris`,
+`client_name`, `scope` or `grant_types`, the signed values win over the
+request body (RFC 7591 §2.3). `device_code` and `client_credentials` are
+granted only when the statement signs them. `ssooidc.SignSoftwareStatement`
+produces all of this; pass the OP's issuer as its audience
+(`ssooidc.IssuerFromDiscoveryURL` derives it from the discovery URL).
 
 ### One-click runtime federation (admin button)
 

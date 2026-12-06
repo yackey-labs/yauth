@@ -114,7 +114,7 @@ func opServerForSSRF(t *testing.T, allowPrivate bool) (*httptest.Server, string)
 		WithPlugin(bearer.New(bearer.Config{})).
 		WithPlugin(apikey.New(apikey.Config{})).
 		WithPlugin(oauth2server.New(oauth2server.Config{
-			Issuer:                     "http://op.test",
+			Issuer:                     opIssuer,
 			BasePath:                   "/api/auth",
 			DCREnabled:                 true,
 			AllowPrivateNetworkJWKSURI: allowPrivate,

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/yackey-labs/yauth/domain"
 )
 
@@ -23,7 +25,14 @@ type Signer interface {
 // signed by the RP's own key, asserting its issuer + the client metadata it
 // wants registered. A trusted-issuer IdP verifies it against the RP's JWKS and
 // registers the client with no admin credential or shared secret.
-func SignSoftwareStatement(signer Signer, issuer string, redirectURIs []string, clientName, scope string, ttl time.Duration) (string, error) {
+//
+// audience is the IdP's issuer (see IssuerFromDiscoveryURL); the IdP refuses a
+// statement addressed to anyone else. The statement is typed with
+// token_use "software_statement" and carries a fresh jti, so the IdP can tell
+// it from the RP's other tokens and registers at most one client with it.
+// ttl defaults to 5 minutes; a yauth IdP refuses statements that expire more
+// than 15 minutes ahead.
+func SignSoftwareStatement(signer Signer, issuer, audience string, redirectURIs []string, clientName, scope string, ttl time.Duration) (string, error) {
 	if ttl <= 0 {
 		ttl = 5 * time.Minute
 	}
@@ -31,12 +40,27 @@ func SignSoftwareStatement(signer Signer, issuer string, redirectURIs []string, 
 	return signer.Sign(map[string]any{
 		"iss":           issuer,
 		"sub":           issuer,
+		"aud":           audience,
 		"iat":           now.Unix(),
 		"exp":           now.Add(ttl).Unix(),
+		"jti":           uuid.NewString(),
+		"token_use":     "software_statement",
 		"redirect_uris": redirectURIs,
 		"client_name":   clientName,
 		"scope":         scope,
 	})
+}
+
+// IssuerFromDiscoveryURL returns the issuer a discovery document URL belongs to
+// by removing its well-known suffix (OpenID Connect Discovery §4, RFC 8414 §3).
+// A URL without either suffix is returned unchanged.
+func IssuerFromDiscoveryURL(discoveryURL string) string {
+	for _, suffix := range []string{"/.well-known/openid-configuration", "/.well-known/oauth-authorization-server"} {
+		if issuer, ok := strings.CutSuffix(discoveryURL, suffix); ok {
+			return issuer
+		}
+	}
+	return discoveryURL
 }
 
 // FederateInput describes a one-call federation to an upstream yauth/OIDC IdP.

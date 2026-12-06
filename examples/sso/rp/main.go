@@ -102,7 +102,7 @@ func main() {
 	log.Printf("RP listening on %s", shared.RPBase)
 
 	stmt, err := ssooidc.SignSoftwareStatement(
-		signer, shared.RPIssuer,
+		signer, shared.RPIssuer, shared.IDPIssuer,
 		[]string{shared.RPBase + "/api/auth/sso/callback"},
 		"Demo Relying Party", "openid email profile groups", 5*time.Minute,
 	)

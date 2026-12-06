@@ -191,6 +191,14 @@ func (p *oauth2Plugin) handleCreateClient(host plugin.PluginHost) func(context.C
 		if reason := redirectURIsReason(req.PostLogoutRedirectURIs); reason != "" {
 			return nil, huma.Error400BadRequest(reason)
 		}
+		if reason := grantTypesReason(req.GrantTypes); reason != "" {
+			return nil, huma.Error400BadRequest(reason)
+		}
+		// A confidential client is issued a secret; "none" would let it skip
+		// presenting that secret, so the pair is contradictory.
+		if !req.IsPublic && req.TokenEndpointAuthMethod != nil && *req.TokenEndpointAuthMethod == "none" {
+			return nil, huma.Error400BadRequest(`token_endpoint_auth_method "none" is only for public clients; set is_public or choose a secret-based method`)
+		}
 		if req.BackchannelLogoutURI != nil {
 			s := sanitizeURL(*req.BackchannelLogoutURI)
 			req.BackchannelLogoutURI = &s

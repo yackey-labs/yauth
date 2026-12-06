@@ -155,6 +155,13 @@ type Config struct {
 	// shared secret or admin token — the easiest secure yauth→yauth federation.
 	// A confidential client is minted and its secret returned over TLS. Empty
 	// (default) disables trusted-issuer DCR. Each entry is an exact issuer URL.
+	//
+	// The statement must carry token_use "software_statement", an aud naming
+	// Issuer (or Issuer + BasePath), an exp at most 15 minutes ahead and a jti;
+	// each statement registers one client. It must sign redirect_uris, and its
+	// signed redirect_uris, client_name, scope and grant_types override the
+	// request body. device_code and client_credentials are granted only when
+	// signed.
 	DCRTrustedIssuers []string
 	// DCRTrustedIssuerHTTPClient fetches trusted issuers' discovery + JWKS during
 	// software_statement verification. Default: a 15s client. Override in tests

@@ -35,7 +35,7 @@ The easiest path, end to end:
 oauth2server.Config{ DCRTrustedIssuers: []string{"https://app/api/auth"}, DCRAllowConfidentialClients: true }
 
 // RP startup — sign a statement with our own key, then one call, zero secrets:
-stmt, _ := ssooidc.SignSoftwareStatement(signer, "https://app/api/auth",
+stmt, _ := ssooidc.SignSoftwareStatement(signer, "https://app/api/auth", "https://idp/api/auth",
     []string{"https://app/api/auth/sso/callback"}, "My App", "openid email profile groups", 5*time.Minute)
 ssooidc.Federate(ctx, repo, encKey, ssooidc.FederateInput{
     DiscoveryURL:      "https://idp/.well-known/openid-configuration",

@@ -11,10 +11,10 @@
 //     yauth_group_members.
 //   - There is no FK behind those rows to cascade for us: the schema in
 //     migrate/postgres/001_initial.sql stores bare TEXT columns.
-//   - The reads that decide access do not join memberships at all.
-//     repo/pgxrepo/queries/groups.sql UserInAssignedGroup joins
-//     yauth_client_group_assignments to yauth_group_members and stops;
-//     ListGroupNamesForUser is a bare `WHERE gm.user_id = $1`.
+//   - The reads that decide access did not join memberships at all.
+//     repo/pgxrepo/queries/groups.sql UserInAssignedGroup joined
+//     yauth_client_group_assignments to yauth_group_members and stopped;
+//     ListGroupNamesForUser was a bare `WHERE gm.user_id = $1`.
 //
 // So the four production readers — plugins/oauth2server/authorize.go and
 // device.go (the enforce_group_assignment gate) and plugins/oidc/handlers.go
@@ -61,7 +61,8 @@ type OrgGroupOffboardRepo interface {
 }
 
 // RevokeOrgGroupMemberships removes userID from every group belonging to
-// orgID. Callers run it immediately after the membership row is deleted.
+// orgID. Callers run it when the membership row is deleted, or (SCIM
+// active:false) suspended.
 //
 // Enumeration goes through ListGroupsForUser(ctx, orgID, userID), which is
 // org-filtered at the source (pgxrepo/queries/groups.sql filters on
@@ -72,9 +73,11 @@ type OrgGroupOffboardRepo interface {
 //
 // The loop is best-effort in the sense that one failing group does not abort
 // the rest: every group is attempted and the errors are joined and returned
-// together, so a caller that logs the result sees all of them. The membership
-// delete is the load-bearing part of offboarding and callers should not fail
-// the request on this error.
+// together, so a caller that logs the result sees all of them. After a
+// membership delete, the delete is the load-bearing part of offboarding and
+// callers should not fail the request on this error. After a suspension, a
+// caller should fail it so the IdP retries: the read-side filter hides the
+// rows only while the membership stays suspended.
 func RevokeOrgGroupMemberships(ctx context.Context, r OrgGroupOffboardRepo, orgID, userID string) error {
 	if r == nil || orgID == "" || userID == "" {
 		return nil

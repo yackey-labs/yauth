@@ -232,8 +232,9 @@ func (r *Repo) ListGroupNamesForUser(ctx context.Context, userID string) ([]stri
 	defer r.mu.RUnlock()
 	seen := make(map[string]struct{})
 	var out []string
+	statuses := r.membershipStatusByOrgLocked(userID)
 	for gid := range r.groupMembers {
-		if !r.groupGrantsLocked(gid, userID) {
+		if !r.groupGrantsLocked(gid, userID, statuses) {
 			continue
 		}
 		if g, ok := r.groups[gid]; ok {
@@ -294,19 +295,32 @@ func (r *Repo) UserInAssignedGroup(ctx context.Context, clientID, userID string)
 	_ = ensureCtx(ctx)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	statuses := r.membershipStatusByOrgLocked(userID)
 	for gid := range r.clientGroups[clientID] {
-		if r.groupGrantsLocked(gid, userID) {
+		if r.groupGrantsLocked(gid, userID, statuses) {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
+// membershipStatusByOrgLocked maps each org the user has a membership row in
+// to that membership's status. Callers hold r.mu.
+func (r *Repo) membershipStatusByOrgLocked(userID string) map[string]domain.MembershipStatus {
+	out := make(map[string]domain.MembershipStatus)
+	for _, m := range r.memberships {
+		if m.UserID == userID {
+			out[m.OrganizationID] = m.Status
+		}
+	}
+	return out
+}
+
 // groupGrantsLocked reports whether userID's membership of groupID confers
 // anything: they must be in the group, and must not hold a non-active
-// membership in the group's org. No membership row at all still grants.
-// Callers hold r.mu.
-func (r *Repo) groupGrantsLocked(groupID, userID string) bool {
+// membership in the group's org (statuses, from membershipStatusByOrgLocked).
+// No membership row at all still grants. Callers hold r.mu.
+func (r *Repo) groupGrantsLocked(groupID, userID string, statuses map[string]domain.MembershipStatus) bool {
 	if _, ok := r.groupMembers[groupID][userID]; !ok {
 		return false
 	}
@@ -314,12 +328,8 @@ func (r *Repo) groupGrantsLocked(groupID, userID string) bool {
 	if !ok {
 		return true
 	}
-	for _, m := range r.memberships {
-		if m.OrganizationID == g.OrganizationID && m.UserID == userID {
-			return m.Status == domain.MembershipActive
-		}
-	}
-	return true
+	status, ok := statuses[g.OrganizationID]
+	return !ok || status == domain.MembershipActive
 }
 
 func (r *Repo) AssignClientRole(ctx context.Context, input domain.NewClientRoleAssignment) error {
@@ -370,6 +380,7 @@ func (r *Repo) ResolveUserRolesForClient(ctx context.Context, clientID, userID s
 	defer r.mu.RUnlock()
 	seen := make(map[string]struct{})
 	var out []string
+	statuses := r.membershipStatusByOrgLocked(userID)
 	for _, a := range r.clientRoles {
 		if a.ClientID != clientID {
 			continue
@@ -378,7 +389,7 @@ func (r *Repo) ResolveUserRolesForClient(ctx context.Context, clientID, userID s
 		if a.UserID != nil && *a.UserID == userID {
 			match = true
 		}
-		if !match && a.GroupID != nil && r.groupGrantsLocked(*a.GroupID, userID) {
+		if !match && a.GroupID != nil && r.groupGrantsLocked(*a.GroupID, userID, statuses) {
 			match = true
 		}
 		if match {

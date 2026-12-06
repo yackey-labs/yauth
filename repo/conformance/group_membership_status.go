@@ -45,6 +45,7 @@ var groupMembershipStatusCases = []testCase{
 		mustCreateGroupForCascade(t, r, "g1", "o1", "engineering")
 		mustGrantGroupAccess(t, r, "g1", "u1", "client_gated", "cra1", "dev")
 
+		assertGroupAccess(t, r, "client_gated", "u1", true)
 		assertGroupNames(t, r, "u1", []string{"engineering"})
 		assertClientRoles(t, r, "client_gated", "u1", []string{"dev"})
 	}},

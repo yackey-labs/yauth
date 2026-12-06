@@ -198,6 +198,69 @@ Anonymous loopback registration is an unauthenticated POST — rate-limit it at
 your edge. See `yauth docs mcp` for the full MCP + DCR walkthrough and
 `docs/mcp/SECURITY.md` for the threat model.
 
+## Client ID Metadata Documents (CIMD)
+
+**On by default.** A client may use an `https` URL as its `client_id`; the URL
+serves a JSON document with the client's metadata
+([draft-ietf-oauth-client-id-metadata-document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/)).
+This is how MCP clients that do not register ahead of time connect. Both
+metadata documents advertise `client_id_metadata_document_supported: true`.
+
+What happens:
+
+- The first time a **signed-in user** starts `/oauth/authorize` with an unseen
+  `https` `client_id`, the server fetches the document, checks it, and stores the
+  client (`source: "metadata_document"`). The anonymous endpoints (`/oauth/token`,
+  `/oauth/device/code`, `/oauth/revoke`, `/oauth/introspect`) never fetch an
+  unseen URL; they answer `invalid_client`.
+- The consent payload says where the client came from: `client.source`,
+  `client.host` (the document's host) and `client.loopback_redirects_only`. The
+  Vue `ConsentScreen` and `mcpauth.HTMLConsentHandler` show the host, label the
+  client "Self-published", and warn when it only redirects to localhost.
+- The document's `client_id` must equal the URL exactly. A document with a
+  `client_secret`, a shared-secret auth method (`client_secret_basic`,
+  `client_secret_post`, `client_secret_jwt`), private key material, no
+  `client_name`, no `redirect_uris`, or no `authorization_code` grant is refused.
+  So is a URL with a query, fragment, user info, dot segments or no path. A
+  refused client is never redirected to: `/authorize` answers `400
+  invalid_client` (or `503 temporarily_unavailable` when the document could not
+  be read).
+- Clients are public (`none`, PKCE) unless the document lists
+  `private_key_jwt` with `jwks` or `jwks_uri` and an `asymjwt` signer is loaded.
+  They get `authorization_code` and `refresh_token` only, and cannot introspect.
+- Fetches refuse private, loopback, link-local and cloud-metadata addresses, do
+  not follow redirects, send no cookies or credentials, ask for
+  `application/json`, and stop at 5 KiB and 5 s. The document is cached for its
+  `Cache-Control: max-age`, kept between 1 minute and 24 hours (1 hour without
+  one). A cached document keeps working for up to 24 hours while its host is
+  down.
+- If a later fetch finds a document whose `client_id` no longer matches, the
+  client's refresh tokens are revoked and
+  `oauth2.client.metadata_document.client_id_mismatch` is audited. First use is
+  audited as `oauth2.client.registered` with `source: client_id_metadata_document`,
+  changes as `oauth2.client.metadata_document.changed`, refusals as
+  `oauth2.client.metadata_document.rejected`.
+- Admins see these clients under `/oauth2/clients/{id}` (URL-escape the id).
+  They can ban them and gate them by group; the ban survives re-fetches. Fields
+  that come from the document answer `409` to `PATCH` and key rotation.
+
+Restrict or turn it off:
+
+```yaml
+plugins:
+  oauth2_server:
+    enabled: true
+    cimd_allowed_hosts: ["*.example.com", "claude.ai"]  # only these hosts
+    cimd_denied_hosts: ["bad.example.com"]              # wins over allowed
+    # cimd_enabled: false                               # turn it off
+```
+
+`*.example.com` matches any name under `example.com`, not `example.com`
+itself. The Go fields are `CIMDEnabled`, `CIMDAllowedHosts`,
+`CIMDDeniedHosts`, plus `CIMDMaxDocumentBytes`, `CIMDFetchTimeout`,
+`CIMDMinCacheTTL`, `CIMDMaxCacheTTL`, `CIMDDefaultCacheTTL`,
+`CIMDStaleIfError` and `CIMDAllowPrivateNetwork` (development only).
+
 ## Consent UI
 
 `oauth2server`'s `/authorize` returns a JSON consent *payload*, not a page. Render

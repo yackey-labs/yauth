@@ -120,6 +120,26 @@ OAuth2ServerConfig {
 > authenticated admin endpoint, or by explicitly opting in
 > (`DCRAllowConfidentialClients` / `dcr_allow_confidential_clients`).
 
+## Client ID Metadata Documents — who can add a client
+
+With Client ID Metadata Documents on (the default), **any signed-in user can
+consent to a client published anywhere on the internet**: the client's
+`client_id` is an `https` URL, and the server registers it from the document
+there the first time a user authorizes it. That is the same trust as anonymous
+loopback DCR, widened to every public host, so treat it as a deliberate choice:
+
+- The consent screen is the control. It shows the document's host and labels
+  the client "Self-published"; nobody on your server reviewed the name. A client
+  whose redirects are all on localhost gets a warning, since any local program
+  can claim any name.
+- Restrict hosts with `cimd_allowed_hosts` (`CIMDAllowedHosts`), refuse some with
+  `cimd_denied_hosts`, or turn it off with `cimd_enabled: false`.
+- An admin ban on a document client survives every re-fetch.
+- The fetch is an outbound request your server makes for a user: it refuses
+  private, loopback, link-local and metadata addresses, follows no redirects,
+  sends no credentials and is capped in size and time. Unauthenticated endpoints
+  never trigger a fetch for an unseen URL.
+
 ## Residual recommendations (not code changes here)
 
 - **GC stale public clients** registered by short-lived MCP sessions.

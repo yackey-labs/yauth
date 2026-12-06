@@ -164,6 +164,8 @@ func RequireMfa(userID, pendingSessionID string) Decision {
 // closed: yauth's sign-in routes refuse with a 500 and issue no session or
 // token. A handler that only observes those events, and must not stop a
 // sign-in when its own work fails, returns Continue() with a nil error.
+// Handlers that ran before the failing one have already acted on the event,
+// as they have before a later handler's Block.
 type Handler interface {
 	Handle(ctx context.Context, event AuthEvent) (Decision, error)
 }

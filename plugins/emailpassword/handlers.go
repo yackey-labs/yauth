@@ -1001,7 +1001,9 @@ func (p *emailPasswordPlugin) registerChangePassword(host plugin.PluginHost, api
 			Email:     &au.User.Email,
 			IPAddress: ip,
 			Method:    &method,
-		}); dec.Kind == events.DecisionKindBlock {
+		}); dec == events.Undecided() {
+			return nil, huma.Error500InternalServerError("unable to change password")
+		} else if dec.Kind == events.DecisionKindBlock {
 			return nil, huma.NewError(decBlockStatus(dec), decBlockMessage(dec))
 		}
 

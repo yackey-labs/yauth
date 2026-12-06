@@ -392,8 +392,8 @@ func TestChangePassword_ListenerErrorOnAttempt_KeepsThePassword(t *testing.T) {
 		"current_password": failClosedPassword,
 		"new_password":     "a-different-passphrase-entirely-99",
 	})
-	if res.StatusCode != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500 (%s)", res.StatusCode, body)
+	if res.StatusCode != http.StatusInternalServerError || !strings.Contains(body, "unable to change password") {
+		t.Fatalf("status = %d (%s), want 500 unable to change password", res.StatusCode, body)
 	}
 	listener.armed.Store(false)
 	if res, body := env.passwordLogin(t, "/login"); res.StatusCode != http.StatusOK {

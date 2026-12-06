@@ -866,16 +866,22 @@ func (r *Repo) CreateTOTP(ctx context.Context, input domain.NewTOTPSecret) error
 // MarkTOTPUsed advances the replay counter. The UPDATE is guarded so it can
 // only move FORWARD, which makes "zero rows affected" ambiguous: either the
 // row is gone, or the counter already sits at/past this step because a
-// concurrent verifier won the race with an equal-or-newer code. Both leave the
-// replay defence intact, so neither is reported as an error and ErrNotFound is
-// deliberately NOT synthesised from RowsAffected here.
+// concurrent verifier won the race with an equal-or-newer code. Neither
+// recorded this caller's step, so both are ErrConflict rather than a success
+// that would let one code verify twice.
 func (r *Repo) MarkTOTPUsed(ctx context.Context, id string, step int64) error {
 	s := step
-	_, err := r.q.MarkTOTPUsed(ctx, pgxgen.MarkTOTPUsedParams{
+	n, err := r.q.MarkTOTPUsed(ctx, pgxgen.MarkTOTPUsedParams{
 		ID:           id,
 		LastUsedStep: &s,
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return yautherr.ErrConflict
+	}
+	return nil
 }
 
 func (r *Repo) MarkTOTPVerified(ctx context.Context, id string) error {

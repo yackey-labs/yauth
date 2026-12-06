@@ -50,17 +50,26 @@ type recordingMailer struct {
 	mu       sync.Mutex
 	resets   []string
 	verifies []string
+	exists   []string
 
 	// gate, when non-nil, blocks every SendPasswordReset until it is closed.
 	gate    chan struct{}
 	entered chan struct{} // closed by the first blocked send
 	once    sync.Once
+
+	// panicOnFirstReset makes the first SendPasswordReset panic after it is
+	// recorded, standing in for a buggy custom Mailer.
+	panicOnFirstReset bool
 }
 
 func (m *recordingMailer) SendPasswordReset(_ context.Context, email, link string) error {
 	m.mu.Lock()
 	m.resets = append(m.resets, link)
+	first := len(m.resets) == 1
 	m.mu.Unlock()
+	if m.panicOnFirstReset && first {
+		panic("custom mailer bug")
+	}
 	if m.gate != nil {
 		m.once.Do(func() { close(m.entered) })
 		select {
@@ -78,7 +87,18 @@ func (m *recordingMailer) SendVerification(_ context.Context, email, _ string) e
 	return nil
 }
 
-func (m *recordingMailer) SendAccountExists(context.Context, string) error { return nil }
+func (m *recordingMailer) SendAccountExists(_ context.Context, email string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.exists = append(m.exists, email)
+	return nil
+}
+
+func (m *recordingMailer) existsCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.exists)
+}
 
 func (m *recordingMailer) resetCount() int {
 	m.mu.Lock()
@@ -225,6 +245,40 @@ func TestResendVerification_ThrottledPerRecipientAcrossClientIPs(t *testing.T) {
 	}
 }
 
+// TestRegister_AccountExistsNoticeThrottledPerRecipientAcrossClientIPs is the
+// same amplifier through /register: every attempt to register an address that
+// already has an account mails its owner an "account already exists" notice.
+func TestRegister_AccountExistsNoticeThrottledPerRecipientAcrossClientIPs(t *testing.T) {
+	m := &recordingMailer{}
+	srv, _ := newProxiedMailServer(t, m)
+	const victim = "registered@example.com"
+	registerUser(t, srv, victim, "old-password-123")
+
+	cl := &http.Client{Timeout: 5 * time.Second}
+	body := `{"email":"` + victim + `","password":"another-password-456"}`
+	var first string
+	for _, ip := range floodIPs {
+		res := postFrom(t, cl, srv, "/api/auth/register", ip, body)
+		got := drain(res)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("register from %s: got %d (%s) — a throttled duplicate must still get the neutral 200", ip, res.StatusCode, got)
+		}
+		if first == "" {
+			first = got
+		} else if got != first {
+			t.Errorf("body from %s differs from the first (%q vs %q) — the throttle is observable", ip, got, first)
+		}
+	}
+
+	settle(m.existsCount)
+	if m.existsCount() < 1 {
+		t.Fatalf("no account-exists notice was delivered at all — the throttle cannot be satisfied by sending nothing")
+	}
+	if got := m.existsCount(); got > maxPerRecipient {
+		t.Fatalf("%d account-exists notices were delivered to %s from %d distinct client IPs", got, victim, len(floodIPs))
+	}
+}
+
 // POSITIVE CONTROL for both buckets: one user asking once must get exactly one
 // mail, and that mail must still reset the password. A per-recipient throttle
 // is itself a denial-of-recovery lever, so the ordinary path has to be intact.
@@ -289,6 +343,25 @@ func TestForgotPassword_DoesNotBlockOnTheMailer(t *testing.T) {
 	case <-m.entered:
 	case <-time.After(2 * time.Second):
 		t.Fatalf("no send was ever attempted — the handler returned 200 without mailing anything")
+	}
+}
+
+// The send runs on a detached goroutine, where a panic is not recovered by
+// the HTTP server: a buggy custom Mailer would take the whole process down,
+// where on the request goroutine it failed one request.
+func TestForgotPassword_PanickingMailerDoesNotCrashTheServer(t *testing.T) {
+	m := &recordingMailer{panicOnFirstReset: true}
+	srv, _ := newProxiedMailServer(t, m)
+	const email = "buggy-mailer@example.com"
+	registerUser(t, srv, email, "old-password-123")
+
+	cl := &http.Client{Timeout: 5 * time.Second}
+	for i, ip := range []string{"198.51.100.80", "198.51.100.81"} {
+		res := postFrom(t, cl, srv, "/api/auth/forgot-password", ip, `{"email":"`+email+`"}`)
+		if body := drain(res); res.StatusCode != http.StatusOK {
+			t.Fatalf("forgot-password %d: %d (%s)", i+1, res.StatusCode, body)
+		}
+		waitFor(t, func() bool { return m.resetCount() == i+1 }, "the reset send to be attempted")
 	}
 }
 

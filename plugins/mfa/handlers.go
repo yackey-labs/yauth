@@ -650,6 +650,12 @@ func (p *mfaPlugin) verifyCode(ctx context.Context, repoRef repo.Repository, log
 				return false, nil
 			}
 			if err := repoRef.MarkTOTPUsed(ctx, row.ID, step); err != nil {
+				// ErrConflict: a concurrent verification of this same code
+				// read the old counter too and recorded the step first. The
+				// code is spent; refuse it like the replay above.
+				if errors.Is(err, yautherr.ErrConflict) {
+					return false, nil
+				}
 				return false, err
 			}
 			return true, nil

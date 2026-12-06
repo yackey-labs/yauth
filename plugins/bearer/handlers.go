@@ -352,7 +352,7 @@ func (p *bearerPlugin) registerTokenMFA(host plugin.PluginHost, api huma.API, pr
 		// password could bank challenges at no cost, let the account get
 		// locked, and cash one in here: nothing on this path asked
 		// login.attempt, so a full access+refresh pair was minted for an
-		// account /token itself was refusing with 429. Worse, the marked
+		// account /token itself was refusing. Worse, the marked
 		// login.succeeded below reached lockout's onSucceeded, which reset
 		// the counter and auto-unlocked — the bypass was also the unlock
 		// button. Blocking here, before the gates and well before issueFor,
@@ -503,7 +503,7 @@ func strPtr(s string) *string { return &s }
 
 // decBlockStatus / decBlockMessage mirror the email-password plugin's
 // mapping so a Block decision produces the same status and message on both
-// login paths (e.g. lockout's 429 "Account locked").
+// login paths (e.g. lockout's refusal of a locked account).
 func decBlockStatus(d events.Decision) int {
 	if d.BlockStatus == 0 {
 		return http.StatusForbidden

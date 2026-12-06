@@ -147,16 +147,20 @@ func TestLockout_ThresholdHoldsUnderConcurrency(t *testing.T) {
 	}
 
 	// Round two: the threshold has been crossed, so NOT ONE of these may
-	// reach the password check, however many run in parallel.
+	// reach the password check, however many run in parallel. An anonymous
+	// caller is refused a locked account with the unknown-address 401, so
+	// the status cannot show where they were stopped; the failed_count
+	// assertion below does — a guess that reached the check would have been
+	// counted.
 	for i, code := range fire(maxAttempts*3, 100) {
-		if code != http.StatusTooManyRequests {
-			t.Fatalf("round two attempt %d: got %d, want 429 — %d parallel failures did not lock the account", i+1, code, maxAttempts)
+		if code != http.StatusUnauthorized {
+			t.Fatalf("round two attempt %d: got %d, want 401", i+1, code)
 		}
 	}
 
 	// Even the real password must not get in while the lock stands.
-	if code := attempt(t, srv, email, pw, clientAddr(900)); code != http.StatusTooManyRequests {
-		t.Fatalf("correct password during lockout: got %d, want 429", code)
+	if code := attempt(t, srv, email, pw, clientAddr(900)); code != http.StatusUnauthorized {
+		t.Fatalf("correct password during lockout: got %d, want 401 — %d parallel failures did not lock the account", code, maxAttempts)
 	}
 
 	// And the counter itself lost no updates: every attempt was recorded.
@@ -210,7 +214,7 @@ func TestLockout_BurstLargerThanThresholdLocksOnce(t *testing.T) {
 	}
 	wg.Wait()
 
-	if code := attempt(t, srv, email, pw, clientAddr(900)); code != http.StatusTooManyRequests {
+	if code := attempt(t, srv, email, pw, clientAddr(900)); code != http.StatusUnauthorized {
 		t.Fatalf("after a %d-way burst the account is not locked (correct password got %d)", burst, code)
 	}
 

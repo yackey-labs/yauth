@@ -274,8 +274,8 @@ type MarkTOTPUsedParams struct {
 
 // MarkTOTPUsed only ever ADVANCES the replay counter: the COALESCE guard means
 // a concurrent verification of an OLDER code cannot rewind it and re-open the
-// newer step to replay. Zero rows affected therefore means either "row gone"
-// or "already at/past this step" — both are fine outcomes for the caller.
+// newer step to replay. Zero rows affected means either "row gone" or
+// "already at/past this step"; the repo reports both as a conflict.
 func (q *Queries) MarkTOTPUsed(ctx context.Context, arg MarkTOTPUsedParams) (int64, error) {
 	result, err := q.db.Exec(ctx, markTOTPUsed, arg.ID, arg.LastUsedStep)
 	if err != nil {

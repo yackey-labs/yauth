@@ -19,10 +19,11 @@ import (
 // RateLimitedDetail is the `detail` carried by the 429 this middleware
 // writes when a bucket is exhausted. Clients can match on this exact string
 // (alongside HTTP 429) to tell a throttled request apart from the OTHER 429
-// yauth emits on the same routes — the lockout plugin's
-// events.Block(429, "Account locked"), which means "this account is locked",
-// not "you are going too fast". Two conditions, one status code, so the
-// status alone was never enough to route on.
+// yauth emits on some of the same routes — the lockout plugin's
+// events.Block(429, "Account locked") to a caller with a proven identity
+// (e.g. /change-password), which means "this account is locked", not "you are
+// going too fast". Two conditions, one status code, so the status alone was
+// never enough to route on.
 const RateLimitedDetail = "rate limit exceeded"
 
 // rateLimitProblem is the RFC 9457 body for the rate-limit 429. The first

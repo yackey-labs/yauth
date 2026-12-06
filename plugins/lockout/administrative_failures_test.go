@@ -256,7 +256,7 @@ func TestLockout_BadPasswordStillLocks(t *testing.T) {
 	if !wouldBlockLogin(t, ya, email) {
 		t.Fatalf("login.attempt for a locked account was not Blocked")
 	}
-	if code := attempt(t, srv, email, pw, clientAddr(200)); code != http.StatusTooManyRequests {
-		t.Fatalf("the correct password got %d during a lockout, want 429", code)
+	if code := attempt(t, srv, email, pw, clientAddr(200)); code != http.StatusUnauthorized {
+		t.Fatalf("the correct password got %d during a lockout, want the unknown-address 401", code)
 	}
 }

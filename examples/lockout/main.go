@@ -22,17 +22,18 @@
 //	    -d '{"email":"alice@example.com","password":"WRONG"}'
 //	done
 //
-//	# the next correct-password attempt will return 429 (locked):
+//	# the account is now locked; even the correct password gets the same
+//	# 401 "invalid email or password" an unknown address gets:
 //	curl -i -X POST http://localhost:3002/api/auth/login \
 //	  -H 'Content-Type: application/json' \
 //	  -d '{"email":"alice@example.com","password":"correct horse battery staple"}'
 //
 //	# request an unlock email; copy the token from stderr:
-//	curl -i -X POST http://localhost:3002/api/auth/unlock/request \
+//	curl -i -X POST http://localhost:3002/api/auth/account/request-unlock \
 //	  -H 'Content-Type: application/json' \
 //	  -d '{"email":"alice@example.com"}'
 //
-//	curl -i -X POST http://localhost:3002/api/auth/unlock \
+//	curl -i -X POST http://localhost:3002/api/auth/account/unlock \
 //	  -H 'Content-Type: application/json' \
 //	  -d '{"token":"<paste-here>"}'
 package main

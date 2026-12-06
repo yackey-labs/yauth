@@ -118,6 +118,26 @@ func (c *Config) applyDefaults() {
 	}
 }
 
+// sendAsync runs a mail dispatch off the request goroutine, so the response
+// time does not reveal whether the address had an account. The context keeps
+// the trace but not the request's deadline, and the 30s cap bounds how long a
+// send to a wedged relay may live. A panic in fn (a custom Mailer) is logged
+// rather than taking the process down: on the request goroutine it would have
+// failed one request.
+func (p *lockoutPlugin) sendAsync(ctx context.Context, fn func(context.Context)) {
+	detached := context.WithoutCancel(ctx)
+	go func() {
+		sendCtx, cancel := context.WithTimeout(detached, 30*time.Second)
+		defer cancel()
+		defer func() {
+			if v := recover(); v != nil {
+				p.logger.ErrorContext(sendCtx, "lockout: mail dispatch panicked", "panic", v)
+			}
+		}()
+		fn(sendCtx)
+	}()
+}
+
 // autoUnlock reports the effective AutoUnlock value, defaulting to true
 // when the caller left the pointer nil.
 func (c *Config) autoUnlock() bool {

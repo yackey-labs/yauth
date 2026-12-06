@@ -40,6 +40,21 @@ func (m *captureMailer) lastLink() string {
 	return m.calls[len(m.calls)-1].Link
 }
 
+// awaitLink waits for the unlock mail, which is sent off the request
+// goroutine, and returns its link.
+func (m *captureMailer) awaitLink(t *testing.T) string {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if l := m.lastLink(); l != "" {
+			return l
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("no unlock email was sent")
+	return ""
+}
+
 func tokenFromLink(link string) string {
 	const marker = "token="
 	idx := strings.Index(link, marker)
@@ -152,13 +167,14 @@ func TestLockout_ThresholdAndCooldown(t *testing.T) {
 		res.Body.Close()
 	}
 
-	// 4th attempt — even with the correct password — must be blocked 429.
+	// 4th attempt — even with the correct password — must be refused, with
+	// the same 401 an unknown address gets.
 	res = postJSON(t, c, srv.URL+"/api/auth/login", map[string]string{
 		"email":    email,
 		"password": pw,
 	})
-	if res.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("post-threshold attempt: expected 429, got %d (%s)", res.StatusCode, drain(res))
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("post-threshold attempt: expected 401, got %d (%s)", res.StatusCode, drain(res))
 	}
 	res.Body.Close()
 
@@ -204,8 +220,8 @@ func TestUnlock_TokenClearsLock(t *testing.T) {
 		"email":    email,
 		"password": pw,
 	})
-	if res.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("expected lock 429, got %d", res.StatusCode)
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected the locked account to refuse the correct password with 401, got %d", res.StatusCode)
 	}
 	res.Body.Close()
 
@@ -217,7 +233,7 @@ func TestUnlock_TokenClearsLock(t *testing.T) {
 		t.Fatalf("unlock/request: %d", res.StatusCode)
 	}
 	res.Body.Close()
-	tok := tokenFromLink(mailer.lastLink())
+	tok := tokenFromLink(mailer.awaitLink(t))
 	if tok == "" {
 		t.Fatalf("no token in unlock email")
 	}
@@ -332,15 +348,15 @@ func TestLockout_AutoUnlockFalseRequiresExplicitUnlock(t *testing.T) {
 	res = postJSON(t, c, srv.URL+"/api/auth/login", map[string]string{
 		"email": email, "password": pw,
 	})
-	if res.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("expected still-locked 429, got %d (%s)", res.StatusCode, drain(res))
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected still-locked 401, got %d (%s)", res.StatusCode, drain(res))
 	}
 	res.Body.Close()
 
 	// Explicit /unlock token clears the lock.
 	res = postJSON(t, c, srv.URL+"/api/auth/account/request-unlock", map[string]string{"email": email})
 	res.Body.Close()
-	tok := tokenFromLink(mailer.lastLink())
+	tok := tokenFromLink(mailer.awaitLink(t))
 	if tok == "" {
 		t.Fatalf("no unlock token issued")
 	}

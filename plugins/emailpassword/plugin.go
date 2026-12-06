@@ -198,7 +198,7 @@ func (p *emailPasswordPlugin) Routes(host plugin.PluginHost, mux plugin.Router, 
 	p.registerLogin(host, api, prefix, loginRL)
 	p.registerLogout(host, api, mw, prefix)
 	p.registerSession(host, api, mw, prefix)
-	p.registerChangePassword(host, api, mw, prefix)
+	p.registerChangePassword(host, api, mw, prefix, loginRL)
 	p.registerPatchMe(host, api, mw, prefix)
 	p.registerVerifyEmail(host, api, prefix, verifyEmailRL)
 	p.registerResendVerification(host, api, prefix, resendVerifyRL)

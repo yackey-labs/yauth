@@ -136,6 +136,11 @@ const (
 // The value is only a bucket namespace.
 const resendVerificationOp = plugin.RateLimitOp("resend_verification")
 
+// accountExistsOp names the per-recipient bucket for the "account already
+// exists" notice /register mails when the address is taken. Like
+// resendVerificationOp it is a bucket namespace, not a yaml key.
+const accountExistsOp = plugin.RateLimitOp("account_exists")
+
 // sendAsync runs fn — a mail dispatch — off the request goroutine.
 //
 // Two reasons, and the second is why the timeout is not optional. First,
@@ -151,12 +156,19 @@ const resendVerificationOp = plugin.RateLimitOp("resend_verification")
 // live. Without the cap this helper would convert "one request parked on a
 // wedged relay" into "one goroutine per send, retained forever" — which is
 // also why plugins/mailer/smtp had to grow a real dial timeout and honour
-// cancellation before this could ship.
+// cancellation before this could ship. A panic in fn (a custom Mailer) is
+// logged rather than taking the process down: on the request goroutine it
+// would have failed one request.
 func (p *emailPasswordPlugin) sendAsync(ctx context.Context, fn func(context.Context)) {
 	detached := context.WithoutCancel(ctx)
 	go func() {
 		sendCtx, cancel := context.WithTimeout(detached, 30*time.Second)
 		defer cancel()
+		defer func() {
+			if v := recover(); v != nil {
+				p.logger.ErrorContext(sendCtx, "email-password: mail dispatch panicked", "panic", v)
+			}
+		}()
 		fn(sendCtx)
 	}()
 }
@@ -196,6 +208,22 @@ func validEmail(s string) bool {
 }
 
 // --- /register ----------------------------------------------------------
+
+// noticeAccountExists tells the owner of a taken address that someone tried
+// to register it. The per-recipient budget is what stops /register being a
+// mail cannon at that inbox: the per-IP register limiter keys on the sender,
+// so N source addresses would otherwise deliver N notices. Over budget, the
+// notice is dropped silently — the caller's neutral response must not change.
+func (p *emailPasswordPlugin) noticeAccountExists(ctx context.Context, host plugin.PluginHost, email string) {
+	if !plugin.AllowRecipient(ctx, host, accountExistsOp, email, maxMailsPerRecipient, mailsPerRecipientWindow) {
+		return
+	}
+	p.sendAsync(ctx, func(ctx context.Context) {
+		if err := p.cfg.Mailer.SendAccountExists(ctx, email); err != nil {
+			p.logger.ErrorContext(ctx, "email-password: send account-exists notice failed", "email", redactEmail(email), "err", err)
+		}
+	})
+}
 
 type registerRequest struct {
 	Email       string   `json:"email,omitempty"`
@@ -317,11 +345,7 @@ func (p *emailPasswordPlugin) registerRegister(host plugin.PluginHost, api huma.
 			return e
 		})
 		if err := lookupErr; err == nil && existing != nil {
-			go func(email string) {
-				if err := p.cfg.Mailer.SendAccountExists(context.Background(), email); err != nil {
-					p.logger.ErrorContext(context.Background(), "email-password: send account-exists notice failed", "email", redactEmail(email), "err", err)
-				}
-			}(req.Email)
+			p.noticeAccountExists(ctx, host, req.Email)
 			// Burn the same Argon2id cost the create path pays below. Without
 			// this the duplicate branch returns an order of magnitude faster
 			// than a real registration, which hands the account-existence
@@ -366,11 +390,7 @@ func (p *emailPasswordPlugin) registerRegister(host plugin.PluginHost, api huma.
 				// Race with a concurrent registration: same email got
 				// inserted between our lookup and CreateUser. Preserve
 				// enumeration resistance by responding success.
-				go func(email string) {
-					if err := p.cfg.Mailer.SendAccountExists(context.Background(), email); err != nil {
-						p.logger.ErrorContext(context.Background(), "email-password: send account-exists notice failed", "email", redactEmail(email), "err", err)
-					}
-				}(req.Email)
+				p.noticeAccountExists(ctx, host, req.Email)
 				_ = auth.DummyVerify(req.Password)
 				return pendingRegisterOutput(), nil
 			}
@@ -520,8 +540,9 @@ type loginOutput struct {
 // timing/enumeration mitigation (DummyVerify on user-not-found and no-password,
 // identical 401 detail), the ban/suspend/staged gates, the optional email-
 // verification gate, MFA step-up, remember-me TTL, session issuance, and the
-// Set-Cookie. The Block decisions return huma.NewError so a dynamic status
-// (e.g. a lockout 429) is preserved; all other errors are problem+json.
+// Set-Cookie. The Block decisions return huma.NewError so a handler's own
+// status is preserved (lockout refuses a locked account here with the same
+// 401 an unknown address gets); all other errors are problem+json.
 func (p *emailPasswordPlugin) registerLogin(host plugin.PluginHost, api huma.API, prefix string, rl func(http.Handler) http.Handler) {
 	huma.Register(api, huma.Operation{
 		OperationID: "emailPasswordLogin",
@@ -913,7 +934,14 @@ type changePasswordOutput struct {
 // checks, password rotation, full session revocation + re-issue for the caller,
 // and the password-changed event; the new session cookie is written on the
 // stashed writer.
-func (p *emailPasswordPlugin) registerChangePassword(host plugin.PluginHost, api huma.API, mw *middleware.Middleware, prefix string) {
+//
+// Verifying the current password makes this route a password oracle for
+// anyone holding a session, so a guess here costs what a guess at /login
+// costs: loginRL is /login's own limiter (one per-IP bucket for every route
+// that checks the password), and the check runs through the same
+// login.attempt / login.failed events, so lockout counts each miss and
+// refuses a locked account before the compare.
+func (p *emailPasswordPlugin) registerChangePassword(host plugin.PluginHost, api huma.API, mw *middleware.Middleware, prefix string, loginRL func(http.Handler) http.Handler) {
 	huma.Register(api, huma.Operation{
 		OperationID: "emailPasswordChangePassword",
 		Method:      http.MethodPost,
@@ -921,7 +949,7 @@ func (p *emailPasswordPlugin) registerChangePassword(host plugin.PluginHost, api
 		Summary:     "Rotate the current user's password",
 		Tags:        []string{"email-password"},
 		Security:    []map[string][]string{{"sessionCookie": {}}},
-		Middlewares: stashGuardsAllowMustChange(api, mw),
+		Middlewares: append(huma.Middlewares{middleware.RateLimitHuma(loginRL)}, stashGuardsAllowMustChange(api, mw)...),
 	}, func(ctx context.Context, in *changePasswordInput) (*changePasswordOutput, error) {
 		r, err := reqFromCtx(ctx)
 		if err != nil {
@@ -953,6 +981,19 @@ func (p *emailPasswordPlugin) registerChangePassword(host plugin.PluginHost, api
 		}
 
 		repoRef := host.Repo()
+		ip := middleware.RequestIP(r)
+		method := "email-password"
+		userID := au.User.ID
+
+		if dec, _ := host.Emit(ctx, events.AuthEvent{
+			Type:      events.EventLoginAttempt,
+			UserID:    &userID,
+			Email:     &au.User.Email,
+			IPAddress: ip,
+			Method:    &method,
+		}); dec.Kind == events.DecisionKindBlock {
+			return nil, huma.NewError(decBlockStatus(dec), decBlockMessage(dec))
+		}
 
 		pw, err := repoRef.GetPasswordByUserID(ctx, au.User.ID)
 		if err != nil {
@@ -965,6 +1006,16 @@ func (p *emailPasswordPlugin) registerChangePassword(host plugin.PluginHost, api
 			return verr
 		})
 		if err != nil || !ok2 {
+			if dec, _ := host.Emit(ctx, events.AuthEvent{
+				Type:      events.EventLoginFailed,
+				UserID:    &userID,
+				Email:     &au.User.Email,
+				IPAddress: ip,
+				Method:    &method,
+				Reason:    strPtr("bad-current-password"),
+			}); dec.Kind == events.DecisionKindBlock {
+				return nil, huma.NewError(decBlockStatus(dec), decBlockMessage(dec))
+			}
 			return nil, huma.Error401Unauthorized("current password is incorrect")
 		}
 

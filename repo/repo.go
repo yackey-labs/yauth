@@ -173,11 +173,13 @@ type TOTPRepository interface {
 	// different steps cannot leave the older one recorded and re-open the
 	// newer one to replay.
 	//
-	// A no-op is not an error. "Already at or past this step" is a
-	// concurrent verifier having won the race with an equal-or-newer code,
-	// and "row is gone" is an enrolment deleted mid-verification; both leave
-	// the replay defence intact, and a single guarded UPDATE cannot tell
-	// them apart anyway. Only a backend failure is reported.
+	// A write that records nothing returns yautherr.ErrConflict. "Already
+	// at or past this step" is a concurrent verifier having won the race
+	// with an equal-or-newer code; "row is gone" is an enrolment deleted
+	// mid-verification. A single guarded UPDATE cannot tell them apart, and
+	// in both cases the caller did NOT spend the code, so it must not report
+	// success: two verifications of one code that both read the counter
+	// before either writes it are told apart only here.
 	MarkTOTPUsed(ctx context.Context, id string, step int64) error
 }
 

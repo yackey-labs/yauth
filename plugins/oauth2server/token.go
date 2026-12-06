@@ -324,13 +324,22 @@ func (p *oauth2Plugin) grantRefreshToken(host plugin.PluginHost, w http.Response
 	// reason the client binding above is: an over-broad request must be a
 	// no-op, not something that burns the caller's token and then trips reuse
 	// detection — that would turn a client bug into a family-wide sign-out.
-	granted := p.grantedScopes(r.Context(), host, stored, client)
+	granted, ok := p.grantedScopes(r.Context(), host, stored, client)
+	if !ok {
+		writeOAuthError(w, "invalid_grant", "refresh token carries no recorded grant; re-authorize")
+		return
+	}
 	scopes := splitScopes(f.Scope)
 	if len(scopes) == 0 {
 		// RFC 6749 §6: omitted scope means "identical to the scope
 		// originally granted", less any scope an admin has since removed from
-		// the client's registration.
+		// the client's registration. When that removes all of it, nothing the
+		// resource owner granted is left to issue.
 		scopes = narrowToRegisteredScopes(client, granted)
+		if len(scopes) == 0 && len(granted) > 0 {
+			writeOAuthError(w, "invalid_grant", "no scope granted to this refresh token is still registered for this client")
+			return
+		}
 	} else if !consentCovers(granted, scopes) {
 		writeOAuthError(w, "invalid_scope", "requested scope exceeds the scope granted to this refresh token")
 		return
@@ -519,7 +528,8 @@ func (p *oauth2Plugin) revokeWhatSpentCodeMinted(ctx context.Context, host plugi
 }
 
 // grantedScopes answers "what did the resource owner actually grant this
-// refresh token?" — the ceiling a refresh request may not exceed.
+// refresh token?" — the ceiling a refresh request may not exceed. ok is false
+// when no grant can be established, and the refresh is then refused.
 //
 // Normally that is recorded on the row itself. Rows written before migration
 // 010 have no record, and the two ways of handling that are both wrong on
@@ -529,27 +539,32 @@ func (p *oauth2Plugin) revokeWhatSpentCodeMinted(ctx context.Context, host plugi
 //
 //   - the consent record for (user, client): the resource owner's own
 //     recorded grant, written by every authorization-code flow; then
-//   - the client's registered scopes: an admin-controlled ceiling, and
-//     exactly what the pre-fix code already fell back to when no scope was
-//     requested. This covers the device flow (which writes no consent row)
-//     and client_credentials-derived rows, which have no user at all.
+//   - for a row with no user behind it (the client_credentials shape), the
+//     client's registered scopes, which are the whole of what that client
+//     may be issued anyway.
 //
-// The resolved set is written onto the rotated row by the caller, so a family
-// takes this path at most once. See migration 010.
-func (p *oauth2Plugin) grantedScopes(ctx context.Context, host plugin.PluginHost, stored *domain.RefreshToken, client *domain.OAuth2Client) []string {
+// A user-backed row with neither has no grant to reconstruct. The client's
+// live registration is not one: an admin can widen it after the fact, and the
+// widened scopes would reach the user's tokens without their consent. Such a
+// row is refused and the client re-runs the authorization flow. Every row
+// minted since migration 010 records its grant, and every rotation writes the
+// resolved set onto the new row, so only a pre-010 family that has not
+// refreshed since (a device-flow family, which writes no consent) lands here.
+func (p *oauth2Plugin) grantedScopes(ctx context.Context, host plugin.PluginHost, stored *domain.RefreshToken, client *domain.OAuth2Client) ([]string, bool) {
 	if recorded, ok := recordedScopes(stored.Scopes); ok {
-		return recorded
+		return recorded, true
 	}
 	// stored.UserID == client.ClientID marks a row with no user behind it
 	// (the client_credentials shape); there is no consent to consult.
-	if stored.UserID != client.ClientID {
-		if consent, err := host.Repo().GetConsentByUserAndClient(ctx, stored.UserID, client.ClientID); err == nil && consent != nil {
-			if granted := decodeScopes(consent.Scopes); len(granted) > 0 {
-				return granted
-			}
+	if stored.UserID == client.ClientID {
+		return decodeScopes(client.Scopes), true
+	}
+	if consent, err := host.Repo().GetConsentByUserAndClient(ctx, stored.UserID, client.ClientID); err == nil && consent != nil {
+		if granted := decodeScopes(consent.Scopes); len(granted) > 0 {
+			return granted, true
 		}
 	}
-	return decodeScopes(client.Scopes)
+	return nil, false
 }
 
 // mintTokensWithFamily is the shared issuance path for both

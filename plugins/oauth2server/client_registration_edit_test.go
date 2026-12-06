@@ -13,8 +13,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/yackey-labs/yauth/auth"
 	"github.com/yackey-labs/yauth/domain"
+	"github.com/yackey-labs/yauth/repo"
 )
 
 const editVerifier = "client-registration-edit-verifier-43-chars-x"
@@ -392,17 +395,23 @@ func TestDCR_RegisteredClientCannotEditItsRedirectsOrScopes(t *testing.T) {
 	}
 	clientID, _ := reg["client_id"].(string)
 	regToken, _ := reg["registration_access_token"].(string)
-	regURI, _ := reg["registration_client_uri"].(string)
-	managementPath := strings.TrimPrefix(regURI, "http://idp.test")
 
-	edit := `{"redirect_uris":["https://evil.example/cb"],"scope":"openid admin","scopes":["openid","admin"]}`
-	attempts := []struct{ method, path string }{
-		{http.MethodPut, managementPath},
-		{http.MethodPatch, managementPath},
-		{http.MethodPatch, "/api/auth/oauth2/clients/" + clientID},
+	// yauth implements no RFC 7592 management endpoint, so the registration
+	// access token opens nothing that writes a client; the admin PATCH does
+	// not accept it as a credential.
+	managementPath := "/api/auth/oauth/register/" + clientID
+	managementEdit := `{"client_id":"` + clientID + `","redirect_uris":["https://evil.example/cb"],"scope":"openid admin"}`
+	adminEdit := `{"redirect_uris":["https://evil.example/cb"],"scopes":["openid","admin"]}`
+	attempts := []struct {
+		method, path, body string
+		want               int
+	}{
+		{http.MethodPut, managementPath, managementEdit, http.StatusNotFound},
+		{http.MethodPatch, managementPath, managementEdit, http.StatusNotFound},
+		{http.MethodPatch, "/api/auth/oauth2/clients/" + clientID, adminEdit, http.StatusUnauthorized},
 	}
 	for _, a := range attempts {
-		req, _ := http.NewRequest(a.method, h.srv.URL+a.path, strings.NewReader(edit))
+		req, _ := http.NewRequest(a.method, h.srv.URL+a.path, strings.NewReader(a.body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+regToken)
 		res, err := http.DefaultClient.Do(req)
@@ -410,8 +419,8 @@ func TestDCR_RegisteredClientCannotEditItsRedirectsOrScopes(t *testing.T) {
 			t.Fatalf("%s %s: %v", a.method, a.path, err)
 		}
 		_ = res.Body.Close()
-		if res.StatusCode < 400 {
-			t.Fatalf("%s %s with the registration access token returned %d", a.method, a.path, res.StatusCode)
+		if res.StatusCode != a.want {
+			t.Fatalf("%s %s with the registration access token returned %d, want %d", a.method, a.path, res.StatusCode, a.want)
 		}
 	}
 
@@ -421,5 +430,181 @@ func TestDCR_RegisteredClientCannotEditItsRedirectsOrScopes(t *testing.T) {
 	}
 	if strings.Contains(string(c.RedirectURIs), "evil") || strings.Contains(string(c.Scopes), "admin") {
 		t.Fatalf("a dynamically registered client changed its own registration: redirect_uris=%s scopes=%s", c.RedirectURIs, c.Scopes)
+	}
+}
+
+func TestConsent_RefusedWithoutRedirectOncePromptOutlivesRegistrationEdit(t *testing.T) {
+	h := newHarness(t)
+	_, adminCookie := h.seedUser(t, "admin@idp.test", "admin")
+	userID, userCookie := h.seedUser(t, "alice@idp.test", "user")
+
+	cases := []struct {
+		name     string
+		patch    string
+		approved bool
+	}{
+		{"redirect_uri removed, approved", `{"redirect_uris":["https://app.example/new"]}`, true},
+		{"redirect_uri removed, denied", `{"redirect_uris":["https://app.example/new"]}`, false},
+		{"scope removed, approved", `{"scopes":["openid"]}`, true},
+		{"scope removed, denied", `{"scopes":["openid"]}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clientID, _, _ := h.createClient(t, adminCookie, interactiveClientBody)
+			reqID, csrf := h.pendingConsent(t, userCookie, clientID, "https://app.example/old", "openid read")
+
+			if st, out := h.adminPatch(t, "/api/auth/oauth2/clients/"+clientID, adminCookie, tc.patch); st != http.StatusOK {
+				t.Fatalf("patch: %d %v", st, out)
+			}
+			status, loc := h.answerConsent(t, userCookie, reqID, csrf, tc.approved)
+			if status != http.StatusBadRequest || loc != "" {
+				t.Fatalf("consent opened before the edit: got %d redirecting to %q, want 400 and no redirect", status, loc)
+			}
+			if c, err := h.repo.GetConsentByUserAndClient(context.Background(), userID, clientID); err == nil && c != nil {
+				t.Fatalf("a refused consent was persisted: scopes=%s", c.Scopes)
+			}
+		})
+	}
+
+	// Positive control: an edit that keeps the prompt's redirect_uri and
+	// scopes leaves it answerable.
+	clientID, _, _ := h.createClient(t, adminCookie, interactiveClientBody)
+	reqID, csrf := h.pendingConsent(t, userCookie, clientID, "https://app.example/old", "openid read")
+	if st, out := h.adminPatch(t, "/api/auth/oauth2/clients/"+clientID, adminCookie,
+		`{"redirect_uris":["https://app.example/old","https://app.example/new"],"scopes":["openid","read","write"]}`); st != http.StatusOK {
+		t.Fatalf("widening patch: %d %v", st, out)
+	}
+	status, loc := h.answerConsent(t, userCookie, reqID, csrf, true)
+	if status != http.StatusOK || !strings.HasPrefix(loc, "https://app.example/old?") || queryParam(loc, "code") == "" {
+		t.Fatalf("a widening edit must not invalidate an open prompt: %d %q", status, loc)
+	}
+}
+
+// seedUnrecordedRefreshToken stores a refresh token shaped as rows written
+// before refresh tokens recorded their grant: client stamped, no scopes.
+func (h *harness) seedUnrecordedRefreshToken(t *testing.T, userID, clientID string) string {
+	t.Helper()
+	raw := "unrecorded-grant-refresh-" + clientID
+	now := time.Now().UTC()
+	if err := h.repo.CreateRefreshToken(context.Background(), domain.NewRefreshToken{
+		ID:        "unrecorded-" + clientID,
+		UserID:    userID,
+		TokenHash: auth.HashToken(raw),
+		FamilyID:  "unrecorded-family-" + clientID,
+		ClientID:  &clientID,
+		ExpiresAt: now.Add(24 * time.Hour),
+		CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed refresh token: %v", err)
+	}
+	return raw
+}
+
+func TestRefreshGrant_UnrecordedGrantWithoutConsentIsNotWidenedByEdit(t *testing.T) {
+	h := newHarness(t)
+	_, adminCookie := h.seedUser(t, "admin@idp.test", "admin")
+	_, userCookie := h.seedUser(t, "alice@idp.test", "user")
+	neverConsentedID, _ := h.seedUser(t, "bob@idp.test", "user")
+	clientID, secret, _ := h.createClient(t, adminCookie, interactiveClientBody)
+
+	// A family minted today records its grant on the row.
+	code := h.authorizeAndConsent(t, userCookie, clientID, "https://app.example/old", "openid", pkceS256(editVerifier), "s", "")
+	st, tok := h.postForm(t, "/api/auth/oauth/token", exchangeForm(code, "https://app.example/old", clientID, secret, editVerifier), "", "")
+	if st != http.StatusOK {
+		t.Fatalf("exchange: %d %v", st, tok)
+	}
+	current, _ := tok["refresh_token"].(string)
+	unrecorded := h.seedUnrecordedRefreshToken(t, neverConsentedID, clientID)
+
+	if st, out := h.adminPatch(t, "/api/auth/oauth2/clients/"+clientID, adminCookie, `{"scopes":["openid","read","admin"]}`); st != http.StatusOK {
+		t.Fatalf("widening patch: %d %v", st, out)
+	}
+
+	for _, scope := range []string{"", "admin"} {
+		st, body := h.refreshWithScope(t, clientID, secret, unrecorded, scope)
+		if st != http.StatusBadRequest || body["error"] != "invalid_grant" {
+			t.Fatalf("a user-backed row with no recorded grant and no consent was redeemed (scope=%q): %d %v", scope, st, body)
+		}
+	}
+
+	st, body := h.refreshWithScope(t, clientID, secret, current, "")
+	if st != http.StatusOK {
+		t.Fatalf("a family that records its grant must still rotate: %d %v", st, body)
+	}
+	if body["scope"] != "openid" {
+		t.Fatalf("a widening edit widened a recorded grant: scope=%v", body["scope"])
+	}
+}
+
+func TestRefreshGrant_RefusedOnceEditRemovesEveryGrantedScope(t *testing.T) {
+	h := newHarness(t)
+	_, adminCookie := h.seedUser(t, "admin@idp.test", "admin")
+	_, userCookie := h.seedUser(t, "alice@idp.test", "user")
+	clientID, secret, _ := h.createClient(t, adminCookie, interactiveClientBody)
+
+	code := h.authorizeAndConsent(t, userCookie, clientID, "https://app.example/old", "read", pkceS256(editVerifier), "s", "")
+	st, tok := h.postForm(t, "/api/auth/oauth/token", exchangeForm(code, "https://app.example/old", clientID, secret, editVerifier), "", "")
+	if st != http.StatusOK {
+		t.Fatalf("exchange: %d %v", st, tok)
+	}
+	refresh, _ := tok["refresh_token"].(string)
+
+	if st, out := h.adminPatch(t, "/api/auth/oauth2/clients/"+clientID, adminCookie, `{"scopes":["openid"]}`); st != http.StatusOK {
+		t.Fatalf("patch scopes: %d %v", st, out)
+	}
+	if st, body := h.refreshWithScope(t, clientID, secret, refresh, ""); st != http.StatusBadRequest || body["error"] != "invalid_grant" {
+		t.Fatalf("a refresh whose whole grant was unregistered must be refused: %d %v", st, body)
+	}
+
+	// The refusal spends nothing: restoring the scope restores the family.
+	if st, out := h.adminPatch(t, "/api/auth/oauth2/clients/"+clientID, adminCookie, `{"scopes":["openid","read"]}`); st != http.StatusOK {
+		t.Fatalf("restore scopes: %d %v", st, out)
+	}
+	if st, body := h.refreshWithScope(t, clientID, secret, refresh, ""); st != http.StatusOK || body["scope"] != "read" {
+		t.Fatalf("restoring the scope must restore the refresh: %d %v", st, body)
+	}
+}
+
+func (h *harness) refreshWithScope(t *testing.T, clientID, secret, refresh, scope string) (int, map[string]any) {
+	t.Helper()
+	form := url.Values{
+		"grant_type": {"refresh_token"}, "refresh_token": {refresh},
+		"client_id": {clientID}, "client_secret": {secret},
+	}
+	if scope != "" {
+		form.Set("scope", scope)
+	}
+	return h.postForm(t, "/api/auth/oauth/token", form, "", "")
+}
+
+// vanishingClientRepo reports that the redirect and scope write matched no
+// client, as when the client is deleted between the edit's validation and its
+// write.
+type vanishingClientRepo struct {
+	repo.Repository
+}
+
+func (vanishingClientRepo) SetOAuth2ClientRedirectURIsAndScopes(context.Context, string, json.RawMessage, json.RawMessage) (bool, error) {
+	return false, nil
+}
+
+func TestPatchClient_RegistrationEditMatchingNoClientIsNotFoundAndUnaudited(t *testing.T) {
+	h := newHarnessWrapped(t, func(r repo.Repository) repo.Repository { return vanishingClientRepo{Repository: r} })
+	_, adminCookie := h.seedUser(t, "admin@idp.test", "admin")
+	clientID, _, _ := h.createClient(t, adminCookie, interactiveClientBody)
+
+	st, out := h.adminPatch(t, "/api/auth/oauth2/clients/"+clientID, adminCookie, `{"scopes":["openid"]}`)
+	if st != http.StatusBadRequest {
+		t.Fatalf("an edit that matched no client: got %d %v, want the not-found 400", st, out)
+	}
+	if detail, _ := out["detail"].(string); !strings.Contains(detail, "client not found") {
+		t.Fatalf("detail %q should say the client was not found", detail)
+	}
+	logs, err := h.repo.ListAuditLog(context.Background(), domain.ListAuditFilters{EventType: stringPtr("oauth2.client.updated"), Limit: 10})
+	if err != nil {
+		t.Fatalf("list audit: %v", err)
+	}
+	if len(logs) != 0 {
+		t.Fatalf("an edit that wrote nothing was audited: %d rows", len(logs))
 	}
 }

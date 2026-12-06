@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -110,6 +111,46 @@ type metadataDocumentResolver struct {
 	http     *http.Client
 	inflight singleflight.Group
 	slots    chan struct{}
+
+	failedMu sync.Mutex
+	failed   map[string]failedRefresh
+}
+
+// failedRefresh is a stored client whose last re-fetch failed. Until retryAt
+// every lookup answers as that fetch did, so an anonymous caller cannot turn
+// each request into an outbound fetch and an audit row, and an outage does
+// not hold every request for the fetch timeout.
+type failedRefresh struct {
+	retryAt time.Time
+	err     *metadataDocumentError
+}
+
+func (r *metadataDocumentResolver) recentFailure(clientID string, now time.Time) (*metadataDocumentError, bool) {
+	r.failedMu.Lock()
+	defer r.failedMu.Unlock()
+	f, ok := r.failed[clientID]
+	if !ok || !now.Before(f.retryAt) {
+		return nil, false
+	}
+	return f.err, true
+}
+
+func (r *metadataDocumentResolver) recordFailure(clientID string, err *metadataDocumentError, retryAt time.Time) {
+	r.failedMu.Lock()
+	defer r.failedMu.Unlock()
+	now := time.Now()
+	for id, f := range r.failed {
+		if !now.Before(f.retryAt) {
+			delete(r.failed, id)
+		}
+	}
+	r.failed[clientID] = failedRefresh{retryAt: retryAt, err: err}
+}
+
+func (r *metadataDocumentResolver) clearFailure(clientID string) {
+	r.failedMu.Lock()
+	defer r.failedMu.Unlock()
+	delete(r.failed, clientID)
 }
 
 func newMetadataDocumentResolver(cfg Config) *metadataDocumentResolver {
@@ -128,8 +169,9 @@ func newMetadataDocumentResolver(cfg Config) *metadataDocumentResolver {
 		c.Timeout = cfg.CIMDFetchTimeout
 	}
 	return &metadataDocumentResolver{
-		http:  c,
-		slots: make(chan struct{}, maxConcurrentMetadataFetches),
+		http:   c,
+		slots:  make(chan struct{}, maxConcurrentMetadataFetches),
+		failed: map[string]failedRefresh{},
 	}
 }
 
@@ -206,6 +248,9 @@ func (p *oauth2Plugin) lookupClient(ctx context.Context, host plugin.PluginHost,
 		if mode == lookupStored || fresh || stored.BannedAt != nil {
 			return stored, nil
 		}
+		if mde, ok := p.cimd.recentFailure(clientID, now); ok {
+			return p.answerFailedRefresh(stored, mde, now)
+		}
 	} else if mode != lookupMayCreate {
 		return nil, yautherr.ErrNotFound
 	}
@@ -235,8 +280,10 @@ func (p *oauth2Plugin) refreshMetadataDocumentClient(ctx context.Context, host p
 		if !errors.As(ferr, &mde) {
 			mde = &metadataDocumentError{transient: true, description: metadataDocumentUnavailable}
 		}
-		if mde.transient && stored != nil && stored.MetadataExpiresAt != nil &&
-			now.Before(stored.MetadataExpiresAt.Add(p.cfg.CIMDStaleIfError)) {
+		if stored != nil {
+			p.cimd.recordFailure(clientID, mde, now.Add(p.cfg.CIMDMinCacheTTL))
+		}
+		if mde.transient && p.withinStaleIfError(stored, now) {
 			return stored, nil
 		}
 		if stored != nil && errors.Is(ferr, errClientIDMismatch) {
@@ -252,6 +299,7 @@ func (p *oauth2Plugin) refreshMetadataDocumentClient(ctx context.Context, host p
 		return nil, mde
 	}
 
+	p.cimd.clearFailure(clientID)
 	doc.ID = uuid.NewString()
 	doc.CreatedAt = now
 	doc.FetchedAt = now
@@ -276,6 +324,23 @@ func (p *oauth2Plugin) refreshMetadataDocumentClient(ctx context.Context, host p
 		})
 	}
 	return saved, nil
+}
+
+// withinStaleIfError reports whether stored may still answer while its host is
+// failing. The window runs from the document's last expiry, which a failed
+// fetch does not move.
+func (p *oauth2Plugin) withinStaleIfError(stored *domain.OAuth2Client, now time.Time) bool {
+	return stored != nil && stored.MetadataExpiresAt != nil &&
+		now.Before(stored.MetadataExpiresAt.Add(p.cfg.CIMDStaleIfError))
+}
+
+// answerFailedRefresh answers a lookup that falls inside a failed re-fetch's
+// retry window as the failed fetch was answered.
+func (p *oauth2Plugin) answerFailedRefresh(stored *domain.OAuth2Client, mde *metadataDocumentError, now time.Time) (*domain.OAuth2Client, error) {
+	if mde.transient && p.withinStaleIfError(stored, now) {
+		return stored, nil
+	}
+	return nil, mde
 }
 
 // fetchedDocument is a validated document, ready to store.

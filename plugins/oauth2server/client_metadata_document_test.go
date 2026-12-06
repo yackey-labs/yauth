@@ -1033,3 +1033,51 @@ func TestMetadataDocumentClient_PublishedKeyFailureSaysNothingAboutTheResponse(t
 		t.Fatalf("exchange with unreadable keys: %d %v", status, body)
 	}
 }
+
+func TestMetadataDocumentClient_RefusedRefetchIsRetriedOncePerWindow(t *testing.T) {
+	const window = 200 * time.Millisecond
+	h := newCIMDHarness(t, func(c *oauth2server.Config) { c.CIMDMinCacheTTL = window })
+	h.docs.serveDocument(appClientID, appDocument(), "max-age=3600")
+	_, cookie := h.seedUser(t, "alice@idp.test", "user")
+	h.authorize(t, cookie, appClientID, appRedirect)
+
+	h.docs.serve(appClientID, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })
+	h.expireDocument(t, appClientID, time.Second)
+	revoke := url.Values{"token": {"x"}, "client_id": {appClientID}}
+	for range 20 {
+		if status, body := h.postForm(t, "/api/auth/oauth/revoke", revoke, "", ""); body["error"] != "invalid_client" {
+			t.Fatalf("revoke for a client whose document is gone: %d %v", status, body)
+		}
+	}
+	if n := h.docs.fetches(appClientID); n != 2 {
+		t.Fatalf("20 requests in one window fetched the document %d times, want 2 (create and one retry)", n)
+	}
+	if n := len(h.auditEvents(t, "oauth2.client.metadata_document.rejected")); n != 1 {
+		t.Fatalf("20 requests in one window wrote %d rejection audit rows, want 1", n)
+	}
+
+	time.Sleep(window + 50*time.Millisecond)
+	h.postForm(t, "/api/auth/oauth/revoke", revoke, "", "")
+	if n := h.docs.fetches(appClientID); n != 3 {
+		t.Fatalf("after the window the document was fetched %d times in all, want 3", n)
+	}
+}
+
+func TestMetadataDocumentClient_OutageIsCheckedOncePerWindowWhileTheCachedCopyServes(t *testing.T) {
+	h := newCIMDHarness(t, nil)
+	h.docs.serveDocument(appClientID, appDocument(), "")
+	_, cookie := h.seedUser(t, "alice@idp.test", "user")
+	h.authorize(t, cookie, appClientID, appRedirect)
+
+	h.docs.serve(appClientID, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) })
+	h.expireDocument(t, appClientID, time.Minute)
+	revoke := url.Values{"token": {"x"}, "client_id": {appClientID}}
+	for range 10 {
+		if status, body := h.postForm(t, "/api/auth/oauth/revoke", revoke, "", ""); status != http.StatusOK {
+			t.Fatalf("revoke during a short outage: %d %v", status, body)
+		}
+	}
+	if n := h.docs.fetches(appClientID); n != 2 {
+		t.Fatalf("10 requests during an outage fetched the document %d times, want 2", n)
+	}
+}

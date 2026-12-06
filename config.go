@@ -150,8 +150,8 @@ type RateLimitConfig struct {
 	// ONE source of truth for the number.
 	OAuthToken      RateLimitRule
 	OAuthIntrospect RateLimitRule
-	// OAuthDeviceVerify covers POST /oauth/device, the user-code entry of the
-	// device flow. See plugin.RateLimitOAuthDeviceVerify. Like the two above it
+	// OAuthDeviceVerify covers GET and POST /oauth/device, the user-code entry
+	// of the device flow (both methods take and approve a user_code). See plugin.RateLimitOAuthDeviceVerify. Like the two above it
 	// has no value here, so oauth2server's own default applies.
 	OAuthDeviceVerify RateLimitRule
 }

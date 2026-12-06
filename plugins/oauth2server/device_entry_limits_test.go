@@ -85,13 +85,18 @@ func TestDeviceEntry_LimitedPerUserWhateverTheIP(t *testing.T) {
 	if status != http.StatusTooManyRequests {
 		t.Fatal("one user kept guessing user codes with the per-IP limiter off and was never refused")
 	}
+	if _, body := h.enterUserCode(t, guesser, "BCDF-GHJK"); body["retry_after"] == nil || body["error"] != nil {
+		t.Fatalf("per-user refusal body = %v, want the same problem+json as the per-IP limiter", body)
+	}
 	if status, body := h.enterUserCode(t, bystander, "BCDF-GHJK"); status == http.StatusTooManyRequests {
 		t.Fatalf("another user was refused by the guesser's budget: %v", body)
 	}
 }
 
-func TestDevicePolling_FasterThanIntervalGetsSlowDown(t *testing.T) {
-	h := newHarness(t)
+// startDeviceFlow registers a public device client, starts a device
+// authorization and returns the poll form, the device code and its interval.
+func (h *harness) startDeviceFlow(t *testing.T) (url.Values, string, int) {
+	t.Helper()
 	_, adminCookie := h.seedUser(t, "admin@idp.test", "admin")
 	clientID, _, _ := h.createClient(t, adminCookie, `{"name":"tv","redirect_uris":[],"grant_types":["urn:ietf:params:oauth:grant-type:device_code"],"scopes":["read"],"is_public":true,"token_endpoint_auth_method":"none"}`)
 
@@ -100,12 +105,17 @@ func TestDevicePolling_FasterThanIntervalGetsSlowDown(t *testing.T) {
 		t.Fatalf("device/code: %d %v", status, da)
 	}
 	deviceCode := da["device_code"].(string)
-	interval := int(da["interval"].(float64))
 	poll := url.Values{
 		"grant_type":  {"urn:ietf:params:oauth:grant-type:device_code"},
 		"device_code": {deviceCode},
 		"client_id":   {clientID},
 	}
+	return poll, deviceCode, int(da["interval"].(float64))
+}
+
+func TestDevicePolling_FasterThanIntervalGetsSlowDown(t *testing.T) {
+	h := newHarness(t)
+	poll, deviceCode, interval := h.startDeviceFlow(t)
 
 	if _, body := h.postForm(t, "/api/auth/oauth/token", poll, "", ""); body["error"] != "authorization_pending" {
 		t.Fatalf("first poll: %v, want authorization_pending", body)
@@ -129,5 +139,54 @@ func TestDevicePolling_FasterThanIntervalGetsSlowDown(t *testing.T) {
 	}
 	if _, body := h.postForm(t, "/api/auth/oauth/token", poll, "", ""); body["error"] != "authorization_pending" {
 		t.Fatalf("poll after the interval: %v, want authorization_pending", body)
+	}
+}
+
+func TestDevicePolling_OnTheIntervalWithJitterIsNotSlowedDown(t *testing.T) {
+	h := newHarness(t)
+	poll, deviceCode, interval := h.startDeviceFlow(t)
+	if _, body := h.postForm(t, "/api/auth/oauth/token", poll, "", ""); body["error"] != "authorization_pending" {
+		t.Fatalf("first poll: %v, want authorization_pending", body)
+	}
+
+	ctx := context.Background()
+	dc, err := h.repo.GetDeviceCodeByDeviceCodeHash(ctx, auth.HashToken(deviceCode))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A fixed ticker at exactly the interval whose previous request was
+	// delayed in transit: the gap seen here is a little under the interval.
+	earlyBy := 500 * time.Millisecond
+	if err := h.repo.UpdateDeviceCodeLastPolled(ctx, dc.ID, time.Now().UTC().Add(-time.Duration(interval)*time.Second+earlyBy)); err != nil {
+		t.Fatal(err)
+	}
+	if _, body := h.postForm(t, "/api/auth/oauth/token", poll, "", ""); body["error"] != "authorization_pending" {
+		t.Fatalf("poll %v under the interval: %v, want authorization_pending", earlyBy, body)
+	}
+	if dc, _ = h.repo.GetDeviceCodeByDeviceCodeHash(ctx, auth.HashToken(deviceCode)); dc.Interval != interval {
+		t.Fatalf("interval grew to %d for a client polling on its interval", dc.Interval)
+	}
+}
+
+func TestDevicePolling_SlowDownStopsGrowingTheIntervalAtAMinute(t *testing.T) {
+	h := newHarness(t)
+	poll, deviceCode, _ := h.startDeviceFlow(t)
+	ctx := context.Background()
+	dc, err := h.repo.GetDeviceCodeByDeviceCodeHash(ctx, auth.HashToken(deviceCode))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.repo.UpdateDeviceCodeInterval(ctx, dc.ID, 58); err != nil {
+		t.Fatal(err)
+	}
+
+	h.postForm(t, "/api/auth/oauth/token", poll, "", "")
+	for i := 0; i < 3; i++ {
+		if _, body := h.postForm(t, "/api/auth/oauth/token", poll, "", ""); body["error"] != "slow_down" {
+			t.Fatalf("rapid poll %d: %v, want slow_down", i, body)
+		}
+	}
+	if dc, _ = h.repo.GetDeviceCodeByDeviceCodeHash(ctx, auth.HashToken(deviceCode)); dc.Interval != 60 {
+		t.Fatalf("interval after repeated slow_down = %d, want it held at 60", dc.Interval)
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"math/big"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,9 +28,16 @@ const (
 	deviceVerifyPerUserReset = 10 * time.Minute
 )
 
-// slowDownStep is how much a client polling too fast must add to its
-// interval, for this and every later poll (RFC 8628 §3.5).
-const slowDownStep = 5
+// Polling pace (RFC 8628 §3.5). A client polling too fast must add
+// slowDownStep seconds to its interval for this and every later poll, up to
+// maxPollInterval. A poll counts as too fast only when it beats the interval
+// by more than pollJitter, so a client on a fixed ticker at exactly the
+// interval is not slowed down when network delay bunches two requests.
+const (
+	slowDownStep    = 5
+	maxPollInterval = 60
+	pollJitter      = time.Second
+)
 
 // userCodeAlphabet is the unambiguous alphabet (no I/O/0/1, no
 // vowels) used for the human-readable user_code in the device flow.
@@ -156,9 +162,8 @@ func (p *oauth2Plugin) handleDeviceVerify(host plugin.PluginHost) http.HandlerFu
 			writeOAuthError(w, "invalid_request", "user_code is required")
 			return
 		}
-		if !allowUserCodeEntry(r.Context(), host, au.User.ID) {
-			w.Header().Set("Retry-After", strconv.Itoa(int(deviceVerifyPerUserReset.Seconds())))
-			writeJSON(w, http.StatusTooManyRequests, oauthError{Error: "slow_down", ErrorDescription: "too many user codes entered; try again later"})
+		if allowed, retryAfter := allowUserCodeEntry(r.Context(), host, au.User.ID); !allowed {
+			middleware.WriteRateLimited(w, deviceVerifyPerUserMax, retryAfter)
 			return
 		}
 		dc, err := host.Repo().GetDeviceCodeByUserCodePending(r.Context(), req.UserCode)
@@ -293,7 +298,9 @@ func (p *oauth2Plugin) grantDeviceCode(host plugin.PluginHost, w http.ResponseWr
 		now := time.Now().UTC()
 		_ = host.Repo().UpdateDeviceCodeLastPolled(r.Context(), dc.ID, now)
 		if polledTooSoon(dc, now) {
-			_ = host.Repo().UpdateDeviceCodeInterval(r.Context(), dc.ID, dc.Interval+slowDownStep)
+			if dc.Interval < maxPollInterval {
+				_ = host.Repo().UpdateDeviceCodeInterval(r.Context(), dc.ID, min(dc.Interval+slowDownStep, maxPollInterval))
+			}
 			writeOAuthError(w, "slow_down", "polling faster than the interval; wait longer between requests")
 			return
 		}
@@ -349,22 +356,23 @@ func (p *oauth2Plugin) grantDeviceCode(host plugin.PluginHost, w http.ResponseWr
 }
 
 // polledTooSoon reports whether this poll came sooner than the device code's
-// interval after the previous one.
+// interval after the previous one, less pollJitter.
 func polledTooSoon(dc *domain.DeviceCode, now time.Time) bool {
 	if dc.LastPolledAt == nil {
 		return false
 	}
-	return now.Sub(*dc.LastPolledAt) < time.Duration(dc.Interval)*time.Second
+	return now.Sub(*dc.LastPolledAt) < time.Duration(dc.Interval)*time.Second-pollJitter
 }
 
-// allowUserCodeEntry spends one of the user's user-code entries. It fails
-// open on a rate-limit backend error, as middleware.RateLimit does.
-func allowUserCodeEntry(ctx context.Context, host plugin.PluginHost, userID string) bool {
+// allowUserCodeEntry spends one of the user's user-code entries and, when the
+// budget is spent, says how long until it refills. It fails open on a
+// rate-limit backend error, as middleware.RateLimit does.
+func allowUserCodeEntry(ctx context.Context, host plugin.PluginHost, userID string) (bool, time.Duration) {
 	res, err := host.Repo().CheckRateLimit(ctx, string(plugin.RateLimitOAuthDeviceVerify)+":user:"+userID, deviceVerifyPerUserMax, deviceVerifyPerUserReset)
 	if err != nil {
-		return true
+		return true, 0
 	}
-	return res.Allowed
+	return res.Allowed, res.RetryAfter
 }
 
 // generateUserCode returns an 8-character user_code drawn from the

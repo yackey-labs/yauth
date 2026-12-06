@@ -280,7 +280,7 @@ type SessionConfig struct {
 //	                 POST /mfa/backup-codes/regenerate
 //	oauth_token      POST /oauth/token, POST /oauth/device/code
 //	oauth_introspect POST /oauth/introspect, POST /oauth/revoke
-//	oauth_device_verify POST /oauth/device (device-flow user-code entry)
+//	oauth_device_verify GET and POST /oauth/device (device-flow user-code entry)
 //
 // The three MFA management routes join mfa_verify because they check the same
 // six-digit secret via the X-MFA-Code step-up header; sharing the bucket stops

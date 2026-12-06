@@ -864,7 +864,7 @@ attacker's budget:
 | `mfa_verify` | 10 / 60s | `POST /mfa/verify`, `POST /token/mfa`, `POST /mfa/totp/setup`, `DELETE /mfa/totp`, `POST /mfa/backup-codes/regenerate` |
 | `oauth_token` | 150 / 60s | `POST /oauth/token`, `POST /oauth/device/code` |
 | `oauth_introspect` | 300 / 60s | `POST /oauth/introspect`, `POST /oauth/revoke` |
-| `oauth_device_verify` | 20 / 60s | `POST /oauth/device` (device-flow user-code entry; each signed-in user also has a fixed budget of 10 per 10 minutes, whatever their address) |
+| `oauth_device_verify` | 20 / 60s | `GET` and `POST /oauth/device` (device-flow user-code entry, both methods; each signed-in user also has a fixed budget of 10 per 10 minutes, whatever their address) |
 
 ```yaml
 rate_limit:

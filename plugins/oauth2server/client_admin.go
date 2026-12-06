@@ -106,8 +106,10 @@ type createClientResponse struct {
 }
 
 // createClientOutput wraps createClientResponse; DefaultStatus drives the 201.
+// The body can carry a client secret, so it is never cached.
 type createClientOutput struct {
-	Body createClientResponse
+	CacheControl string `header:"Cache-Control"`
+	Body         createClientResponse
 }
 
 // patchClientRequest is the body for PATCH /oauth2/clients/{id}. Pointer
@@ -317,7 +319,7 @@ func (p *oauth2Plugin) handleCreateClient(host plugin.PluginHost) func(context.C
 		if err != nil {
 			return nil, huma.Error500InternalServerError("lookup created client: " + sanitizeErr(err))
 		}
-		return &createClientOutput{Body: createClientResponse{
+		return &createClientOutput{CacheControl: "no-store", Body: createClientResponse{
 			Client:       toClientJSON(*stored),
 			ClientSecret: rawSecret,
 		}}, nil
@@ -493,6 +495,11 @@ type launchMetadata struct {
 // written: an empty string clears a field, initiate_login_uri must be https,
 // and client_uri and logo_uri absolute URLs. It returns nil when the body
 // sent none of the three.
+//
+// Saving marks all three vetted, so a field the PATCH left out keeps its
+// current value only when that value was already vetted. On a client whose
+// launch metadata nobody vouched for, the fields the admin did not send are
+// cleared rather than vouched for unseen.
 func planLaunchMetadataEdit(ctx context.Context, host plugin.PluginHost, id string, initiateLoginURI, clientURI, logoURI *string) (*launchMetadata, error) {
 	if initiateLoginURI == nil && clientURI == nil && logoURI == nil {
 		return nil, nil
@@ -504,16 +511,20 @@ func planLaunchMetadataEdit(ctx context.Context, host plugin.PluginHost, id stri
 		}
 		return nil, huma.Error500InternalServerError(err.Error())
 	}
-	if initiateLoginURI == nil {
-		initiateLoginURI = cur.InitiateLoginURI
+	keepOrSent := func(sent, stored *string) *string {
+		if sent != nil {
+			return sent
+		}
+		if cur.LaunchMetadataVetted {
+			return stored
+		}
+		return nil
 	}
-	if clientURI == nil {
-		clientURI = cur.ClientURI
-	}
-	if logoURI == nil {
-		logoURI = cur.LogoURI
-	}
-	nInitiate, nClient, nLogo, reason := normalizeLaunchMetadata(initiateLoginURI, clientURI, logoURI)
+	nInitiate, nClient, nLogo, reason := normalizeLaunchMetadata(
+		keepOrSent(initiateLoginURI, cur.InitiateLoginURI),
+		keepOrSent(clientURI, cur.ClientURI),
+		keepOrSent(logoURI, cur.LogoURI),
+	)
 	if reason != "" {
 		return nil, huma.Error400BadRequest(reason)
 	}
@@ -687,7 +698,7 @@ func (p *oauth2Plugin) handleRotateClientSecret(host plugin.PluginHost) func(con
 		if err != nil {
 			return nil, huma.Error500InternalServerError("lookup rotated client: " + sanitizeErr(err))
 		}
-		return &createClientOutput{Body: createClientResponse{Client: toClientJSON(*updated), ClientSecret: &secret}}, nil
+		return &createClientOutput{CacheControl: "no-store", Body: createClientResponse{Client: toClientJSON(*updated), ClientSecret: &secret}}, nil
 	}
 }
 

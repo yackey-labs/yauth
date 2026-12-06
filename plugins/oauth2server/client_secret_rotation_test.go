@@ -179,3 +179,42 @@ func TestRotateClientSecret_RequiresAdmin(t *testing.T) {
 		t.Fatalf("the original secret stopped working after refused rotations: %d", got)
 	}
 }
+
+func (h *harness) adminPostHeaders(t *testing.T, path, adminCookie, body string) (int, http.Header, map[string]any) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, h.srv.URL+path, strings.NewReader(body))
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.AddCookie(&http.Cookie{Name: "yauth_session", Value: adminCookie})
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("post %s: %v", path, err)
+	}
+	defer res.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(res.Body).Decode(&out)
+	return res.StatusCode, res.Header, out
+}
+
+func TestClientSecretResponses_AreNeverCached(t *testing.T) {
+	h := newHarness(t)
+	_, admin := h.seedUser(t, "admin@idp.test", "admin")
+
+	status, header, body := h.adminPostHeaders(t, "/api/auth/oauth2/clients", admin, machineClientBody)
+	if status != http.StatusCreated {
+		t.Fatalf("create: %d %v", status, body)
+	}
+	if got := header.Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("create Cache-Control = %q, want no-store", got)
+	}
+	clientID, _ := body["client"].(map[string]any)["client_id"].(string)
+
+	status, header, body = h.adminPostHeaders(t, rotateSecretPath(clientID), admin, "")
+	if status != http.StatusOK {
+		t.Fatalf("rotate: %d %v", status, body)
+	}
+	if got := header.Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("rotate Cache-Control = %q, want no-store", got)
+	}
+}

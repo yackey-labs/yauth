@@ -113,3 +113,44 @@ func TestConsentPayload_ShowsLogoOnceAnAdminSetsIt(t *testing.T) {
 		t.Fatalf("consent logo_uri = %v, want the admin's", client["logo_uri"])
 	}
 }
+
+func TestConsentPayload_EditingAnotherLaunchFieldDoesNotVouchForTheStoredLogo(t *testing.T) {
+	h := newHarness(t)
+	_, admin := h.seedUser(t, "admin@idp.test", "admin")
+	_, alice := h.seedUser(t, "alice@idp.test", "user")
+	clientID := seedUnvettedDynamicClient(t, h, "https://attacker.example/bank-logo.png")
+
+	if st, out := h.adminPatch(t, "/api/auth/oauth2/clients/"+clientID, admin, `{"client_uri":""}`); st != http.StatusOK {
+		t.Fatalf("clear client_uri: %d %v", st, out)
+	}
+	status, body := h.getAuthorize(t, alice, clientID, pkceS256(editVerifier))
+	if status != http.StatusOK {
+		t.Fatalf("authorize: %d %v", status, body)
+	}
+	client, _ := body["client"].(map[string]any)
+	if v, present := client["logo_uri"]; present {
+		t.Fatalf("consent shows the logo nobody vouched for: %v", v)
+	}
+	if stored, _ := h.repo.GetOAuth2ClientByClientID(context.Background(), clientID); stored == nil || stored.LogoURI != nil {
+		t.Fatalf("stored logo after the edit = %v, want it cleared", stored)
+	}
+}
+
+func TestConsentPayload_EditingAnotherLaunchFieldKeepsAVouchedLogo(t *testing.T) {
+	h := newHarness(t)
+	_, admin := h.seedUser(t, "admin@idp.test", "admin")
+	_, alice := h.seedUser(t, "alice@idp.test", "user")
+	clientID, _, _ := h.createClient(t, admin, `{"name":"Branded","redirect_uris":["https://app.example/callback"],"grant_types":["authorization_code"],"scopes":["openid","read"],"is_public":true,"logo_uri":"https://app.example/logo.png"}`)
+
+	if st, out := h.adminPatch(t, "/api/auth/oauth2/clients/"+clientID, admin, `{"client_uri":"https://app.example"}`); st != http.StatusOK {
+		t.Fatalf("set client_uri: %d %v", st, out)
+	}
+	status, body := h.getAuthorize(t, alice, clientID, pkceS256(editVerifier))
+	if status != http.StatusOK {
+		t.Fatalf("authorize: %d %v", status, body)
+	}
+	client, _ := body["client"].(map[string]any)
+	if client["logo_uri"] != "https://app.example/logo.png" {
+		t.Fatalf("consent logo_uri = %v, want the admin's logo kept", client["logo_uri"])
+	}
+}

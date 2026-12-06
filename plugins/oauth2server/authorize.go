@@ -317,6 +317,11 @@ func (p *oauth2Plugin) handleConsent(host plugin.PluginHost) func(context.Contex
 		if client.BannedAt != nil {
 			return nil, huma.Error400BadRequest("client is banned")
 		}
+		// The client's redirect URIs may have changed too (an admin edit, a
+		// re-fetched metadata document); a URI it no longer lists gets no code.
+		if !redirectURIAllowed(client, pending.RedirectURI) {
+			return nil, huma.Error400BadRequest("redirect_uri is no longer registered for this client")
+		}
 		if client.EnforceGroupAssignment {
 			allowed, gerr := host.Repo().UserInAssignedGroup(ctx, client.ClientID, au.User.ID)
 			if gerr != nil {

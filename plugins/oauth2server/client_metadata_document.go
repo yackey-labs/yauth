@@ -311,13 +311,15 @@ func (p *oauth2Plugin) refreshMetadataDocumentClient(ctx context.Context, host p
 		return nil, err
 	}
 	switch {
-	case stored == nil:
+	case stored == nil && saved.ID == doc.ID:
+		// saved.ID is ours only when this upsert created the row; another
+		// request or server instance may have created it since the lookup.
 		p.auditMetadataDocument(ctx, host, "oauth2.client.registered", clientID, actorUserID, map[string]any{
 			"source":        "client_id_metadata_document",
 			"client_name":   derefString(saved.ClientName),
 			"redirect_uris": decodeScopes(saved.RedirectURIs),
 		})
-	case documentChanged(stored, saved):
+	case stored != nil && documentChanged(stored, saved):
 		p.auditMetadataDocument(ctx, host, "oauth2.client.metadata_document.changed", clientID, actorUserID, map[string]any{
 			"client_name":   derefString(saved.ClientName),
 			"redirect_uris": decodeScopes(saved.RedirectURIs),
@@ -606,6 +608,13 @@ type metadataDocument struct {
 	JWKS                              json.RawMessage `json:"jwks"`
 }
 
+// metadataDocumentMembers are the member names this server reads or refuses.
+var metadataDocumentMembers = []string{
+	"client_id", "client_name", "client_uri", "redirect_uris", "grant_types", "response_types", "scope",
+	"token_endpoint_auth_method", "token_endpoint_auth_methods_supported", "jwks_uri", "jwks",
+	"client_secret", "client_secret_expires_at",
+}
+
 // sharedSecretAuthMethods are the token endpoint auth methods a metadata
 // document must never name (§4.1, §5): there is no way to give a client a
 // secret it publishes to the world.
@@ -621,6 +630,16 @@ func (p *oauth2Plugin) parseMetadataDocument(body []byte, clientID string, priva
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(body, &fields); err != nil {
 		return nil, refuseMetadataDocument("the metadata document is not a JSON object")
+	}
+	// encoding/json matches member names without case, so "CLIENT_ID" would
+	// fill client_id and "Client_Secret" would slip past the check below.
+	// JSON member names are case-sensitive; a near-miss is refused.
+	for key := range fields {
+		for _, member := range metadataDocumentMembers {
+			if key != member && strings.EqualFold(key, member) {
+				return nil, refuseMetadataDocument("the metadata document's member %q must be spelled %q", key, member)
+			}
+		}
 	}
 	var doc metadataDocument
 	dec := json.NewDecoder(bytes.NewReader(body))

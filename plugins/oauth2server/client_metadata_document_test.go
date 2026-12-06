@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,7 +23,9 @@ import (
 	"github.com/yackey-labs/yauth/plugins/asymjwt"
 	"github.com/yackey-labs/yauth/plugins/bearer"
 	"github.com/yackey-labs/yauth/plugins/oauth2server"
+	"github.com/yackey-labs/yauth/repo"
 	"github.com/yackey-labs/yauth/repo/memrepo"
+	"github.com/yackey-labs/yauth/yautherr"
 )
 
 const (
@@ -113,6 +116,13 @@ type cimdHarness struct {
 // adjust the plugin config.
 func newCIMDHarness(t *testing.T, tweak func(*oauth2server.Config), extra ...plugin.Plugin) *cimdHarness {
 	t.Helper()
+	return newCIMDHarnessWrapped(t, tweak, nil, extra...)
+}
+
+// newCIMDHarnessWrapped is newCIMDHarness with the repo yauth sees optionally
+// wrapped; h.repo stays the underlying memrepo.
+func newCIMDHarnessWrapped(t *testing.T, tweak func(*oauth2server.Config), wrap func(repo.Repository) repo.Repository, extra ...plugin.Plugin) *cimdHarness {
+	t.Helper()
 	docs := &documentHost{handlers: map[string]http.Handler{}}
 	cfg := oauth2server.Config{
 		Issuer:         "http://idp.test",
@@ -125,7 +135,11 @@ func newCIMDHarness(t *testing.T, tweak func(*oauth2server.Config), extra ...plu
 		tweak(&cfg)
 	}
 	r := memrepo.New()
-	b := yauth.New(r, yauth.NewDefaultConfig()).
+	var yr repo.Repository = r
+	if wrap != nil {
+		yr = wrap(r)
+	}
+	b := yauth.New(yr, yauth.NewDefaultConfig()).
 		WithJWTSecret([]byte("test-only-jwt-secret-please-change-32b"))
 	for _, pl := range extra {
 		b = b.WithPlugin(pl)
@@ -393,6 +407,12 @@ func TestMetadataDocumentClient_RefusesDocumentsThatBreakTheRules(t *testing.T) 
 		"a redirect with a fragment": func(d map[string]any) { d["redirect_uris"] = []string{appRedirect + "#x"} },
 		"a javascript redirect":      func(d map[string]any) { d["redirect_uris"] = []string{"javascript:alert(1)"} },
 		"a field of the wrong type":  func(d map[string]any) { d["redirect_uris"] = appRedirect },
+		"client_id spelled in capitals": func(d map[string]any) {
+			delete(d, "client_id")
+			d["CLIENT_ID"] = appClientID
+		},
+		"a client_secret spelled in mixed case": func(d map[string]any) { d["Client_Secret"] = "s3cret" },
+		"a jwks spelled in capitals":            func(d map[string]any) { d["JWKS"] = privateSet },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -438,6 +458,10 @@ func TestMetadataDocumentClient_RefusesResponsesThatAreNotADocument(t *testing.T
 			_, _ = w.Write([]byte("<html>"))
 		},
 	}
+	wantDescription := map[string]string{
+		"over the size cap": "larger than 5120 bytes",
+		"not JSON":          "not a JSON object",
+	}
 	for name, handler := range cases {
 		t.Run(name, func(t *testing.T) {
 			h := newCIMDHarness(t, nil)
@@ -447,6 +471,9 @@ func TestMetadataDocumentClient_RefusesResponsesThatAreNotADocument(t *testing.T
 
 			status, body, location := h.authorize(t, cookie, appClientID, appRedirect)
 			requireRefusedWithoutRedirect(t, status, body, location, http.StatusBadRequest, "invalid_client")
+			if want := wantDescription[name]; want != "" && !strings.Contains(body["error_description"].(string), want) {
+				t.Fatalf("refused for %q, want a refusal naming %q", body["error_description"], want)
+			}
 			if n := h.docs.fetches("https://app.example.com/moved.json"); n != 0 {
 				t.Fatalf("a redirect was followed %d times", n)
 			}
@@ -1106,5 +1133,76 @@ func TestMetadataDocumentClient_OutageIsCheckedOncePerWindowWhileTheCachedCopySe
 	}
 	if n := h.docs.fetches(appClientID); n != 2 {
 		t.Fatalf("10 requests during an outage fetched the document %d times, want 2", n)
+	}
+}
+
+// staleClientReads makes the next client lookup miss, as a server instance
+// that read the store just before another instance created the row would.
+type staleClientReads struct {
+	repo.Repository
+	missNext atomic.Bool
+}
+
+func (r *staleClientReads) GetOAuth2ClientByClientID(ctx context.Context, clientID string) (*domain.OAuth2Client, error) {
+	if r.missNext.CompareAndSwap(true, false) {
+		return nil, yautherr.ErrNotFound
+	}
+	return r.Repository.GetOAuth2ClientByClientID(ctx, clientID)
+}
+
+func TestMetadataDocumentClient_RegisteredOnceWhenASecondFirstUseFindsTheRow(t *testing.T) {
+	stale := &staleClientReads{}
+	h := newCIMDHarnessWrapped(t, nil, func(r repo.Repository) repo.Repository { stale.Repository = r; return stale })
+	h.docs.serveDocument(appClientID, appDocument(), "")
+	_, cookie := h.seedUser(t, "alice@idp.test", "user")
+	h.authorize(t, cookie, appClientID, appRedirect)
+
+	stale.missNext.Store(true)
+	if status, body, _ := h.authorize(t, cookie, appClientID, appRedirect); status != http.StatusOK {
+		t.Fatalf("second first use: %d %v", status, body)
+	}
+	if n := len(h.auditEvents(t, "oauth2.client.registered")); n != 1 {
+		t.Fatalf("the client was audited as registered %d times, want 1", n)
+	}
+}
+
+func TestMetadataDocumentClient_AdminMayEditWhatTheDocumentDoesNotSet(t *testing.T) {
+	h := newCIMDHarness(t, nil)
+	h.docs.serveDocument(appClientID, appDocument(), "")
+	_, admin := h.seedUser(t, "admin@idp.test", "admin")
+	_, cookie := h.seedUser(t, "alice@idp.test", "user")
+	h.authorize(t, cookie, appClientID, appRedirect)
+	path := "/oauth2/clients/" + url.PathEscape(appClientID)
+
+	edit := `{"post_logout_redirect_uris":["https://app.example.com/signed-out"],"logo_uri":"https://app.example.com/logo.png"}`
+	if status, got := h.adminJSON(t, http.MethodPatch, path, admin, edit); status != http.StatusOK {
+		t.Fatalf("PATCH logout and logo: %d %v", status, got)
+	}
+	h.expireDocument(t, appClientID, time.Second)
+	h.authorize(t, cookie, appClientID, appRedirect)
+	if n := h.docs.fetches(appClientID); n != 2 {
+		t.Fatalf("the document was fetched %d times, want 2", n)
+	}
+	_, got := h.adminJSON(t, http.MethodGet, path, admin, "")
+	if uris, _ := got["post_logout_redirect_uris"].([]any); len(uris) != 1 || uris[0] != "https://app.example.com/signed-out" || got["logo_uri"] != "https://app.example.com/logo.png" {
+		t.Fatalf("the admin's edits did not survive a re-fetch: %v", got)
+	}
+}
+
+func TestMetadataDocumentClient_ConsentRefusesARedirectTheDocumentDropped(t *testing.T) {
+	h := newCIMDHarness(t, nil)
+	h.docs.serveDocument(appClientID, appDocument(), "")
+	_, cookie := h.seedUser(t, "alice@idp.test", "user")
+	requestID, csrf := h.pendingConsent(t, cookie, appClientID, appRedirect, "openid")
+
+	moved := appDocument()
+	moved["redirect_uris"] = []string{"https://app.example.com/new-callback"}
+	h.docs.serveDocument(appClientID, moved, "")
+	h.expireDocument(t, appClientID, time.Second)
+	h.authorize(t, cookie, appClientID, "https://app.example.com/new-callback")
+
+	status, redirect := h.answerConsent(t, cookie, requestID, csrf, true)
+	if status == http.StatusOK || redirect != "" {
+		t.Fatalf("consent sent the code to a redirect the document no longer lists: %d %q", status, redirect)
 	}
 }

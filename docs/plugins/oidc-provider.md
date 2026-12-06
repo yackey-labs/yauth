@@ -221,19 +221,26 @@ What happens:
   `client_secret`, a shared-secret auth method (`client_secret_basic`,
   `client_secret_post`, `client_secret_jwt`), private key material, no
   `client_name`, no `redirect_uris`, or no `authorization_code` grant is refused.
-  So is a URL with a query, fragment, user info, dot segments or no path. A
+  So is a document whose member names differ from these only in case
+  (`CLIENT_ID`), and a URL with a query, fragment, user info, dot segments, no
+  path, or a host that is not plain ASCII (write an internationalized host in
+  its `xn--` form; percent-encoded hosts and IPv6 zones are refused). A
   refused client is never redirected to: `/authorize` answers `400
   invalid_client` (or `503 temporarily_unavailable` when the document could not
   be read).
 - Clients are public (`none`, PKCE) unless the document lists
   `private_key_jwt` with `jwks` or `jwks_uri` and an `asymjwt` signer is loaded.
   They get `authorization_code` and `refresh_token` only, and cannot introspect.
+  A `jwks_uri` is fetched under the same rules as the document below (64 KiB
+  cap), never under `AllowPrivateNetworkJWKSURI`.
 - Fetches refuse private, loopback, link-local and cloud-metadata addresses, do
   not follow redirects, send no cookies or credentials, ask for
   `application/json`, and stop at 5 KiB and 5 s. The document is cached for its
   `Cache-Control: max-age`, kept between 1 minute and 24 hours (1 hour without
   one). A cached document keeps working for up to 24 hours while its host is
-  down.
+  down. After a failed re-fetch the server answers from that result for the
+  minimum cache lifetime (1 minute) before it tries again, so repeated requests
+  do not each fetch and audit.
 - If a later fetch finds a document whose `client_id` no longer matches, the
   client's refresh tokens are revoked and
   `oauth2.client.metadata_document.client_id_mismatch` is audited. First use is
@@ -241,8 +248,11 @@ What happens:
   changes as `oauth2.client.metadata_document.changed`, refusals as
   `oauth2.client.metadata_document.rejected`.
 - Admins see these clients under `/oauth2/clients/{id}` (URL-escape the id).
-  They can ban them and gate them by group; the ban survives re-fetches. Fields
-  that come from the document answer `409` to `PATCH` and key rotation.
+  They can ban them and gate them by group; the ban survives re-fetches. They can
+  also set what the document does not: `post_logout_redirect_uris`, the
+  back-channel logout settings, `initiate_login_uri` and `logo_uri`. `client_uri`
+  and `public_key_pem` come from the document and answer `409` to `PATCH`, as
+  does key rotation.
 
 Restrict or turn it off:
 

@@ -176,18 +176,18 @@ func toClientJSON(c domain.OAuth2Client) clientJSON {
 
 // errMetadataDocumentClientEdit answers an attempt to edit what a metadata
 // document client's own document decides. The document is fetched again when
-// its cache expires, so an edit here would not hold; a ban or group gating
-// does, and stays available.
+// its cache expires, so an edit here would not hold. A ban, group gating and
+// the fields the document does not set (logout URIs, initiate_login_uri,
+// logo_uri) stay editable.
 func errMetadataDocumentClientEdit() error {
-	return huma.Error409Conflict("this client's metadata comes from its metadata document and cannot be edited; ban it or gate it by group instead")
+	return huma.Error409Conflict("this client's client_uri and keys come from its metadata document and cannot be edited here")
 }
 
-// editsDocumentDerivedFields reports whether req changes anything besides the
-// ban and group gating.
+// editsDocumentDerivedFields reports whether req changes a field a metadata
+// document client's document decides. A public_key_pem would also take
+// precedence over the document's keys.
 func (req patchClientRequest) editsDocumentDerivedFields() bool {
-	return req.PublicKeyPEM != nil || req.PostLogoutRedirectURIs != nil || req.BackchannelLogoutURI != nil ||
-		req.BackchannelLogoutSessionRequired != nil || req.InitiateLoginURI != nil || req.ClientURI != nil ||
-		req.LogoURI != nil
+	return req.PublicKeyPEM != nil || req.ClientURI != nil
 }
 
 // handleCreateClient registers a new OAuth2 client. For confidential

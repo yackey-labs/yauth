@@ -136,7 +136,8 @@ loopback DCR, widened to every public host, so treat it as a deliberate choice:
   `cimd_denied_hosts`, or turn it off with `cimd_enabled: false`.
 - An admin ban on a document client survives every re-fetch.
 - The fetch is an outbound request your server makes for a user: it refuses
-  private, loopback, link-local and metadata addresses, follows no redirects,
+  private, loopback, link-local and metadata addresses (also for a client's
+  `jwks_uri`), follows no redirects,
   sends no credentials and is capped in size and time. Unauthenticated endpoints
   never trigger a fetch for an unseen URL.
 

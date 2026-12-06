@@ -31,6 +31,9 @@ type authServerMetadata struct {
 	// AuthorizationResponseISSParameterSupported is RFC 9207 §3: every
 	// authorization response, success or error, carries iss.
 	AuthorizationResponseISSParameterSupported bool `json:"authorization_response_iss_parameter_supported"`
+	// ClientIDMetadataDocumentSupported is draft-ietf-oauth-client-id-metadata-document
+	// §8: an https client_id is read as the URL of the client's metadata.
+	ClientIDMetadataDocumentSupported bool `json:"client_id_metadata_document_supported,omitempty"`
 }
 
 // handleAuthServerMetadata returns the RFC 8414 metadata document for
@@ -74,6 +77,7 @@ func (p *oauth2Plugin) handleAuthServerMetadata(host plugin.PluginHost) http.Han
 			ScopesSupported: []string{"openid", "email", "profile", "groups"},
 
 			AuthorizationResponseISSParameterSupported: true,
+			ClientIDMetadataDocumentSupported:          p.metadataDocumentsEnabled(),
 		}
 
 		if signer := host.JWTSigner(); signer != nil {

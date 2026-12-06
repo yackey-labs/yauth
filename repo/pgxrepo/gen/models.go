@@ -199,6 +199,10 @@ type YauthOauth2Client struct {
 	InitiateLoginUri                 *string
 	ClientUri                        *string
 	LogoUri                          *string
+	ClientIDMetadataDocument         bool
+	MetadataFetchedAt                pgtype.Timestamptz
+	MetadataExpiresAt                pgtype.Timestamptz
+	Jwks                             *string
 }
 
 type YauthOauthAccount struct {

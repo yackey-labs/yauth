@@ -45,3 +45,6 @@ UPDATE yauth_refresh_tokens SET revoked = true WHERE id = $1 AND revoked = false
 
 -- name: RevokeRefreshTokenFamily :execrows
 UPDATE yauth_refresh_tokens SET revoked = true WHERE family_id = $1 AND revoked = false;
+
+-- name: RevokeClientRefreshTokens :execrows
+UPDATE yauth_refresh_tokens SET revoked = true WHERE client_id = $1 AND revoked = false;

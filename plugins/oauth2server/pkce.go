@@ -44,9 +44,9 @@ func validPKCEChallenge(c string) bool {
 		return false
 	}
 	for i := 0; i < len(c); i++ {
-		b := c[i]
-		if !('A' <= b && b <= 'Z') && !('a' <= b && b <= 'z') &&
-			!('0' <= b && b <= '9') && b != '-' && b != '_' {
+		switch b := c[i]; {
+		case b >= 'A' && b <= 'Z', b >= 'a' && b <= 'z', b >= '0' && b <= '9', b == '-', b == '_':
+		default:
 			return false
 		}
 	}

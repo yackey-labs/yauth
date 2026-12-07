@@ -86,18 +86,19 @@ func TestResolveUniqueSLOConnection_RefusesAmbiguity(t *testing.T) {
 			Status: domain.ConnectionStatusActive, Config: raw,
 		}
 	}
-	if _, reason := p.resolveUniqueSLOConnection([]*domain.SsoConnection{mk("org-a")}, "https://idp.example"); reason != "" {
-		t.Fatalf("a single matching connection was refused: %s", reason)
+	if matches, reason := p.resolveSLOConnections([]*domain.SsoConnection{mk("org-a")}, "https://idp.example"); reason != "" || len(matches) != 1 {
+		t.Fatalf("a single matching connection resolved to %d, reason %q", len(matches), reason)
 	}
-	if _, reason := p.resolveUniqueSLOConnection([]*domain.SsoConnection{mk("org-a"), mk("org-b")}, "https://idp.example"); reason == "" {
-		t.Fatal("two connections sharing an issuer were resolved to one (cross-tenant logout)")
+	if matches, reason := p.resolveSLOConnections([]*domain.SsoConnection{mk("org-a"), mk("org-b")}, "https://idp.example"); reason != "" || len(matches) != 2 {
+		t.Fatalf("two matching connections resolved to %d, reason %q (want both candidates)", len(matches), reason)
 	}
 }
 
-// TestSamlJitDoesNotDemoteManuallyElevatedRole pins the JIT role rule: the
-// IdP mapping may promote, but it must not rewrite an admin's manual
-// promotion back down to the connection default on the next login.
-func TestSamlJitDoesNotDemoteManuallyElevatedRole(t *testing.T) {
+// TestSamlJitAppliesIdPDemotion pins the directory rule: leaving an IdP group
+// must remove the org role on the next login. (Owners are the sole exception;
+// the repository protects the last owner.) A promotion-only rule left stale
+// admin access behind forever.
+func TestSamlJitAppliesIdPDemotion(t *testing.T) {
 	ctx := context.Background()
 	r := memrepo.New()
 	host := newFakeHost(r, "")
@@ -115,7 +116,7 @@ func TestSamlJitDoesNotDemoteManuallyElevatedRole(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, _ := r.GetMembershipByOrgUser(ctx, org.ID, u.ID)
-	if m == nil || m.Role != auth.RoleAdmin {
-		t.Fatalf("JIT demoted a manually promoted admin to %v", m.Role)
+	if m == nil || m.Role != auth.RoleMember {
+		t.Fatalf("IdP group removal left role %v, want member", m.Role)
 	}
 }

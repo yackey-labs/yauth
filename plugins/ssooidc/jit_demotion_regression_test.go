@@ -12,10 +12,10 @@ import (
 	"github.com/yackey-labs/yauth/repo/memrepo"
 )
 
-// TestJitUpsertDoesNotDemoteManuallyElevatedRole pins the JIT role rule: the
-// IdP mapping may promote, but a later login must not rewrite an admin's
-// manual promotion back down to the connection default.
-func TestJitUpsertDoesNotDemoteManuallyElevatedRole(t *testing.T) {
+// TestJitUpsertAppliesIdPDemotion pins the directory rule: leaving an IdP
+// group removes the org role on the next login (owners are the exception and
+// are protected by the repository).
+func TestJitUpsertAppliesIdPDemotion(t *testing.T) {
 	ctx := context.Background()
 	r := memrepo.New()
 	host := newFakeHost(r, "")
@@ -33,7 +33,7 @@ func TestJitUpsertDoesNotDemoteManuallyElevatedRole(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, _ := r.GetMembershipByOrgUser(ctx, org.ID, u.ID)
-	if m == nil || m.Role != auth.RoleAdmin {
-		t.Fatalf("JIT demoted a manually promoted admin to %v", m.Role)
+	if m == nil || m.Role != auth.RoleMember {
+		t.Fatalf("IdP group removal left role %v, want member", m.Role)
 	}
 }

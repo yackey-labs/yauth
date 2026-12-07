@@ -328,8 +328,11 @@ func TestResolver_UserScopedScopesNarrowPrincipal(t *testing.T) {
 	if err != nil || !recognized || au == nil {
 		t.Fatalf("resolve = (%v,%v,%v)", au, recognized, err)
 	}
-	if !au.Principal.IsDelegated() {
-		t.Fatal("scoped user key resolved to a full (non-delegated) principal")
+	if !au.Principal.Narrowed {
+		t.Fatal("scoped user key resolved to a full (non-narrowed) principal")
+	}
+	if au.Principal.IsDelegated() {
+		t.Fatal("a first-party scoped API key must not be marked delegated")
 	}
 	if !au.Principal.HasScope("read:users") || au.Principal.HasScope("write") {
 		t.Fatalf("scope set = %v; HasScope does not enforce the list", au.Principal.Scope)
@@ -343,5 +346,23 @@ func TestResolver_UserScopedScopesNarrowPrincipal(t *testing.T) {
 	au, _, _ = res.Resolve(req)
 	if au.Principal.IsDelegated() || !au.Principal.HasScope("write") {
 		t.Fatal("unscoped user key was narrowed")
+	}
+}
+
+// TestResolver_UserScopedMalformedScopesFailsClosed pins the corrupt-column
+// rule: a present-but-unreadable scope list must not degrade to "no list"
+// (which means the owner's full authority).
+func TestResolver_UserScopedMalformedScopesFailsClosed(t *testing.T) {
+	r, h, user, gen, keyID := seededFixture(t)
+	r.putKey(domain.APIKey{
+		ID: keyID, UserID: &user.ID, KeyPrefix: gen.Prefix, KeyHash: gen.Hash,
+		Name: "corrupt", Scopes: []byte(`not-json`), CreatedAt: time.Now().UTC(),
+	})
+	res := newResolver(h, "yak")
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set(headerName, gen.Plaintext)
+	_, recognized, err := res.Resolve(req)
+	if !recognized || !errors.Is(err, yautherr.ErrUnauthorized) {
+		t.Fatalf("malformed scopes resolved to (%v, %v), want recognized unauthorized", recognized, err)
 	}
 }

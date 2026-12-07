@@ -36,6 +36,8 @@ func TestValidate_CookiePrefixes(t *testing.T) {
 		{"__Host- has domain", "__Host-yauth", "/", "example.com", true, true},
 		{"__Secure- ok", "__Secure-yauth", "/", "", true, false},
 		{"__Secure- no secure", "__Secure-yauth", "/", "", false, true},
+		{"leading whitespace", " __Secure-yauth", "/", "", true, true},
+		{"invalid token", "bad name", "/", "", true, true},
 	}
 	for _, tc := range cases {
 		cfg := &Config{}

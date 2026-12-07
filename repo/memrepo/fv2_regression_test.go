@@ -165,3 +165,92 @@ func TestDeleteConsentsByClientID_RemovesOnlyThatClient(t *testing.T) {
 		t.Fatal("deleting one client's consents removed another client's")
 	}
 }
+
+// TestOrganizationDomain_LegacySpellingStillResolves pins the upgrade path:
+// rows written before IDNA canonicalisation (raw Unicode/trailing dot) are
+// still found by a canonical lookup, so a previously verified domain does not
+// silently stop covering addresses.
+func TestOrganizationDomain_LegacySpellingStillResolves(t *testing.T) {
+	ctx := context.Background()
+	r := New()
+	now := time.Now().UTC()
+	// Simulate a pre-upgrade row by writing the internal map directly.
+	r.mu.Lock()
+	r.orgDomains["legacy"] = &domain.OrganizationDomain{
+		ID: "legacy", OrganizationID: "o1", Domain: "münchen.de",
+		Status: domain.DomainVerified, AutoJoinOnSignup: true,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	r.mu.Unlock()
+	got, err := r.GetOrganizationDomainByDomain(ctx, "münchen.de")
+	if err != nil || got == nil || got.ID != "legacy" {
+		t.Fatalf("legacy domain did not resolve: got %+v err %v", got, err)
+	}
+	rows, err := r.ListVerifiedAutoJoinOrganizationDomains(ctx, "münchen.de")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("legacy auto-join lookup = %d rows, err %v", len(rows), err)
+	}
+}
+
+// TestGetUserByEmail_LegacyFoldStillResolves pins the upgrade path: a row
+// stored by the old ToLower path ("straße@…") is still found by a canonical
+// lookup ("Straße@…" folds to "strasse@…"), so existing non-ASCII users can
+// sign in before a backfill.
+func TestGetUserByEmail_LegacyFoldStillResolves(t *testing.T) {
+	ctx := context.Background()
+	r := New()
+	now := time.Now().UTC()
+	r.mu.Lock()
+	r.users["legacy-user"] = &domain.User{
+		ID: "legacy-user", Email: "straße@corp.de", Role: "user",
+		CreatedAt: now, UpdatedAt: now,
+	}
+	r.emailIdx["straße@corp.de"] = "legacy-user"
+	r.mu.Unlock()
+
+	u, err := r.GetUserByEmail(ctx, "Straße@corp.de")
+	if err != nil || u == nil || u.ID != "legacy-user" {
+		t.Fatalf("legacy email did not resolve: got %+v err %v", u, err)
+	}
+}
+
+// TestListOrder_DirectionMatchesPgx uses distinct timestamps (the pagination
+// tests above use ties to prove the total order, but cannot detect a direction
+// flip). Users are ASC; sessions are DESC, matching the pgx queries.
+func TestListOrder_DirectionMatchesPgx(t *testing.T) {
+	ctx := context.Background()
+	r := New()
+	base := time.Now().UTC().Truncate(time.Second)
+	for i, id := range []string{"u-old", "u-mid", "u-new"} {
+		if _, err := r.CreateUser(ctx, domain.NewUser{
+			ID: id, Email: id + "@example.com", Role: "user",
+			CreatedAt: base.Add(time.Duration(i-2) * time.Hour), UpdatedAt: base,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	users, _, err := r.ListUsers(ctx, "", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := []string{users[0].ID, users[1].ID, users[2].ID}; got[0] != "u-old" || got[2] != "u-new" {
+		t.Fatalf("ListUsers order = %v, want oldest-first", got)
+	}
+
+	uid := "u-old"
+	for i, id := range []string{"s-old", "s-mid", "s-new"} {
+		if err := r.CreateSession(ctx, domain.NewSession{
+			ID: id, UserID: uid, TokenHash: id,
+			ExpiresAt: base.Add(time.Hour), CreatedAt: base.Add(time.Duration(i-2) * time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sessions, _, err := r.ListSessions(ctx, domain.ListSessionsFilters{UserID: &uid, Limit: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := []string{sessions[0].ID, sessions[1].ID, sessions[2].ID}; got[0] != "s-new" || got[2] != "s-old" {
+		t.Fatalf("ListSessions order = %v, want newest-first", got)
+	}
+}

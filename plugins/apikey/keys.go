@@ -45,7 +45,7 @@ type GeneratedKey struct {
 	Plaintext string // <prefixTag>_<Prefix>_<Secret>
 }
 
-// GenerateKey allocates a random 4-byte prefix and 16-byte secret, hex-
+// GenerateKey allocates a random 8-byte prefix and 16-byte secret, hex-
 // encodes both, and returns the assembled plaintext key plus the SHA-256
 // hex digest of the secret. The plaintext is shown to the user once; only
 // the prefix and hash are persisted server-side.
@@ -80,7 +80,7 @@ func hashSecret(secret string) string {
 // is empty, malformed, or the prefix-tag does not match expectedTag.
 //
 // ParseHeader is permissive about case for the prefix-tag and strict about
-// the hex character counts (8 + 32) so a lookup failure can be handled at
+// the hex character counts (16 or legacy 8, plus 32) so a lookup failure can be handled at
 // the resolver layer rather than here.
 func ParseHeader(value, expectedTag string) (prefix, secret string, ok bool) {
 	value = strings.TrimSpace(value)

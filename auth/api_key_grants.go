@@ -23,10 +23,11 @@
 //
 // USER-SCOPED KEY SCOPES are carried onto the principal rather than applied
 // as org permissions. A user-scoped key with a non-empty scope list resolves
-// to a delegated USER principal (Principal.Scope populated), so HasScope and
-// the sensitive-route guards see the narrowing; a key with no list remains
-// the owner's full credential. There is no org catalogue to intersect with,
-// so this file's org-key helpers do not apply to it.
+// to a narrowed first-party USER principal (Principal.Narrowed and Scope
+// populated), so HasScope sees the narrowing while sensitive-route guards
+// keep treating it as the user; a key with no list remains the owner's full
+// credential. There is no org catalogue to intersect with, so this file's
+// org-key helpers do not apply to it.
 package auth
 
 import (
@@ -129,8 +130,8 @@ func KeyHasAllPermissions(role string, scopes []string, perms ...Permission) boo
 //     passing any role gate it can no longer fully exercise.
 //
 // User-scoped keys must not use this helper: they resolve to a USER
-// principal (Scopes always nil) with no org binding, so there is no
-// required-org context to test against.
+// principal with no org binding (and no org catalogue to intersect), so
+// there is no required-org context to test against.
 func KeySatisfiesRole(role string, scopes []string, required string) bool {
 	if !RoleAtLeast(role, required) {
 		return false

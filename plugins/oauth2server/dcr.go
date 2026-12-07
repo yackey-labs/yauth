@@ -337,7 +337,7 @@ func (p *oauth2Plugin) handleDCRRegister(host plugin.PluginHost, prefix string) 
 		// row (which the stale-client sweep may later reclaim).
 		regMeta, _ := json.Marshal(map[string]any{
 			"client_id":     clientID,
-			"client_name":   req.ClientName,
+			"client_name":   name,
 			"is_public":     isPublic,
 			"redirect_uris": req.RedirectURIs,
 			"source":        "dcr",

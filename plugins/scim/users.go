@@ -456,9 +456,46 @@ func (p *scimPlugin) handleCreateUser(host plugin.PluginHost) http.HandlerFunc {
 				if m == nil {
 					// The link outlived the membership (e.g. the user was
 					// offboarded through the organizations API). Reporting
-					// "active" here told the IdP a re-provision succeeded
-					// while the user had no membership and no access.
-					writeScimError(w, NotFound("user is not a member of this organization"))
+					// "active" told the IdP a re-provision succeeded while
+					// the user had no membership. This explicit POST is a
+					// re-provision: recreate the membership and the link.
+					if derr := repo.DeleteExternalIdentity(ctx, existingExt.ID); derr != nil {
+						writeScimError(w, repoToScim(derr))
+						return
+					}
+					joinedAt := time.Now().UTC()
+					if _, cerr := repo.CreateMembership(ctx, domain.NewMembership{
+						ID:             uuid.NewString(),
+						OrganizationID: orgID,
+						UserID:         u.ID,
+						Role:           auth.RoleMember,
+						Status:         domain.MembershipActive,
+						JoinedAt:       &joinedAt,
+						CreatedAt:      joinedAt,
+						UpdatedAt:      joinedAt,
+					}); cerr != nil && !errors.Is(cerr, yautherr.ErrConflict) {
+						writeScimError(w, repoToScim(cerr))
+						return
+					}
+					created, lerr := repo.CreateExternalIdentity(ctx, domain.NewExternalIdentity{
+						ID: uuid.NewString(), UserID: u.ID, Provider: scimProvider(orgID),
+						ExternalID: payload.ExternalID, LinkedAt: joinedAt, LastLoginAt: joinedAt,
+					})
+					if lerr != nil && !errors.Is(lerr, yautherr.ErrConflict) {
+						writeScimError(w, repoToScim(lerr))
+						return
+					}
+					link := &created
+					if lerr != nil {
+						link, _ = repo.GetExternalIdentityByProviderAndExternalID(ctx, scimProvider(orgID), payload.ExternalID)
+					}
+					if link == nil {
+						writeScimError(w, InternalError())
+						return
+					}
+					out := projectUser(p.selfBaseURL(host), orgID, u, link, domain.MembershipActive)
+					auditScim(ctx, host, principal, "scim_user_create_reprovisioned", u.ID)
+					writeScimJSON(w, http.StatusCreated, out)
 					return
 				}
 				out := projectUser(p.selfBaseURL(host), orgID, u, existingExt, m.Status)

@@ -3,6 +3,7 @@ package memrepo
 import (
 	"context"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/yackey-labs/yauth/domain"
@@ -77,7 +78,16 @@ func (r *Repo) GetUserByEmail(ctx context.Context, email string) (*domain.User, 
 	_ = ensureCtx(ctx)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	id, ok := r.emailIdx[domain.NormalizeEmail(email)]
+	canon := domain.NormalizeEmail(email)
+	id, ok := r.emailIdx[canon]
+	if !ok {
+		// Rows written before full case folding keep resolving from the
+		// address their owner actually types.
+		legacy := strings.ToLower(strings.TrimSpace(email))
+		if legacy != canon {
+			id, ok = r.emailIdx[legacy]
+		}
+	}
 	if !ok {
 		return nil, yautherr.ErrNotFound
 	}

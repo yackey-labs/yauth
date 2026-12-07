@@ -36,11 +36,25 @@ func TestSCIM_IdempotentCreateRefusesStaleLink(t *testing.T) {
 	if err := app.repo.DeleteMembership(ctx, m.ID); err != nil {
 		t.Fatal(err)
 	}
-	code2, _ := create()
-	if code2 == http.StatusOK {
-		t.Fatal("re-POST answered 200 for a user with no membership")
+	code2, id2 := create()
+	if code2 != http.StatusCreated || id2 == "" {
+		t.Fatalf("re-POST after removal = %d id=%q, want 201 re-provision", code2, id2)
 	}
-	if code2 != http.StatusNotFound {
-		t.Fatalf("re-POST status = %d, want 404", code2)
+	m2, err := app.repo.GetMembershipByOrgUser(ctx, app.orgA.orgID, id2)
+	if err != nil || m2 == nil {
+		t.Fatalf("re-provision created no membership: %v", err)
+	}
+}
+
+// TestParseAPIKeyToken_AcceptsBothPrefixLengths pins the SCIM authenticator to
+// the same key format as apikey.ParseHeader: new 16-hex prefixes and legacy
+// 8-hex prefixes.
+func TestParseAPIKeyToken_AcceptsBothPrefixLengths(t *testing.T) {
+	secret := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	for _, prefix := range []string{"deadbeef", "deadbeefdeadbeef"} {
+		gotPrefix, gotSecret, ok := parseAPIKeyToken("yak_"+prefix+"_"+secret, "yak")
+		if !ok || gotPrefix != prefix || gotSecret != secret {
+			t.Errorf("parseAPIKeyToken(prefix=%d) = (%q,%q,%v)", len(prefix), gotPrefix, gotSecret, ok)
+		}
 	}
 }

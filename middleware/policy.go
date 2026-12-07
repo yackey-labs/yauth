@@ -260,12 +260,14 @@ func idleExceeded(enf *auth.PolicyEnforcer, au *domain.AuthUser) bool {
 	if au == nil {
 		return false
 	}
-	// A bearer JWT or API key has no session row, so Session.CreatedAt is
-	// the zero time and PolicyEnforcer.IdleExceeded treats it as "no idle
-	// policy". That let the same user bypass an org's idle timeout by
-	// switching credential type. With an idle policy configured, fail
-	// closed for principals that have no session to age.
+	// A bearer JWT or API key has no session row. Age it from the credential's
+	// issue time (JWT iat / API-key CreatedAt) so switching credential type
+	// cannot bypass an org's idle timeout. A principal whose resolver could
+	// not supply an issue time fails closed when an idle policy is configured.
 	if au.Session.ID == "" {
+		if !au.IssuedAt.IsZero() {
+			return enf.IdleExceeded(au.IssuedAt, time.Now().UTC())
+		}
 		return enf.Effective().IdleTimeout > 0
 	}
 	return enf.IdleExceeded(au.Session.CreatedAt, time.Now().UTC())

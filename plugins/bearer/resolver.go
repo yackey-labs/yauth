@@ -149,7 +149,7 @@ func (b *bearerResolver) Resolve(r *http.Request) (*domain.AuthUser, bool, error
 	if user.PredatesClaim(parsed.IssuedAt) {
 		return nil, true, yautherr.ErrInvalidToken
 	}
-	au := &domain.AuthUser{User: *user, Method: domain.AuthMethodBearer}
+	au := &domain.AuthUser{User: *user, Method: domain.AuthMethodBearer, IssuedAt: parsed.IssuedAt}
 	// Record HOW MUCH authority the credential carries, not just whose it is.
 	// A token from this plugin's /token endpoint is the user's own and
 	// resolves to a plain user principal. An OAuth2 access token issued to a

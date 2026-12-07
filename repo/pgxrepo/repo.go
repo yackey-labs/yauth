@@ -91,7 +91,15 @@ func (r *Repo) GetUserByEmail(ctx context.Context, email string) (*domain.User, 
 	// The query is `WHERE email = $1`, which is case-sensitive; folding the
 	// argument is what makes it match, and migration 012 guarantees every
 	// stored value is already folded.
-	row, err := r.q.GetUserByEmail(ctx, domain.NormalizeEmail(email))
+	canon := domain.NormalizeEmail(email)
+	row, err := r.q.GetUserByEmail(ctx, canon)
+	if err != nil {
+		// Rows written before full case folding keep resolving from the
+		// address their owner actually types.
+		if legacy := strings.ToLower(strings.TrimSpace(email)); legacy != canon {
+			row, err = r.q.GetUserByEmail(ctx, legacy)
+		}
+	}
 	if err != nil {
 		return nil, notFound(err)
 	}
@@ -1142,7 +1150,7 @@ func (r *Repo) CreateAPIKey(ctx context.Context, input domain.NewAPIKey) error {
 	if hasUser == hasOrg {
 		return yautherr.ErrInvalidRequest
 	}
-	return r.q.CreateAPIKey(ctx, pgxgen.CreateAPIKeyParams{
+	err := r.q.CreateAPIKey(ctx, pgxgen.CreateAPIKeyParams{
 		ID:              input.ID,
 		UserID:          input.UserID,
 		OrganizationID:  input.OrganizationID,
@@ -1156,6 +1164,10 @@ func (r *Repo) CreateAPIKey(ctx context.Context, input domain.NewAPIKey) error {
 		CreatedAt:       ts(input.CreatedAt),
 		CreatedByUserID: input.CreatedByUserID,
 	})
+	if isUniqueViolation(err) {
+		return yautherr.ErrConflict
+	}
+	return err
 }
 
 func (r *Repo) GetAPIKeyByPrefix(ctx context.Context, prefix string) (*domain.APIKey, error) {
@@ -1660,7 +1672,7 @@ func (r *Repo) UpdateConsentScopes(ctx context.Context, id string, scopes []byte
 // ─── DeviceCode ──────────────────────────────────────────────────────────────
 
 func (r *Repo) CreateDeviceCode(ctx context.Context, input domain.NewDeviceCode) error {
-	return r.q.CreateDeviceCode(ctx, pgxgen.CreateDeviceCodeParams{
+	err := r.q.CreateDeviceCode(ctx, pgxgen.CreateDeviceCodeParams{
 		ID:             input.ID,
 		DeviceCodeHash: input.DeviceCodeHash,
 		UserCode:       input.UserCode,
@@ -1673,6 +1685,10 @@ func (r *Repo) CreateDeviceCode(ctx context.Context, input domain.NewDeviceCode)
 		LastPolledAt:   tsPtr(nil),
 		CreatedAt:      ts(input.CreatedAt),
 	})
+	if isUniqueViolation(err) {
+		return yautherr.ErrConflict
+	}
+	return err
 }
 
 func (r *Repo) GetDeviceCodeByUserCodePending(ctx context.Context, userCode string) (*domain.DeviceCode, error) {
@@ -1743,12 +1759,16 @@ func (r *Repo) UpdateDeviceCodeInterval(ctx context.Context, id string, interval
 // ─── OIDCNonce ───────────────────────────────────────────────────────────────
 
 func (r *Repo) CreateOIDCNonce(ctx context.Context, input domain.NewOIDCNonce) error {
-	return r.q.CreateOIDCNonce(ctx, pgxgen.CreateOIDCNonceParams{
+	err := r.q.CreateOIDCNonce(ctx, pgxgen.CreateOIDCNonceParams{
 		ID:                  input.ID,
 		NonceHash:           input.NonceHash,
 		AuthorizationCodeID: input.AuthorizationCodeID,
 		CreatedAt:           ts(input.CreatedAt),
 	})
+	if isUniqueViolation(err) {
+		return yautherr.ErrConflict
+	}
+	return err
 }
 
 func (r *Repo) GetOIDCNonceByHash(ctx context.Context, nonceHash string) (*domain.OIDCNonce, error) {
@@ -2595,14 +2615,24 @@ func (r *Repo) GetOrganizationDomainByID(ctx context.Context, id string) (*domai
 func (r *Repo) GetOrganizationDomainByDomain(ctx context.Context, domainStr string) (*domain.OrganizationDomain, error) {
 	canon, err := domain.CanonicalizeDomain(domainStr)
 	if err != nil {
-		return nil, yautherr.ErrNotFound
+		canon = legacyDomain(domainStr)
 	}
 	row, err := r.q.GetOrganizationDomainByDomain(ctx, canon)
+	if err != nil && legacyDomain(domainStr) != canon {
+		// Rows written before the IDNA write path keep resolving.
+		row, err = r.q.GetOrganizationDomainByDomain(ctx, legacyDomain(domainStr))
+	}
 	if err != nil {
 		return nil, notFound(err)
 	}
 	od := orgDomainToDomain(row)
 	return &od, nil
+}
+
+// legacyDomain is the pre-canonicalisation stored form; reads fall back to it
+// for rows written before organization domains were IDNA-canonicalised.
+func legacyDomain(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
 }
 
 func (r *Repo) ListOrganizationDomainsByOrg(ctx context.Context, organizationID string) ([]*domain.OrganizationDomain, error) {
@@ -2621,9 +2651,13 @@ func (r *Repo) ListOrganizationDomainsByOrg(ctx context.Context, organizationID 
 func (r *Repo) ListVerifiedAutoJoinOrganizationDomains(ctx context.Context, domainStr string) ([]*domain.OrganizationDomain, error) {
 	canon, err := domain.CanonicalizeDomain(domainStr)
 	if err != nil {
-		return nil, nil
+		canon = legacyDomain(domainStr)
 	}
 	rows, err := r.q.ListVerifiedAutoJoinOrganizationDomains(ctx, canon)
+	if err == nil && len(rows) == 0 && legacyDomain(domainStr) != canon {
+		// Rows written before the IDNA write path keep resolving.
+		rows, err = r.q.ListVerifiedAutoJoinOrganizationDomains(ctx, legacyDomain(domainStr))
+	}
 	if err != nil {
 		return nil, err
 	}

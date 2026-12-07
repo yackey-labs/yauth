@@ -111,6 +111,13 @@ type Principal struct {
 	// which refuses delegated callers on exactly those routes.
 	Delegated bool
 
+	// Narrowed marks a FIRST-PARTY credential that its owner deliberately
+	// limited with an explicit scope list — currently a user-scoped API key
+	// minted with `scopes`. Unlike Delegated, the holder is the user, so
+	// sensitive-route guards still treat it as first-party; only HasScope
+	// honours the list.
+	Narrowed bool
+
 	// Audience is the credential's `aud` claim, in the order it appeared.
 	// Empty for cookies, API keys, and bearer tokens minted without an
 	// audience. Recorded so a resource server can tell WHICH audience a
@@ -143,7 +150,7 @@ func (p Principal) IsDelegated() bool { return p.Delegated }
 // directly, and no consent screen ever narrowed it. A delegated credential
 // satisfies s only when s is in the granted set.
 func (p Principal) HasScope(s string) bool {
-	if !p.Delegated {
+	if !p.Delegated && !p.Narrowed {
 		return true
 	}
 	for _, got := range p.Scope {
@@ -157,6 +164,17 @@ func (p Principal) HasScope(s string) bool {
 // NewUserPrincipal constructs a User principal for the given user id.
 func NewUserPrincipal(userID string) Principal {
 	return Principal{Kind: PrincipalKindUser, UserID: &userID}
+}
+
+// NewNarrowedUserPrincipal constructs a first-party User principal whose
+// owner limited it with an explicit scope list (a scoped user API key). It is
+// not Delegated: sensitive-route guards still treat it as the user, but
+// HasScope honours the list.
+func NewNarrowedUserPrincipal(userID string, scope []string) Principal {
+	p := NewUserPrincipal(userID)
+	p.Narrowed = true
+	p.Scope = scope
+	return p
 }
 
 // NewDelegatedUserPrincipal constructs a User principal for a credential that

@@ -556,11 +556,11 @@ type InvitationRepository interface {
 	CreateInvitation(ctx context.Context, input domain.NewInvitation) (domain.Invitation, error)
 	// MarkInvitationAccepted stamps accepted_at and returns the
 	// updated row. Returns yautherr.ErrNotFound if the invitation was
-	// already accepted or does not exist.
+	// already accepted, has expired, or does not exist.
 	MarkInvitationAccepted(ctx context.Context, id string, acceptedAt time.Time) (domain.Invitation, error)
 	DeleteInvitation(ctx context.Context, id string) error
-	// ListPendingInvitationsForOrg returns invitations with
-	// accepted_at IS NULL for the given org.
+	// ListPendingInvitationsForOrg returns invitations that are neither
+	// accepted nor expired for the given org.
 	ListPendingInvitationsForOrg(ctx context.Context, organizationID string) ([]*domain.Invitation, error)
 }
 

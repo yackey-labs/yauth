@@ -3,6 +3,7 @@ package memrepo
 import (
 	"context"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/yackey-labs/yauth/domain"
@@ -15,6 +16,13 @@ import (
 // claimed by two organizations).
 func canonicalDomain(s string) (string, error) {
 	return domain.CanonicalizeDomain(s)
+}
+
+// legacyDomain is the pre-canonicalisation stored form. Reads fall back to
+// it so a row written before the IDNA write path still resolves; new writes
+// are canonical.
+func legacyDomain(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
 }
 
 func (r *Repo) CreateOrganizationDomain(ctx context.Context, input domain.NewOrganizationDomain) (domain.OrganizationDomain, error) {
@@ -81,15 +89,24 @@ func (r *Repo) GetOrganizationDomainByDomain(ctx context.Context, domainStr stri
 	defer r.mu.RUnlock()
 	canon, err := canonicalDomain(domainStr)
 	if err != nil {
-		return nil, yautherr.ErrNotFound
+		canon = legacyDomain(domainStr)
+	}
+	keys := []string{canon}
+	if legacy := legacyDomain(domainStr); legacy != canon {
+		keys = append(keys, legacy)
 	}
 	var best *domain.OrganizationDomain
-	for _, d := range r.orgDomains {
-		if d.Domain != canon {
-			continue
+	for _, key := range keys {
+		for _, d := range r.orgDomains {
+			if d.Domain != key {
+				continue
+			}
+			if best == nil || claimRanksBefore(d, best) {
+				best = d
+			}
 		}
-		if best == nil || claimRanksBefore(d, best) {
-			best = d
+		if best != nil {
+			break
 		}
 	}
 	if best == nil {
@@ -140,11 +157,15 @@ func (r *Repo) ListVerifiedAutoJoinOrganizationDomains(ctx context.Context, doma
 	defer r.mu.RUnlock()
 	canon, err := canonicalDomain(domainStr)
 	if err != nil {
-		return nil, nil
+		canon = legacyDomain(domainStr)
+	}
+	keys := []string{canon}
+	if legacy := legacyDomain(domainStr); legacy != canon {
+		keys = append(keys, legacy)
 	}
 	out := make([]*domain.OrganizationDomain, 0)
 	for _, d := range r.orgDomains {
-		if d.Domain != canon {
+		if !containsString(keys, d.Domain) {
 			continue
 		}
 		if d.Status != domain.DomainVerified {
@@ -221,6 +242,15 @@ func (r *Repo) DeleteOrganizationDomain(ctx context.Context, id string) error {
 	}
 	delete(r.orgDomains, id)
 	return nil
+}
+
+func containsString(xs []string, s string) bool {
+	for _, x := range xs {
+		if x == s {
+			return true
+		}
+	}
+	return false
 }
 
 func cloneOrgDomain(d *domain.OrganizationDomain) *domain.OrganizationDomain {

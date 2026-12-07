@@ -427,7 +427,7 @@ func (m *Middleware) resolveCookie(r *http.Request) (*domain.AuthUser, error) {
 		return nil, yautherr.ErrUnauthorized
 	}
 
-	return &domain.AuthUser{User: *user, Session: *sess, Method: domain.AuthMethodCookie}, nil
+	return &domain.AuthUser{User: *user, Session: *sess, Method: domain.AuthMethodCookie, IssuedAt: sess.CreatedAt}, nil
 }
 
 // enforceBinding applies the configured session-binding policy. On a

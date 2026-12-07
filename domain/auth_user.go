@@ -1,5 +1,7 @@
 package domain
 
+import "time"
+
 // Auth method identifiers populated by middleware/resolvers and read by
 // gates that distinguish human (cookie) from machine (bearer/api-key)
 // callers. Empty string is treated as AuthMethodCookie for backwards
@@ -46,6 +48,13 @@ type AuthUser struct {
 	// reject machine credentials when admin.allow_machine_callers is
 	// false.
 	Method string
+
+	// IssuedAt is when the presented credential was minted (JWT `iat`,
+	// API-key CreatedAt, session CreatedAt). Zero when the resolver cannot
+	// determine it. Org idle-timeout enforcement uses it for machine
+	// credentials, which have no Session row; zero means "unknown" and
+	// fails closed when an idle policy is configured.
+	IssuedAt time.Time
 
 	// ActiveOrgID mirrors Session.ActiveOrgID (cookie path) or the
 	// JWT "org" claim (bearer path) for ergonomic access in handlers.

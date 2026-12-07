@@ -44,8 +44,14 @@ func TestIdleExceeded_MachineCredentialsFailClosed(t *testing.T) {
 		{Method: domain.AuthMethodServiceAccount},
 	} {
 		if !idleExceeded(enf, au) {
-			t.Fatalf("machine credential %q bypassed a configured idle timeout", au.Method)
+			t.Fatalf("machine credential %q with unknown issue time bypassed a configured idle timeout", au.Method)
 		}
+	}
+	if !idleExceeded(enf, &domain.AuthUser{Method: domain.AuthMethodBearer, IssuedAt: time.Now().Add(-2 * time.Hour)}) {
+		t.Fatal("aged bearer credential bypassed the idle timeout")
+	}
+	if idleExceeded(enf, &domain.AuthUser{Method: domain.AuthMethodBearer, IssuedAt: time.Now()}) {
+		t.Fatal("fresh bearer credential was denied")
 	}
 	aged := &domain.AuthUser{Session: domain.Session{ID: "s1", CreatedAt: time.Now().Add(-2 * time.Hour)}}
 	if !idleExceeded(enf, aged) {

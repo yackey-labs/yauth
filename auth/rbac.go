@@ -85,29 +85,6 @@ func ValidateAssignableRoles(m map[string]string) error {
 	return nil
 }
 
-// RolePromotion reports whether moving from current to next is a promotion
-// (or first assignment) rather than a demotion. SSO JIT provisioning uses it
-// to apply an IdP's group→role mapping without silently demoting a role an
-// org admin set by hand. Unordering pairs (admin/billing_admin) and custom
-// roles are not promotions; owner is always a promotion so the repository's
-// ErrOwnerProtected remains the gate.
-func RolePromotion(current, next string) bool {
-	cur, nxt := strings.TrimSpace(current), strings.TrimSpace(next)
-	if nxt == "" || nxt == cur {
-		return false
-	}
-	if nxt == RoleOwner {
-		return true
-	}
-	if cur == "" {
-		return true
-	}
-	if !IsBuiltinRole(cur) || !IsBuiltinRole(nxt) {
-		return false
-	}
-	return RoleAtLeast(nxt, cur)
-}
-
 // IsBuiltinRole reports whether r is one of the built-in role constants.
 func IsBuiltinRole(r string) bool {
 	switch r {
@@ -156,8 +133,8 @@ func RoleAtLeast(actual, required string) bool {
 	// A role gate that admitted an admin for a billing_admin requirement
 	// would therefore contradict the permission gate for the same
 	// principal. Treating the pair as a partial order keeps "role gate
-	// implies permission gate" true; the exhaustive test in
-	// rbac_complete_fv_test.go pins all 49 pairs.
+	// implies permission gate" true; TestRoleAtLeast_ImpliesPermissionCoverage
+	// in auth/fv_regression_test.go pins all 49 pairs.
 	if (actual == RoleAdmin && required == RoleBillingAdmin) ||
 		(actual == RoleBillingAdmin && required == RoleAdmin) {
 		return false

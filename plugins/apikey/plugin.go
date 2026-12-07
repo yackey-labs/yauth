@@ -36,7 +36,7 @@ const defaultMaxKeysPerUser = 25
 
 // Config tunes plugin behaviour. Zero value yields safe defaults.
 type Config struct {
-	// Prefix is the leading identifier ("<prefix>_<8hex>_<32hex>") used to
+	// Prefix is the leading identifier ("<prefix>_<16hex>_<32hex>") used to
 	// recognise an API key in the X-Api-Key header. Defaults to "yak".
 	Prefix string
 

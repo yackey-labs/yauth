@@ -102,6 +102,12 @@ func sloTestEnv(t *testing.T) (*httptest.Server, *memrepo.Repo, *rsa.PrivateKey,
 		t.Fatalf("marshal config: %v", err)
 	}
 	org, _ := r.CreateOrganization(ctx, domain.NewOrganization{ID: uuid.NewString(), Name: "Acme", Slug: "acme", CreatedAt: now, UpdatedAt: now})
+	if _, err := r.CreateMembership(ctx, domain.NewMembership{
+		ID: uuid.NewString(), OrganizationID: org.ID, UserID: user.ID, Role: "member",
+		Status: domain.MembershipActive, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("create membership: %v", err)
+	}
 	if _, err := r.CreateSsoConnection(ctx, domain.NewSsoConnection{
 		ID: uuid.NewString(), OrganizationID: org.ID, Kind: domain.ConnectionKindSamlSP,
 		Name: "Test SAML", Status: domain.ConnectionStatusActive, Config: raw,

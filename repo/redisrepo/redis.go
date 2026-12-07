@@ -85,6 +85,20 @@ type Repo struct {
 	opts   Options
 }
 
+// DeleteConsentsByClientID forwards the optional consent-invalidation method
+// to the wrapped backend. Without this explicit forwarder the embedded
+// repo.Repository interface does not promote the method, so the OAuth2
+// metadata-document consent invalidation would silently no-op through this
+// decorator.
+func (r *Repo) DeleteConsentsByClientID(ctx context.Context, clientID string) (int64, error) {
+	if d, ok := r.Repository.(interface {
+		DeleteConsentsByClientID(context.Context, string) (int64, error)
+	}); ok {
+		return d.DeleteConsentsByClientID(ctx, clientID)
+	}
+	return 0, nil
+}
+
 // New returns a Repo that decorates inner with a Redis cache. client must
 // be non-nil; Ping is not called here so callers can construct the
 // decorator before Redis is reachable (the decorator degrades gracefully).

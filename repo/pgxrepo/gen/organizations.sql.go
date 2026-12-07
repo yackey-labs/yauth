@@ -566,7 +566,7 @@ func (q *Queries) LockOrgOwners(ctx context.Context, organizationID string) ([]Y
 const markInvitationAccepted = `-- name: MarkInvitationAccepted :one
 UPDATE yauth_invitations
 SET accepted_at = $2
-WHERE id = $1 AND accepted_at IS NULL
+WHERE id = $1 AND accepted_at IS NULL AND expires_at > NOW()
 RETURNING id, organization_id, email, role, token_hash, invited_by_user_id, expires_at, accepted_at, created_at
 `
 

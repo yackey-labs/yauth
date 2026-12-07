@@ -83,26 +83,6 @@ func TestRoleAtLeast_ImpliesPermissionCoverage(t *testing.T) {
 	}
 }
 
-func TestRolePromotion_NeverDemotes(t *testing.T) {
-	cases := []struct {
-		current, next string
-		want          bool
-	}{
-		{RoleMember, RoleAdmin, true},
-		{RoleAdmin, RoleMember, false},
-		{RoleAdmin, RoleBillingAdmin, false},
-		{RoleBillingAdmin, RoleAdmin, false},
-		{"", RoleMember, true},
-		{RoleMember, RoleOwner, true},
-		{RoleOwner, RoleAdmin, false},
-	}
-	for _, tc := range cases {
-		if got := RolePromotion(tc.current, tc.next); got != tc.want {
-			t.Errorf("RolePromotion(%q,%q) = %v, want %v", tc.current, tc.next, got, tc.want)
-		}
-	}
-}
-
 func TestValidators_BlankEntryDoesNotMaskLaterInvalid(t *testing.T) {
 	if got := ValidateCIDRStrings([]string{"", "not-a-cidr"}); got != "not-a-cidr" {
 		t.Fatalf("ValidateCIDRStrings masked a later invalid entry: got %q", got)

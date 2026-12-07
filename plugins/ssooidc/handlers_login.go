@@ -660,7 +660,17 @@ func (p *ssoOIDCPlugin) resolveOrJITUser(ctx context.Context, host plugin.Plugin
 		return "", false, errors.New("ssooidc: id_token external id claim is empty")
 	}
 
-	ident, err := host.Repo().GetExternalIdentityByProviderAndExternalID(ctx, provider, extID)
+	var ident *domain.ExternalIdentity
+	var err error
+	for _, key := range conn.ExternalIdentityProviderCandidates() {
+		ident, err = host.Repo().GetExternalIdentityByProviderAndExternalID(ctx, key, extID)
+		if err == nil && ident != nil {
+			break
+		}
+	}
+	if len(conn.ExternalIdentityProviderCandidates()) == 0 {
+		ident, err = host.Repo().GetExternalIdentityByProviderAndExternalID(ctx, provider, extID)
+	}
 	if err == nil && ident != nil {
 		u, getErr := host.Repo().GetUserByID(ctx, ident.UserID)
 		if getErr != nil || u == nil {
@@ -843,11 +853,14 @@ func (p *ssoOIDCPlugin) upsertMembership(ctx context.Context, host plugin.Plugin
 		}
 		return id, nil
 	}
-	// Existing member: apply only promotions. Rewriting unconditionally (the
-	// old behaviour) silently demoted anyone an org admin had promoted by
-	// hand. A mapped owner still reaches the repository so ErrOwnerProtected
-	// remains the gate.
-	if !auth.RolePromotion(cur.Role, role) {
+	if cur.Role == role {
+		return "", nil
+	}
+	// The IdP is the directory for an SSO-managed org: apply the mapped role
+	// on every login, including a demotion when a user leaves an IdP group.
+	// Owners are managed explicitly and the repository refuses to demote the
+	// last one (ErrOwnerProtected).
+	if cur.Role == auth.RoleOwner {
 		return "", nil
 	}
 	_, err = host.Repo().UpdateMembership(ctx, cur.ID, domain.UpdateMembership{

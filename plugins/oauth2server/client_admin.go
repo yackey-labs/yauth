@@ -289,13 +289,17 @@ func (p *oauth2Plugin) handleCreateClient(host plugin.PluginHost) func(context.C
 			rawSecret = &s
 		}
 
+		name, nameReason := normalizeClientName(req.Name)
+		if nameReason != "" {
+			return nil, huma.Error400BadRequest(nameReason)
+		}
 		now := time.Now().UTC()
 		newClient := domain.NewOAuth2Client{
 			ID:                      uuid.NewString(),
 			ClientID:                clientID,
 			ClientSecretHash:        secretHash,
 			RedirectURIs:            rawJSON(req.RedirectURIs),
-			ClientName:              req.Name,
+			ClientName:              name,
 			GrantTypes:              rawJSON(req.GrantTypes),
 			Scopes:                  rawJSON(req.Scopes),
 			IsPublic:                req.IsPublic,

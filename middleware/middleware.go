@@ -336,11 +336,15 @@ func (m *Middleware) resolveAuthInner(r *http.Request) (*domain.AuthUser, error)
 
 	for _, res := range m.resolvers {
 		au, recognized, err := res.Resolve(r)
-		if !recognized {
-			continue
-		}
+		// A resolver that cannot decide may return recognized=false with a
+		// non-nil error to fail closed. Check err first: the old order
+		// skipped it, so a fail-closed third-party resolver failed open and
+		// its backend error was replaced by "unauthorized".
 		if err != nil {
 			return nil, err
+		}
+		if !recognized {
+			continue
 		}
 		if au != nil {
 			m.maybeHydrateOrg(r.Context(), au)

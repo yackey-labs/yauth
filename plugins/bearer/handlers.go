@@ -136,7 +136,7 @@ func (p *bearerPlugin) registerToken(host plugin.PluginHost, api huma.API, prefi
 		Middlewares: huma.Middlewares{middleware.RateLimitHuma(rl), middleware.StashHTTPHuma(api)},
 	}, func(ctx context.Context, in *bearerTokenInput) (*issueOutput, error) {
 		req := in.Body
-		req.Email = strings.TrimSpace(strings.ToLower(req.Email))
+		req.Email = domain.NormalizeEmail(req.Email)
 		if req.Email == "" || req.Password == "" {
 			return nil, huma.Error400BadRequest("email and password are required")
 		}

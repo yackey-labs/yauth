@@ -702,7 +702,7 @@ func (p *oauthPlugin) completeLogin(
 		// column needs a migration that can collide with ux_yauth_users_email,
 		// and belongs in its own change. info.ProviderUserID is deliberately NOT
 		// folded: it is an opaque IdP identifier, not an address.
-		lookup := strings.ToLower(strings.TrimSpace(info.Email))
+		lookup := domain.NormalizeEmail(info.Email)
 		if lookup == "" {
 			// Tested on the folded value, so a whitespace-only claim cannot
 			// create a junk row either.

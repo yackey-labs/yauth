@@ -187,10 +187,20 @@ func (r *apiKeyResolver) Resolve(req *http.Request) (*domain.AuthUser, bool, err
 
 	r.touchLastUsed(rec.ID)
 
+	// A user-scoped key with an explicit scope list is a NARROWED
+	// credential, not the user's full authority. Carry the list onto the
+	// principal so HasScope can enforce it and RequireUserPrincipal refuses
+	// it on credential-minting / MFA-changing routes. A key with no list
+	// keeps the historical "owner's credential" behaviour.
+	principal := domain.NewUserPrincipal(user.ID)
+	if scopes := auth.DecodeScopes(rec.Scopes); len(scopes) > 0 {
+		principal = domain.NewDelegatedUserPrincipal(user.ID, nil, scopes)
+	}
+
 	return &domain.AuthUser{
 		User:      *user,
 		Method:    domain.AuthMethodAPIKey,
-		Principal: domain.NewUserPrincipal(user.ID),
+		Principal: principal,
 	}, true, nil
 }
 

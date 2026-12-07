@@ -31,9 +31,13 @@ type dcrRegisterRequest struct {
 	ResponseTypes           []string `json:"response_types,omitempty"`
 	Scope                   *string  `json:"scope,omitempty"`
 	TokenEndpointAuthMethod *string  `json:"token_endpoint_auth_method,omitempty"`
-	ClientURI               *string  `json:"client_uri,omitempty"`
-	LogoURI                 *string  `json:"logo_uri,omitempty"`
-	InitiateLoginURI        *string  `json:"initiate_login_uri,omitempty"`
+	// private_key_jwt needs a key source; without one the registration
+	// succeeds but every client-auth attempt fails closed as "no key".
+	JWKS             *string `json:"jwks,omitempty"`
+	JWKSURI          *string `json:"jwks_uri,omitempty"`
+	ClientURI        *string `json:"client_uri,omitempty"`
+	LogoURI          *string `json:"logo_uri,omitempty"`
+	InitiateLoginURI *string `json:"initiate_login_uri,omitempty"`
 	// SoftwareStatement (RFC 7591) is a JWT signed by the registrant's own key
 	// (iss = its issuer). When iss is in Config.DCRTrustedIssuers and the
 	// signature verifies against that issuer's JWKS, the registration is
@@ -169,6 +173,10 @@ func (p *oauth2Plugin) handleDCRRegister(host plugin.PluginHost, prefix string) 
 			writeDCRError(w, http.StatusBadRequest, "invalid_client_metadata", "unsupported token_endpoint_auth_method: "+authMethod)
 			return
 		}
+		if reason := dcrKeyMaterialReason(authMethod, req.JWKS, req.JWKSURI); reason != "" {
+			writeDCRError(w, http.StatusBadRequest, "invalid_client_metadata", reason)
+			return
+		}
 		// Public-only by default: a self-registered confidential client could use
 		// client_credentials to mint a no-user token. Confidential/M2M clients
 		// must be provisioned via the admin endpoint unless explicitly allowed.
@@ -290,6 +298,15 @@ func (p *oauth2Plugin) handleDCRRegister(host plugin.PluginHost, prefix string) 
 			secretHash = &h
 		}
 
+		// The name is rendered on the consent screen. Anonymous DCR is the
+		// only name-writing path with no credential in front of it, so it
+		// must apply the same control/format-character and length rules as
+		// admin create/edit and metadata documents.
+		name, nameReason := normalizeClientName(req.ClientName)
+		if nameReason != "" {
+			writeDCRError(w, http.StatusBadRequest, "invalid_client_metadata", nameReason)
+			return
+		}
 		now := time.Now().UTC()
 		method := authMethod
 		newClient := domain.NewOAuth2Client{
@@ -297,12 +314,13 @@ func (p *oauth2Plugin) handleDCRRegister(host plugin.PluginHost, prefix string) 
 			ClientID:                clientID,
 			ClientSecretHash:        secretHash,
 			RedirectURIs:            rawJSON(req.RedirectURIs),
-			ClientName:              req.ClientName,
+			ClientName:              name,
 			GrantTypes:              rawJSON(grantTypes),
 			Scopes:                  rawJSON(scopes),
 			IsPublic:                isPublic,
 			CreatedAt:               now,
 			TokenEndpointAuthMethod: &method,
+			JWKSURI:                 req.JWKSURI,
 			// Mark as DCR-created so the stale-client sweep may reclaim it; never
 			// touches admin-provisioned clients.
 			DynamicallyRegistered: true,
@@ -389,6 +407,26 @@ func dcrAuthMethodSupported(m string) bool {
 		return true
 	}
 	return false
+}
+
+// dcrKeyMaterialReason refuses a private_key_jwt registration that would
+// create a confidential client with no key source (every client-auth attempt
+// then fails closed as "no public_key_pem or jwks_uri"). The DCR create path
+// persists jwks_uri, not an inline JWKS.
+func dcrKeyMaterialReason(authMethod string, jwks, jwksURI *string) string {
+	if authMethod != "private_key_jwt" {
+		return ""
+	}
+	if jwksURI == nil || strings.TrimSpace(*jwksURI) == "" {
+		if jwks != nil && strings.TrimSpace(*jwks) != "" {
+			return "inline jwks is not supported by dynamic registration; use jwks_uri"
+		}
+		return "private_key_jwt requires jwks_uri"
+	}
+	if !strings.HasPrefix(strings.TrimSpace(*jwksURI), "https://") {
+		return "jwks_uri must be an absolute https URL"
+	}
+	return ""
 }
 
 // anonymousShapeHint tells a refused registrant which shape may register

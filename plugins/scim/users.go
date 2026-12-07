@@ -189,7 +189,9 @@ func requireAdoptable(ctx context.Context, host plugin.PluginHost, orgID, email 
 // ok=false means "the caller supplied something that is not an address" — the
 // caller must refuse the request, never write it.
 func normalizeSCIMEmail(raw string) (string, bool) {
-	s := strings.ToLower(strings.TrimSpace(raw))
+	// Use the same fold as storage and the filter evaluator. ToLower here
+	// diverged from domain.FoldCase on 212 code points (ß, İ, ſ, …).
+	s := domain.FoldCase(strings.TrimSpace(raw))
 	if s == "" {
 		return "", false
 	}
@@ -451,11 +453,15 @@ func (p *scimPlugin) handleCreateUser(host plugin.PluginHost) http.HandlerFunc {
 					writeScimError(w, repoToScim(err))
 					return
 				}
-				status := domain.MembershipActive
-				if m != nil {
-					status = m.Status
+				if m == nil {
+					// The link outlived the membership (e.g. the user was
+					// offboarded through the organizations API). Reporting
+					// "active" here told the IdP a re-provision succeeded
+					// while the user had no membership and no access.
+					writeScimError(w, NotFound("user is not a member of this organization"))
+					return
 				}
-				out := projectUser(p.selfBaseURL(host), orgID, u, existingExt, status)
+				out := projectUser(p.selfBaseURL(host), orgID, u, existingExt, m.Status)
 				auditScim(ctx, host, principal, "scim_user_create_idempotent", u.ID)
 				writeScimJSON(w, http.StatusOK, out)
 				return

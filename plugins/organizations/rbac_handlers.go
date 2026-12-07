@@ -403,6 +403,24 @@ func (p *orgsPlugin) registerRemoveMember(host plugin.PluginHost, api huma.API, 
 			host.Logger().Error("failed to revoke group memberships on org member removal",
 				"org_id", orgID, "user_id", targetUserID, "error", err)
 		}
+		// Drop the org's SCIM link too. SCIM DELETE already removes it;
+		// removing a member through this API left it behind, so a later
+		// idempotent SCIM POST found the link, found no membership, and
+		// answered 200 "active" for an ex-member.
+		if links, lerr := host.Repo().ListExternalIdentitiesByUser(ctx, targetUserID); lerr != nil {
+			host.Logger().Error("failed to list external identities on org member removal",
+				"org_id", orgID, "user_id", targetUserID, "error", lerr)
+		} else {
+			for _, link := range links {
+				if link == nil || link.Provider != "scim:"+orgID {
+					continue
+				}
+				if derr := host.Repo().DeleteExternalIdentity(ctx, link.ID); derr != nil {
+					host.Logger().Error("failed to delete SCIM link on org member removal",
+						"org_id", orgID, "user_id", targetUserID, "error", derr)
+				}
+			}
+		}
 		orgAudit(ctx, host, "organization.member_removed", orgID, au, map[string]any{
 			"target_user_id": targetUserID,
 			"membership_id":  target.ID,

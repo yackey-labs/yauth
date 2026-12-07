@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -44,6 +45,12 @@ const (
 // two steps is attributed to the newer one (recording the newer step also
 // closes the older).
 func validateTOTPStep(code, secret string, now time.Time) (int64, bool) {
+	// An empty secret is an empty HOTP key: anyone can compute its codes.
+	// A ciphertext that decrypts to "" (possible for a row written with an
+	// empty plaintext) must not become a publicly forgeable second factor.
+	if strings.TrimSpace(secret) == "" {
+		return 0, false
+	}
 	opts := totp.ValidateOpts{
 		Period:    totpPeriod,
 		Skew:      0,

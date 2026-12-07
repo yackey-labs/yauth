@@ -274,6 +274,9 @@ func scimRegister[In any](api huma.API, operationID, method, path string, h http
 		Method:      method,
 		Path:        path,
 		Tags:        []string{"scim"},
+		// The legacy handler authenticates the org-scoped bearer API key
+		// itself; declaring it here makes the published spec match.
+		Security:    []map[string][]string{{"bearer": {}}},
 		Middlewares: huma.Middlewares{middleware.StashHTTPHuma(api)},
 	}, func(ctx context.Context, _ *In) (*scimRawOutput, error) {
 		r := middleware.HTTPRequestFromContext(ctx)
@@ -329,6 +332,9 @@ func scimRegisterBody[In, Body any](api huma.API, operationID, method, path stri
 		Method:      method,
 		Path:        path,
 		Tags:        []string{"scim"},
+		// The legacy handler authenticates the org-scoped bearer API key
+		// itself; declaring it here makes the published spec match.
+		Security:    []map[string][]string{{"bearer": {}}},
 		Middlewares: huma.Middlewares{middleware.StashHTTPHuma(api)},
 	}, func(ctx context.Context, in *In) (*scimRawOutput, error) {
 		r := middleware.HTTPRequestFromContext(ctx)

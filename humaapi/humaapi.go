@@ -15,6 +15,8 @@
 package humaapi
 
 import (
+	"strings"
+
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 )
@@ -30,6 +32,17 @@ import (
 // (sessionCookie / bearer / apiKey), and the tag set carried into the published
 // openapi.json.
 func New(mux humago.Mux) huma.API {
+	return NewWithCookie(mux, "yauth_session")
+}
+
+// NewWithCookie is New with the deployment's actual session-cookie name in
+// the published sessionCookie security scheme. A deployment that renames the
+// cookie (including the recommended __Host- prefix) otherwise ships a spec
+// that names a cookie the server never sets.
+func NewWithCookie(mux humago.Mux, cookieName string) huma.API {
+	if strings.TrimSpace(cookieName) == "" {
+		cookieName = "yauth_session"
+	}
 	config := huma.Config{
 		OpenAPI: &huma.OpenAPI{
 			OpenAPI: "3.1.0",
@@ -43,7 +56,7 @@ func New(mux humago.Mux) huma.API {
 					"sessionCookie": {
 						Type: "apiKey",
 						In:   "cookie",
-						Name: "yauth_session",
+						Name: cookieName,
 					},
 					"bearer": {
 						Type:         "http",

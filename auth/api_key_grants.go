@@ -21,18 +21,12 @@
 // middleware.RequireOrgRole require the full admin role through
 // KeySatisfiesRole.
 //
-// KNOWN GAP, deliberately left for follow-up rather than fixed by stretching
-// this primitive:
-//
-//   - USER-SCOPED KEY SCOPES ARE STILL UNENFORCED. A user-scoped API key
-//     (plugins/apikey, X-Api-Key) resolves to a USER principal with no org
-//     binding, so there is no org permission set to narrow; its scopes would
-//     have to gate every authenticated route in the library. That is a
-//     separate design decision. Concretely, the apikey resolver builds the
-//     user path via domain.NewUserPrincipal (Scopes always nil) and drops
-//     the stored scopes column at resolution — pinned by
-//     TestUserScopedKeyScopesDroppedAtResolution below — so even a
-//     scope-aware gate would see nothing to enforce.
+// USER-SCOPED KEY SCOPES are carried onto the principal rather than applied
+// as org permissions. A user-scoped key with a non-empty scope list resolves
+// to a delegated USER principal (Principal.Scope populated), so HasScope and
+// the sensitive-route guards see the narrowing; a key with no list remains
+// the owner's full credential. There is no org catalogue to intersect with,
+// so this file's org-key helpers do not apply to it.
 package auth
 
 import (

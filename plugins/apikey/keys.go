@@ -8,7 +8,9 @@ import (
 	"strings"
 )
 
-// Key format: <prefix-tag>_<8 hex prefix>_<32 hex secret>.
+// Key format: <prefix-tag>_<16 hex prefix>_<32 hex secret>. Legacy keys with
+// an 8-hex prefix still parse; new keys use 8 random bytes (64 bits) so a
+// 32-bit prefix collision cannot make an older key unreachable.
 //
 // The prefix-tag is the configurable Config.Prefix (default "yak"). The
 // prefix is stored verbatim and used as the database lookup index. The
@@ -16,8 +18,11 @@ import (
 // the incoming secret is hashed and compared to the stored hash with
 // crypto/subtle.ConstantTimeCompare.
 const (
-	// prefixHexLen is the hex-encoded length of the random prefix (=4 bytes).
-	prefixHexLen = 8
+	// prefixHexLen is the hex-encoded length of the random prefix (=8 bytes).
+	prefixHexLen = 16
+	// legacyPrefixHexLen is the pre-64-bit prefix length still accepted on
+	// inbound keys.
+	legacyPrefixHexLen = 8
 	// secretHexLen is the hex-encoded length of the random secret (=16 bytes).
 	secretHexLen = 32
 
@@ -34,7 +39,7 @@ const (
 // to the caller exactly once (on creation). The server retains only Prefix
 // and Hash.
 type GeneratedKey struct {
-	Prefix    string // 8 hex chars
+	Prefix    string // 16 hex chars (8 bytes); legacy keys have 8
 	Secret    string // 32 hex chars (caller never sees this directly)
 	Hash      string // sha256 hex of Secret
 	Plaintext string // <prefixTag>_<Prefix>_<Secret>
@@ -89,7 +94,7 @@ func ParseHeader(value, expectedTag string) (prefix, secret string, ok bool) {
 	if !strings.EqualFold(parts[0], expectedTag) {
 		return "", "", false
 	}
-	if len(parts[1]) != prefixHexLen || len(parts[2]) != secretHexLen {
+	if (len(parts[1]) != prefixHexLen && len(parts[1]) != legacyPrefixHexLen) || len(parts[2]) != secretHexLen {
 		return "", "", false
 	}
 	if !isHex(parts[1]) || !isHex(parts[2]) {

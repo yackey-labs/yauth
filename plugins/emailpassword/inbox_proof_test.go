@@ -43,7 +43,9 @@ func seedPreProofAccount(t *testing.T, r repo.Repository, email string, verified
 		r.CreateSession(ctx, domain.NewSession{ID: uuid.NewString(), UserID: uid, TokenHash: "pre-proof-session", ExpiresAt: now.Add(time.Hour), CreatedAt: now}),
 		r.CreatePasskey(ctx, domain.NewWebauthnCredential{ID: uuid.NewString(), UserID: uid, Name: "pre-proof", Credential: []byte(`{}`), CreatedAt: now}),
 		r.CreateOAuthAccount(ctx, domain.NewOAuthAccount{ID: uuid.NewString(), UserID: uid, Provider: "github", ProviderUserID: "pre-proof-gh", CreatedAt: now, UpdatedAt: now}),
-		r.CreateAPIKey(ctx, domain.NewAPIKey{ID: uuid.NewString(), UserID: &uid, KeyPrefix: "preproof", KeyHash: "h", Name: "pre-proof", Scopes: []byte(`[]`), CreatedAt: now, CreatedByUserID: uid}),
+		// Prefixes are UNIQUE (pgx) and memrepo now enforces that too; two
+		// seeded users must not share one.
+		r.CreateAPIKey(ctx, domain.NewAPIKey{ID: uuid.NewString(), UserID: &uid, KeyPrefix: "preproof-" + uid[:8], KeyHash: "h", Name: "pre-proof", Scopes: []byte(`[]`), CreatedAt: now, CreatedByUserID: uid}),
 	} {
 		if err != nil {
 			t.Fatal(err)

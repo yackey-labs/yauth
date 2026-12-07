@@ -382,7 +382,7 @@ func (p *passkeyPlugin) handleLoginBegin(host plugin.PluginHost) func(context.Co
 		repoRef := host.Repo()
 		var email string
 		if in.Body != nil {
-			email = strings.TrimSpace(strings.ToLower(in.Body.Email))
+			email = domain.NormalizeEmail(in.Body.Email)
 		}
 
 		var (

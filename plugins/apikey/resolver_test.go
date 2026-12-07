@@ -310,3 +310,38 @@ func TestResolver_OrgScopedKey_CreatorDeleted(t *testing.T) {
 		t.Errorf("org binding not surfaced: org=%v role=%v", au.ActiveOrgID, au.OrgRole)
 	}
 }
+
+// TestResolver_UserScopedScopesNarrowPrincipal pins the fix for the
+// advertised-but-unenforced user-key scope list: a key with scopes must
+// resolve to a delegated principal carrying exactly those scopes, while a
+// key with no list keeps the owner's full authority.
+func TestResolver_UserScopedScopesNarrowPrincipal(t *testing.T) {
+	r, h, user, gen, keyID := seededFixture(t)
+	r.putKey(domain.APIKey{
+		ID: keyID, UserID: &user.ID, KeyPrefix: gen.Prefix, KeyHash: gen.Hash,
+		Name: "read-only", Scopes: []byte(`["read:users"]`), CreatedAt: time.Now().UTC(),
+	})
+	res := newResolver(h, "yak")
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set(headerName, gen.Plaintext)
+	au, recognized, err := res.Resolve(req)
+	if err != nil || !recognized || au == nil {
+		t.Fatalf("resolve = (%v,%v,%v)", au, recognized, err)
+	}
+	if !au.Principal.IsDelegated() {
+		t.Fatal("scoped user key resolved to a full (non-delegated) principal")
+	}
+	if !au.Principal.HasScope("read:users") || au.Principal.HasScope("write") {
+		t.Fatalf("scope set = %v; HasScope does not enforce the list", au.Principal.Scope)
+	}
+
+	// A key with no scope list keeps the historical full authority.
+	r.putKey(domain.APIKey{
+		ID: keyID, UserID: &user.ID, KeyPrefix: gen.Prefix, KeyHash: gen.Hash,
+		Name: "full", Scopes: []byte(`[]`), CreatedAt: time.Now().UTC(),
+	})
+	au, _, _ = res.Resolve(req)
+	if au.Principal.IsDelegated() || !au.Principal.HasScope("write") {
+		t.Fatal("unscoped user key was narrowed")
+	}
+}

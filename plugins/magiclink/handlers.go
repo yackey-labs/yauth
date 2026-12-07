@@ -162,7 +162,7 @@ func (p *magicLinkPlugin) registerSend(host plugin.PluginHost, api huma.API, pre
 		Middlewares: huma.Middlewares{middleware.RateLimitHuma(rl)},
 	}, func(ctx context.Context, in *magicSendInput) (*sendOutput, error) {
 		req := in.Body
-		req.Email = strings.TrimSpace(strings.ToLower(req.Email))
+		req.Email = domain.NormalizeEmail(req.Email)
 		if !validEmail(req.Email) {
 			return nil, huma.Error400BadRequest("email must contain '@'")
 		}

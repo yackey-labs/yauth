@@ -175,7 +175,7 @@ func (p *lockoutPlugin) registerUnlockRequest(host plugin.PluginHost, api huma.A
 		Security:    []map[string][]string{}, // explicitly public
 		Middlewares: huma.Middlewares{middleware.RateLimitHuma(rl)},
 	}, func(ctx context.Context, in *lockoutUnlockReqInput) (*unlockRequestOutput, error) {
-		email := strings.TrimSpace(strings.ToLower(in.Body.Email))
+		email := domain.NormalizeEmail(in.Body.Email)
 		if !validEmail(email) {
 			return nil, huma.Error400BadRequest("email must contain '@'")
 		}

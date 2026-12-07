@@ -1633,6 +1633,14 @@ func (r *Repo) DeleteConsentsByUserID(ctx context.Context, userID string) (int64
 	return r.q.DeleteConsentsByUserID(ctx, userID)
 }
 
+func (r *Repo) DeleteConsentsByClientID(ctx context.Context, clientID string) (int64, error) {
+	tag, err := r.pool.Exec(ctx, `DELETE FROM yauth_consents WHERE client_id = $1`, clientID)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
 func (r *Repo) UpdateConsentScopes(ctx context.Context, id string, scopes []byte) error {
 	var s *string
 	if len(scopes) > 0 {

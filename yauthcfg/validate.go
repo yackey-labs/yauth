@@ -252,6 +252,12 @@ func (c *Config) EnabledPlugins() []string {
 	if p.SSOOIDC.Enabled {
 		out = append(out, "sso_oidc")
 	}
+	if p.SSOSAML.Enabled {
+		out = append(out, "sso_saml")
+	}
+	if p.AuditExport.Enabled {
+		out = append(out, "audit_export")
+	}
 	return out
 }
 

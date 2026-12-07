@@ -324,8 +324,15 @@ func (p *oauth2Plugin) refreshMetadataDocumentClient(ctx context.Context, host p
 		}
 		if stored != nil && errors.Is(ferr, errClientIDMismatch) {
 			revoked, _ := host.Repo().RevokeClientRefreshTokens(ctx, clientID)
+			var consents int64
+			if d, ok := host.Repo().(interface {
+				DeleteConsentsByClientID(context.Context, string) (int64, error)
+			}); ok {
+				consents, _ = d.DeleteConsentsByClientID(ctx, clientID)
+			}
 			p.auditMetadataDocument(ctx, host, "oauth2.client.metadata_document.client_id_mismatch", clientID, actorUserID, map[string]any{
 				"refresh_tokens_revoked": revoked,
+				"consents_deleted":       consents,
 			})
 		} else if !mde.transient {
 			p.auditMetadataDocument(ctx, host, "oauth2.client.metadata_document.rejected", clientID, actorUserID, map[string]any{
@@ -356,10 +363,26 @@ func (p *oauth2Plugin) refreshMetadataDocumentClient(ctx context.Context, host p
 			"redirect_uris": decodeScopes(saved.RedirectURIs),
 		})
 	case stored != nil && documentChanged(stored, saved):
-		p.auditMetadataDocument(ctx, host, "oauth2.client.metadata_document.changed", clientID, actorUserID, map[string]any{
+		extra := map[string]any{
 			"client_name":   derefString(saved.ClientName),
 			"redirect_uris": decodeScopes(saved.RedirectURIs),
-		})
+		}
+		if authorizationDocumentChanged(stored, saved) {
+			// A consent row is keyed on (user, client), not on the redirect
+			// target the user approved. If the document owner republishes
+			// redirect_uris/scopes/grants, an existing consent must not
+			// authorize a code to a URI the user never saw.
+			var consents int64
+			if d, ok := host.Repo().(interface {
+				DeleteConsentsByClientID(context.Context, string) (int64, error)
+			}); ok {
+				consents, _ = d.DeleteConsentsByClientID(ctx, clientID)
+			}
+			revoked, _ := host.Repo().RevokeClientRefreshTokens(ctx, clientID)
+			extra["consents_deleted"] = consents
+			extra["refresh_tokens_revoked"] = revoked
+		}
+		p.auditMetadataDocument(ctx, host, "oauth2.client.metadata_document.changed", clientID, actorUserID, extra)
 	}
 	return saved, nil
 }
@@ -913,7 +936,14 @@ func cleanClientName(name string) string {
 // or what the client may do.
 func documentChanged(before, after *domain.OAuth2Client) bool {
 	return derefString(before.ClientName) != derefString(after.ClientName) ||
-		!slices.Equal(decodeScopes(before.RedirectURIs), decodeScopes(after.RedirectURIs)) ||
+		authorizationDocumentChanged(before, after)
+}
+
+// authorizationDocumentChanged reports whether a metadata-document change
+// affects what a user's existing consent authorizes. A display-name change
+// does not; redirect_uri, scope, grant, auth-method or key changes do.
+func authorizationDocumentChanged(before, after *domain.OAuth2Client) bool {
+	return !slices.Equal(decodeScopes(before.RedirectURIs), decodeScopes(after.RedirectURIs)) ||
 		!slices.Equal(decodeScopes(before.GrantTypes), decodeScopes(after.GrantTypes)) ||
 		!slices.Equal(decodeScopes(before.Scopes), decodeScopes(after.Scopes)) ||
 		derefString(before.TokenEndpointAuthMethod) != derefString(after.TokenEndpointAuthMethod) ||

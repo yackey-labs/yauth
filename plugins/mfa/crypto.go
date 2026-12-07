@@ -10,6 +10,12 @@ import (
 	"io"
 )
 
+// cryptoAAD binds a ciphertext to this plugin's purpose. The old envelope
+// had no associated data, so a blob from another plugin (or another row)
+// decrypted here when two plugins shared a key. Legacy AAD-less blobs remain
+// readable via the fallback in decryptSecret.
+const cryptoAAD = "yauth/mfa/secret/v1"
+
 // encryptSecret AES-256-GCM-encrypts plaintext with key. The output is the
 // base64-encoded concatenation of nonce || ciphertext, where ciphertext is
 // the GCM seal output (which already includes the authentication tag).
@@ -26,7 +32,7 @@ func encryptSecret(key [32]byte, plaintext string) (string, error) {
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return "", fmt.Errorf("mfa: read nonce: %w", err)
 	}
-	ct := gcm.Seal(nil, nonce, []byte(plaintext), nil)
+	ct := gcm.Seal(nil, nonce, []byte(plaintext), []byte(cryptoAAD))
 	out := make([]byte, 0, len(nonce)+len(ct))
 	out = append(out, nonce...)
 	out = append(out, ct...)
@@ -54,7 +60,12 @@ func decryptSecret(key [32]byte, b64 string) (string, error) {
 		return "", errors.New("mfa: ciphertext too short")
 	}
 	nonce, ct := raw[:ns], raw[ns:]
-	pt, err := gcm.Open(nil, nonce, ct, nil)
+	pt, err := gcm.Open(nil, nonce, ct, []byte(cryptoAAD))
+	if err != nil {
+		// Rows written before purpose binding have no AAD. Keep them
+		// readable; the next re-encryption moves them to the bound form.
+		pt, err = gcm.Open(nil, nonce, ct, nil)
+	}
 	if err != nil {
 		return "", fmt.Errorf("mfa: gcm open: %w", err)
 	}

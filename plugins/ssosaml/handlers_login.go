@@ -536,7 +536,7 @@ func (p *ssoSAMLPlugin) registerSamlACS(host plugin.PluginHost, api huma.API, pr
 		// deliberately NOT folded — it is an opaque IdP identifier, not an
 		// address.
 		assertedEmail := email
-		email = strings.TrimSpace(strings.ToLower(email))
+		email = domain.NormalizeEmail(email)
 		var displayName *string
 		if mapping.DisplayName != nil {
 			if dn := firstString(attrs[*mapping.DisplayName]); dn != "" {

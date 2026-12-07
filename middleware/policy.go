@@ -200,7 +200,7 @@ func (e *OrgPolicyEnforcer) Wrap(next http.Handler) http.Handler {
 			// Idle timeout — 401 on exceeded. Use Session.CreatedAt as
 			// the proxy for "last activity" until a dedicated
 			// LastSeenAt column is added.
-			if idleExceeded(enf, au.Session) {
+			if idleExceeded(enf, au) {
 				writeProblem(w, http.StatusUnauthorized, "Unauthorized — session idle timeout")
 				return
 			}
@@ -256,6 +256,17 @@ func (e *OrgPolicyEnforcer) governingOrgs(r *http.Request, au *domain.AuthUser) 
 
 // idleExceeded centralises the "what is last-seen?" logic so the
 // future LastSeenAt migration only touches this helper.
-func idleExceeded(enf *auth.PolicyEnforcer, sess domain.Session) bool {
-	return enf.IdleExceeded(sess.CreatedAt, time.Now().UTC())
+func idleExceeded(enf *auth.PolicyEnforcer, au *domain.AuthUser) bool {
+	if au == nil {
+		return false
+	}
+	// A bearer JWT or API key has no session row, so Session.CreatedAt is
+	// the zero time and PolicyEnforcer.IdleExceeded treats it as "no idle
+	// policy". That let the same user bypass an org's idle timeout by
+	// switching credential type. With an idle policy configured, fail
+	// closed for principals that have no session to age.
+	if au.Session.ID == "" {
+		return enf.Effective().IdleTimeout > 0
+	}
+	return enf.IdleExceeded(au.Session.CreatedAt, time.Now().UTC())
 }

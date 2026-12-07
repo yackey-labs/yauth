@@ -517,7 +517,7 @@ func (p *ssoOIDCPlugin) registerSsoCallback(host plugin.PluginHost, api huma.API
 		// needs a migration that can collide with ux_yauth_users_email and belongs
 		// in its own PR.
 		assertedEmail := email
-		email = strings.TrimSpace(strings.ToLower(email))
+		email = domain.NormalizeEmail(email)
 		var displayName *string
 		if dn := pickStringClaim(claims, mapping.DisplayName); dn != "" {
 			s := dn

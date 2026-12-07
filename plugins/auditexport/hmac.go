@@ -127,9 +127,11 @@ func VerifyHMACSignature(secret string, header string, body []byte, now time.Tim
 	if drift > uint64(window.Seconds()) {
 		return ErrStaleSignature
 	}
-	// Constant-time compare.
+	// Constant-time compare. Hex is case-insensitive on the wire; the
+	// sender's uppercase signature used to be rejected even though it
+	// encoded the same bytes.
 	expected := ComputeHMACSignature(secret, ts, body)
-	if !hmac.Equal([]byte(expected), []byte(sigHex)) {
+	if !hmac.Equal([]byte(expected), []byte(strings.ToLower(sigHex))) {
 		return ErrSignatureMismatch
 	}
 	return nil

@@ -11450,6 +11450,11 @@
             "description": "Error"
           }
         },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
         "tags": [
           "scim"
         ]
@@ -11532,6 +11537,11 @@
             "description": "Error"
           }
         },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
         "tags": [
           "scim"
         ]
@@ -11588,6 +11598,11 @@
             "description": "Error"
           }
         },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
         "tags": [
           "scim"
         ]
@@ -11642,6 +11657,11 @@
             "description": "Error"
           }
         },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
         "tags": [
           "scim"
         ]
@@ -11726,6 +11746,11 @@
             "description": "Error"
           }
         },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
         "tags": [
           "scim"
         ]
@@ -11816,6 +11841,11 @@
             "description": "Error"
           }
         },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
         "tags": [
           "scim"
         ]
@@ -11864,6 +11894,11 @@
             "description": "Error"
           }
         },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
         "tags": [
           "scim"
         ]
@@ -11912,6 +11947,11 @@
             "description": "Error"
           }
         },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
         "tags": [
           "scim"
         ]
@@ -11960,6 +12000,11 @@
             "description": "Error"
           }
         },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
         "tags": [
           "scim"
         ]
@@ -12008,6 +12053,11 @@
             "description": "Error"
           }
         },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
         "tags": [
           "scim"
         ]
@@ -12099,6 +12149,11 @@
             "description": "Error"
           }
         },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
         "tags": [
           "scim"
         ]
@@ -12155,6 +12210,11 @@
             "description": "Error"
           }
         },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
         "tags": [
           "scim"
         ]
@@ -12209,6 +12269,11 @@
             "description": "Error"
           }
         },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
         "tags": [
           "scim"
         ]
@@ -12293,6 +12358,11 @@
             "description": "Error"
           }
         },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
         "tags": [
           "scim"
         ]
@@ -12392,6 +12462,11 @@
             "description": "Error"
           }
         },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
         "tags": [
           "scim"
         ]

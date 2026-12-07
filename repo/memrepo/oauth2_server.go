@@ -494,6 +494,20 @@ func (r *Repo) ListConsentsByUserID(ctx context.Context, userID string) ([]*doma
 	return out, nil
 }
 
+func (r *Repo) DeleteConsentsByClientID(ctx context.Context, clientID string) (int64, error) {
+	_ = ensureCtx(ctx)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var n int64
+	for id, c := range r.consents {
+		if c.ClientID == clientID {
+			delete(r.consents, id)
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (r *Repo) DeleteConsentsByUserID(ctx context.Context, userID string) (int64, error) {
 	_ = ensureCtx(ctx)
 	r.mu.Lock()
@@ -533,6 +547,17 @@ func (r *Repo) CreateDeviceCode(ctx context.Context, input domain.NewDeviceCode)
 	created := input.CreatedAt
 	if created.IsZero() {
 		created = time.Now().UTC()
+	}
+	// Match pgx's UNIQUE(device_code_hash) and UNIQUE(user_code). The old
+	// code silently rebound both indexes, so one user code could resolve to
+	// two pending device codes (and an approval could hit the wrong one).
+	if _, dup := r.deviceCodeHashIdx[input.DeviceCodeHash]; dup {
+		return yautherr.ErrConflict
+	}
+	for _, existing := range r.deviceCodes {
+		if existing.UserCode == input.UserCode {
+			return yautherr.ErrConflict
+		}
 	}
 	d := &domain.DeviceCode{
 		ID:             input.ID,

@@ -3,6 +3,7 @@ package auditexport
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -10,6 +11,16 @@ import (
 // TestVerifyHMACSignature_Int64Extremes pins the drift arithmetic: negating
 // now-ts overflowed at MinInt64, leaving drift negative and accepting an
 // out-of-window signature (with a valid HMAC over that timestamp).
+func TestVerifyHMACSignature_AcceptsUppercaseHex(t *testing.T) {
+	secret := "test-secret"
+	body := []byte(`{"event":"x"}`)
+	ts := time.Now().Unix()
+	sig := strings.ToUpper(ComputeHMACSignature(secret, ts, body))
+	if err := VerifyHMACSignature(secret, fmt.Sprintf("t=%d,v1=%s", ts, sig), body, time.Now(), time.Minute); err != nil {
+		t.Fatalf("uppercase hex signature rejected: %v", err)
+	}
+}
+
 func TestVerifyHMACSignature_Int64Extremes(t *testing.T) {
 	secret := "test-secret"
 	body := []byte(`{"event":"x"}`)

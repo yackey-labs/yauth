@@ -25,10 +25,27 @@ var durationType = reflect.TypeOf(time.Duration(0))
 // env-overridable and must be set in the file. A present-but-unparseable value
 // is a hard error so a typo'd override fails loudly rather than being ignored.
 func applyEnvOverrides(c *Config) error {
-	return bindEnv(reflect.ValueOf(c).Elem(), envPrefix)
+	known := make(map[string]struct{})
+	if err := bindEnv(reflect.ValueOf(c).Elem(), envPrefix, known); err != nil {
+		return err
+	}
+	// Refuse unknown YAUTH_* names instead of silently ignoring them. A
+	// typo such as YAUTH_SERVER_READ_TIMEOUT (no such field) used to be
+	// accepted and do nothing, which is a fail-silent widening on the
+	// surface operators actually use in containers.
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if !strings.HasPrefix(name, envPrefix+"_") {
+			continue
+		}
+		if _, ok := known[name]; !ok {
+			return fmt.Errorf("%s: unknown config override (no matching config field)", name)
+		}
+	}
+	return nil
 }
 
-func bindEnv(v reflect.Value, prefix string) error {
+func bindEnv(v reflect.Value, prefix string, known map[string]struct{}) error {
 	t := v.Type()
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
@@ -45,12 +62,13 @@ func bindEnv(v reflect.Value, prefix string) error {
 		// Recurse into nested config structs (but not time.Duration, which is a
 		// struct-free named int64, nor pointers — handled as scalars below).
 		if fv.Kind() == reflect.Struct && fv.Type() != durationType {
-			if err := bindEnv(fv, envName); err != nil {
+			if err := bindEnv(fv, envName, known); err != nil {
 				return err
 			}
 			continue
 		}
 
+		known[envName] = struct{}{}
 		raw, ok := os.LookupEnv(envName)
 		if !ok {
 			continue
@@ -94,6 +112,12 @@ func setScalar(dst reflect.Value, raw string) error {
 		n, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil {
 			return fmt.Errorf("invalid integer %q", raw)
+		}
+		// setScalar used to hand a 64-bit value to a narrower field, which
+		// truncated mod 2^32 (2147483648 became -2147483648) while the YAML
+		// decoder refused the same document.
+		if dst.OverflowInt(n) {
+			return fmt.Errorf("integer %q out of range for %s", raw, dst.Type())
 		}
 		dst.SetInt(n)
 	case reflect.Slice:

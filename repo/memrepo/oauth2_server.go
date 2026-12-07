@@ -643,6 +643,12 @@ func (r *Repo) CreateOIDCNonce(ctx context.Context, input domain.NewOIDCNonce) e
 	if created.IsZero() {
 		created = time.Now().UTC()
 	}
+	// Match pgx's ux_yauth_oidc_nonces_nonce_hash UNIQUE constraint. The
+	// old code silently rebound the hash index to the new row, so the two
+	// backends disagreed on whether a duplicate nonce was even recorded.
+	if _, ok := r.oidcNonceHashIdx[input.NonceHash]; ok {
+		return yautherr.ErrConflict
+	}
 	n := &domain.OIDCNonce{
 		ID:                  input.ID,
 		NonceHash:           input.NonceHash,

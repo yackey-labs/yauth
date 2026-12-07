@@ -22,6 +22,42 @@ func pkceVerify(verifier, challenge string) bool {
 	return subtle.ConstantTimeCompare([]byte(got), []byte(challenge)) == 1
 }
 
+// validPKCEVerifier enforces RFC 7636 §4.1: 43–128 characters from the
+// unreserved set. The S256 transform itself accepts any bytes, so without
+// this a client that registered S256("") can exchange a code with no
+// code_verifier at all.
+func validPKCEVerifier(v string) bool {
+	if len(v) < 43 || len(v) > 128 {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		if !isUnreserved(v[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// validPKCEChallenge enforces the S256 shape: 43 base64url characters.
+func validPKCEChallenge(c string) bool {
+	if len(c) != 43 {
+		return false
+	}
+	for i := 0; i < len(c); i++ {
+		b := c[i]
+		if !('A' <= b && b <= 'Z') && !('a' <= b && b <= 'z') &&
+			!('0' <= b && b <= '9') && b != '-' && b != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func isUnreserved(b byte) bool {
+	return ('A' <= b && b <= 'Z') || ('a' <= b && b <= 'z') ||
+		('0' <= b && b <= '9') || b == '-' || b == '.' || b == '_' || b == '~'
+}
+
 // PKCEChallengeForTest exposes pkceS256Challenge to the package test
 // suite so tests can produce a matching challenge for a verifier.
 func PKCEChallengeForTest(verifier string) string {

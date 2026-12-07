@@ -843,13 +843,11 @@ func (p *ssoOIDCPlugin) upsertMembership(ctx context.Context, host plugin.Plugin
 		}
 		return id, nil
 	}
-	if cur.Role == role {
-		return "", nil
-	}
-	// Never let JIT downgrade an owner. Owners are managed explicitly, and the
-	// repo refuses to demote the last owner (ErrOwnerProtected) — which would
-	// otherwise fail the entire SSO login with a 500. Keep the elevated role.
-	if cur.Role == auth.RoleOwner {
+	// Existing member: apply only promotions. Rewriting unconditionally (the
+	// old behaviour) silently demoted anyone an org admin had promoted by
+	// hand. A mapped owner still reaches the repository so ErrOwnerProtected
+	// remains the gate.
+	if !auth.RolePromotion(cur.Role, role) {
 		return "", nil
 	}
 	_, err = host.Repo().UpdateMembership(ctx, cur.ID, domain.UpdateMembership{

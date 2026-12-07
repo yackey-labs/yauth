@@ -477,8 +477,15 @@ func decodeIDTokenClaims(m jwt.MapClaims) (*IDTokenClaims, error) {
 	if s, ok := m["email"].(string); ok {
 		out.Email = s
 	}
-	if b, ok := m["email_verified"].(bool); ok {
-		out.EmailOK = b
+	switch v := m["email_verified"].(type) {
+	case bool:
+		out.EmailOK = v
+	case string:
+		// The OIDC core claim is boolean, but several IdPs emit the
+		// string "true"/"false". Treating the string form as false
+		// silently downgraded a verified address (and left a JIT user
+		// unverified) instead of rejecting or honouring it.
+		out.EmailOK = strings.EqualFold(v, "true")
 	}
 	if s, ok := m["name"].(string); ok {
 		out.Name = s

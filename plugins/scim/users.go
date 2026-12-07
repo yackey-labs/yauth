@@ -646,6 +646,10 @@ func (p *scimPlugin) handleListUsers(host plugin.PluginHost) http.HandlerFunc {
 				writeScimError(w, &ScimResponseError{Status: http.StatusBadRequest, Body: *scimErr})
 				return
 			}
+			if scimErr := validateFilterAttrs(pf, userFilterAttrs); scimErr != nil {
+				writeScimError(w, &ScimResponseError{Status: http.StatusBadRequest, Body: *scimErr})
+				return
+			}
 			parsed = pf
 		}
 		var startPtr, countPtr *int64
@@ -779,6 +783,30 @@ func (p *scimPlugin) handleListUsers(host plugin.PluginHost) http.HandlerFunc {
 		}
 		writeScimJSON(w, http.StatusOK, NewListResponse(total, start, len(out), out))
 	}
+}
+
+// userFilterAttrs is the attribute set userFilters can evaluate. An unknown
+// attribute is a 400 invalidFilter rather than a silent zero-match: the
+// parser comment promises that unsupported constructs are refused, and a
+// provisioning connector that spells an attribute differently must not be
+// told "no such user".
+var userFilterAttrs = map[string]struct{}{
+	"username":     {},
+	"emails":       {},
+	"emails.value": {},
+	"displayname":  {},
+	"externalid":   {},
+	"active":       {},
+	"id":           {},
+}
+
+func validateFilterAttrs(f *Filter, allowed map[string]struct{}) *ScimErrorBody {
+	for _, a := range f.Atoms {
+		if _, ok := allowed[strings.ToLower(a.Attr)]; !ok {
+			return invalidFilterErr("unsupported attribute " + a.Attr)
+		}
+	}
+	return nil
 }
 
 // userMatchesFilter evaluates a parsed filter against a single user row.

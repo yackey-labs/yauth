@@ -3,19 +3,18 @@ package memrepo
 import (
 	"context"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/yackey-labs/yauth/domain"
 	"github.com/yackey-labs/yauth/yautherr"
 )
 
-// canonicalDomain normalizes a domain string for storage + lookup. The
-// trim + lowercase steps match the spec's "Domain (lowercase canonical)"
-// language. Callers should pass the value through this before any
-// CRUD; the repo also re-canonicalizes defensively.
-func canonicalDomain(s string) string {
-	return strings.ToLower(strings.TrimSpace(s))
+// canonicalDomain normalizes a domain string for storage + lookup using the
+// same IDNA canonical form as the auth verifier. A write and a read must
+// agree, or a verified claim covers nothing (and equivalent spellings can be
+// claimed by two organizations).
+func canonicalDomain(s string) (string, error) {
+	return domain.CanonicalizeDomain(s)
 }
 
 func (r *Repo) CreateOrganizationDomain(ctx context.Context, input domain.NewOrganizationDomain) (domain.OrganizationDomain, error) {
@@ -26,7 +25,10 @@ func (r *Repo) CreateOrganizationDomain(ctx context.Context, input domain.NewOrg
 	if _, dup := r.orgDomains[input.ID]; dup {
 		return domain.OrganizationDomain{}, yautherr.ErrConflict
 	}
-	canon := canonicalDomain(input.Domain)
+	canon, err := canonicalDomain(input.Domain)
+	if err != nil {
+		return domain.OrganizationDomain{}, yautherr.ErrInvalidRequest
+	}
 	for _, existing := range r.orgDomains {
 		if existing.Domain != canon {
 			continue
@@ -77,7 +79,10 @@ func (r *Repo) GetOrganizationDomainByDomain(ctx context.Context, domainStr stri
 	_ = ensureCtx(ctx)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	canon := canonicalDomain(domainStr)
+	canon, err := canonicalDomain(domainStr)
+	if err != nil {
+		return nil, yautherr.ErrNotFound
+	}
 	var best *domain.OrganizationDomain
 	for _, d := range r.orgDomains {
 		if d.Domain != canon {
@@ -133,7 +138,10 @@ func (r *Repo) ListVerifiedAutoJoinOrganizationDomains(ctx context.Context, doma
 	_ = ensureCtx(ctx)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	canon := canonicalDomain(domainStr)
+	canon, err := canonicalDomain(domainStr)
+	if err != nil {
+		return nil, nil
+	}
 	out := make([]*domain.OrganizationDomain, 0)
 	for _, d := range r.orgDomains {
 		if d.Domain != canon {

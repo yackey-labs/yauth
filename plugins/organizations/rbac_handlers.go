@@ -111,6 +111,17 @@ func (p *orgsPlugin) registerChangeMemberRole(host plugin.PluginHost, api huma.A
 		if req.Role == auth.RoleOwner {
 			return nil, huma.Error400BadRequest("use POST /organizations/{id}/transfer-ownership to promote an owner")
 		}
+		// A caller may assign a role to someone else even when the role
+		// holds permissions the caller lacks (that is the documented
+		// delegation model), but it may not use this route to award those
+		// permissions to itself. Without this guard an admin — who lacks
+		// billing:update/billing:cancel — sets its own role to
+		// billing_admin and acquires them.
+		if targetUserID == au.User.ID {
+			if missing := auth.PermissionMissingForRole(caller.grants, req.Role); missing != "" {
+				return nil, huma.Error403Forbidden("cannot assign yourself the " + req.Role + " role: it needs " + string(missing) + ", which you do not hold")
+			}
+		}
 		if err := requireRoleWithinKeyGrant(au, caller.grants, req.Role); err != nil {
 			return nil, err
 		}

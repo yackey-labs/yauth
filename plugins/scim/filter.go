@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/yackey-labs/yauth/domain"
 )
 
 // Minimal SCIM filter parser (RFC 7644 §3.4.2.2 subset).
@@ -65,29 +67,15 @@ type FilterValue struct {
 // the value as a string. Eq is case-insensitive (RFC 7644 §3.4.2.2 —
 // caseExact: false default).
 func (v FilterValue) MatchesString(op FilterOp, candidate string) bool {
-	var needle string
-	switch v.Kind {
-	case FilterValueString:
-		needle = v.Str
-	case FilterValueBool:
-		if op != FilterOpEq {
-			return false
-		}
-		want := "false"
-		if v.Bool {
-			want = "true"
-		}
-		return strings.EqualFold(candidate, want)
-	case FilterValueNumber:
-		if op != FilterOpEq {
-			return false
-		}
-		return candidate == strconv.FormatInt(v.Num, 10)
-	default:
+	// RFC 7644 §3.4.2.2: comparing values of different types is false.
+	// A string attribute is never equal to the boolean keyword `true`, and
+	// the number 1 is not the string "1". Only a string literal compares
+	// against a string attribute.
+	if v.Kind != FilterValueString {
 		return false
 	}
-	c := strings.ToLower(candidate)
-	n := strings.ToLower(needle)
+	c := domain.FoldCase(candidate)
+	n := domain.FoldCase(v.Str)
 	switch op {
 	case FilterOpEq:
 		return c == n

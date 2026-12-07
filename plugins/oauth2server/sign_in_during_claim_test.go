@@ -68,7 +68,7 @@ func TestAuthorizationCodeRedeemedWhileATakeoverClaimRunsGetsNoTokens(t *testing
 	_, adminCookie := h.seedUser(t, "admin@idp.test", "admin")
 	clientID, clientSecret := h.codeClient(t, adminCookie)
 	userID, registrantCookie := h.seedRegistrant(t, "victim@idp.test")
-	verifier := "registrant-code-verifier-43-chars-long-okay!"
+	verifier := "registrant-code-verifier-43-chars-long-okayx"
 	code := h.authorizeAndConsent(t, registrantCookie, clientID, claimRedirect, "openid read", pkceS256(verifier), "s", "")
 	w.userID, w.armed = userID, true
 
@@ -87,7 +87,7 @@ func TestRefreshGrantRotatedWhileATakeoverClaimRunsGetsNoTokens(t *testing.T) {
 	_, adminCookie := h.seedUser(t, "admin@idp.test", "admin")
 	clientID, clientSecret := h.codeClient(t, adminCookie)
 	userID, registrantCookie := h.seedRegistrant(t, "victim@idp.test")
-	verifier := "registrant-code-verifier-43-chars-long-okay!"
+	verifier := "registrant-code-verifier-43-chars-long-okayx"
 	code := h.authorizeAndConsent(t, registrantCookie, clientID, claimRedirect, "openid read", pkceS256(verifier), "s", "")
 	status, tokens := h.redeemCode(t, clientID, clientSecret, code, verifier)
 	refresh, _ := tokens["refresh_token"].(string)

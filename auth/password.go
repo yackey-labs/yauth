@@ -236,12 +236,23 @@ func parsePHC(encoded string) (argonParams, []byte, []byte, error) {
 	// p.threads is widened to uint32 BEFORE the multiply: 8*p.threads in uint8
 	// arithmetic overflows for p > 31 and would wave through the very hashes the
 	// floor is meant to catch.
+	//
+	// Work is bounded as a product, not just per-field: t had no upper
+	// bound at all, so a stored t=2^32-1 hash was accepted and one
+	// verification took years of CPU. 2^24 KiB-passes is ~256 iterations
+	// at yauth's 64 MiB profile and ~8 at the 2 GiB ceiling — far above
+	// every real import, far below a denial-of-service.
+	const maxArgonWork = uint64(1) << 24
+	const maxSaltOrTagLen = 1024
 	if p.time < 1 ||
 		p.threads < 1 ||
 		p.memory < 8*uint32(p.threads) ||
 		p.memory > 1<<21 ||
+		uint64(p.memory)*uint64(p.time) > maxArgonWork ||
 		len(salt) < 8 ||
-		len(hash) < 16 {
+		len(salt) > maxSaltOrTagLen ||
+		len(hash) < 16 ||
+		len(hash) > maxSaltOrTagLen {
 		return argonParams{}, nil, nil, ErrInvalidHash
 	}
 

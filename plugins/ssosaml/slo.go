@@ -26,11 +26,44 @@ import (
 )
 
 // logoutRequestXML is the minimal subset of a SAML 2.0 <LogoutRequest> we read.
+// resolveUniqueSLOConnection finds the single active SAML connection whose
+// IdP entity ID matches the request. It refuses ambiguity: two active
+// connections in different organizations may name the same entity ID (any
+// user can create an org and an admin can add a connection), and picking the
+// first would let one tenant's cert verify a logout that terminates another
+// tenant's sessions. A non-empty reason is returned to the caller.
+func (p *ssoSAMLPlugin) resolveUniqueSLOConnection(conns []*domain.SsoConnection, reqIssuer string) (*SamlConnectionConfig, string) {
+	issuerKey := IssuerKeyFromEntityID(reqIssuer)
+	var matches []*SamlConnectionConfig
+	for _, conn := range conns {
+		if conn.Kind != domain.ConnectionKindSamlSP || conn.Status != domain.ConnectionStatusActive {
+			continue
+		}
+		c, err := unmarshalSamlConfig(p.cfg.EncryptionKey, conn.Config)
+		if err != nil {
+			continue
+		}
+		if IssuerKeyFromEntityID(c.IdpEntityID) == issuerKey {
+			cc := c
+			matches = append(matches, &cc)
+		}
+	}
+	if len(matches) == 0 {
+		return nil, "no SAML connection matches the request issuer"
+	}
+	if len(matches) > 1 {
+		return nil, "multiple SAML connections share this issuer; refusing ambiguous logout"
+	}
+	return matches[0], ""
+}
+
 type logoutRequestXML struct {
-	XMLName xml.Name `xml:"urn:oasis:names:tc:SAML:2.0:protocol LogoutRequest"`
-	ID      string   `xml:"ID,attr"`
-	Issuer  string   `xml:"urn:oasis:names:tc:SAML:2.0:assertion Issuer"`
-	NameID  string   `xml:"urn:oasis:names:tc:SAML:2.0:assertion NameID"`
+	XMLName      xml.Name `xml:"urn:oasis:names:tc:SAML:2.0:protocol LogoutRequest"`
+	ID           string   `xml:"ID,attr"`
+	IssueInstant string   `xml:"IssueInstant,attr"`
+	NotOnOrAfter string   `xml:"NotOnOrAfter,attr"`
+	Issuer       string   `xml:"urn:oasis:names:tc:SAML:2.0:assertion Issuer"`
+	NameID       string   `xml:"urn:oasis:names:tc:SAML:2.0:assertion NameID"`
 }
 
 // registerSamlSLO wires {method} {prefix}/sso/saml/slo as a public huma-native
@@ -91,6 +124,29 @@ func (p *ssoSAMLPlugin) registerSamlSLO(host plugin.PluginHost, api huma.API, pr
 		if err := xml.Unmarshal(xmlBytes, &lr); err != nil || strings.TrimSpace(lr.NameID) == "" {
 			return sloError("malformed LogoutRequest"), nil
 		}
+		// Bound the request's lifetime. Without this a captured signed
+		// LogoutRequest is a permanent forced-logout token once the replay
+		// cache entry expires (and the cache is process-local, so N pods
+		// give N replays per window).
+		now := time.Now().UTC()
+		const sloMaxAge = 5 * time.Minute
+		issuedStr := strings.TrimSpace(lr.IssueInstant)
+		if issuedStr == "" {
+			return sloError("LogoutRequest missing IssueInstant"), nil
+		}
+		issued, err := time.Parse(time.RFC3339, issuedStr)
+		if err != nil {
+			return sloError("LogoutRequest has invalid IssueInstant"), nil
+		}
+		if issued.After(now.Add(sloMaxAge)) || now.After(issued.Add(sloMaxAge)) {
+			return sloError("LogoutRequest is outside its validity window"), nil
+		}
+		if noa := strings.TrimSpace(lr.NotOnOrAfter); noa != "" {
+			exp, err := time.Parse(time.RFC3339, noa)
+			if err != nil || now.After(exp.Add(sloMaxAge)) {
+				return sloError("LogoutRequest has expired"), nil
+			}
+		}
 		reqIssuer := strings.TrimSpace(lr.Issuer)
 		nameID := strings.TrimSpace(lr.NameID)
 
@@ -99,23 +155,9 @@ func (p *ssoSAMLPlugin) registerSamlSLO(host plugin.PluginHost, api huma.API, pr
 		if err != nil {
 			return sloError("internal error"), nil
 		}
-		var cfg *SamlConnectionConfig
-		for _, conn := range conns {
-			if conn.Kind != domain.ConnectionKindSamlSP || conn.Status != domain.ConnectionStatusActive {
-				continue
-			}
-			c, err := unmarshalSamlConfig(p.cfg.EncryptionKey, conn.Config)
-			if err != nil {
-				continue
-			}
-			if IssuerKeyFromEntityID(c.IdpEntityID) == IssuerKeyFromEntityID(reqIssuer) {
-				cc := c
-				cfg = &cc
-				break
-			}
-		}
-		if cfg == nil {
-			return sloError("no SAML connection matches the request issuer"), nil
+		cfg, reason := p.resolveUniqueSLOConnection(conns, reqIssuer)
+		if reason != "" {
+			return sloError(reason), nil
 		}
 
 		// Verify the redirect-binding signature against the IdP cert.

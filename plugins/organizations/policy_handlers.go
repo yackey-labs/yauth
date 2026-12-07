@@ -349,6 +349,9 @@ func buildPolicyUpdate(req patchOrgPolicyRequest) (domain.UpdateOrganizationPoli
 		if v != nil && *v <= 0 {
 			return changes, "max_session_duration_secs must be a positive integer or null"
 		}
+		if v != nil && *v > auth.MaxPolicyDurationSecs {
+			return changes, "max_session_duration_secs is too large"
+		}
 		changes.MaxSessionDurationSecs = &v
 	}
 	if len(req.IdleTimeoutSecs) > 0 {
@@ -358,6 +361,9 @@ func buildPolicyUpdate(req patchOrgPolicyRequest) (domain.UpdateOrganizationPoli
 		}
 		if v != nil && *v <= 0 {
 			return changes, "idle_timeout_secs must be a positive integer or null"
+		}
+		if v != nil && *v > auth.MaxPolicyDurationSecs {
+			return changes, "idle_timeout_secs is too large"
 		}
 		changes.IdleTimeoutSecs = &v
 	}
@@ -378,6 +384,9 @@ func buildPolicyUpdate(req patchOrgPolicyRequest) (domain.UpdateOrganizationPoli
 	if req.MfaGracePeriodDays != nil {
 		if *req.MfaGracePeriodDays < 0 {
 			return changes, "mfa_grace_period_days must be >= 0"
+		}
+		if *req.MfaGracePeriodDays > auth.MaxMFAGracePeriodDays {
+			return changes, "mfa_grace_period_days is too large"
 		}
 		changes.MfaGracePeriodDays = req.MfaGracePeriodDays
 	}

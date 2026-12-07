@@ -28,7 +28,12 @@ import (
 // query string signed with idpKey (RSA-SHA256), mirroring what a real IdP sends.
 func signedRedirectLogoutRequest(t *testing.T, idpKey *rsa.PrivateKey, idpEntityID, nameID string) string {
 	t.Helper()
-	xmlReq := `<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_` + uuid.NewString() + `" Version="2.0" IssueInstant="` + time.Now().UTC().Format(time.RFC3339) + `"><saml:Issuer>` + idpEntityID + `</saml:Issuer><saml:NameID>` + nameID + `</saml:NameID></samlp:LogoutRequest>`
+	return signedRedirectLogoutRequestAt(t, idpKey, idpEntityID, nameID, time.Now().UTC())
+}
+
+func signedRedirectLogoutRequestAt(t *testing.T, idpKey *rsa.PrivateKey, idpEntityID, nameID string, issued time.Time) string {
+	t.Helper()
+	xmlReq := `<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_` + uuid.NewString() + `" Version="2.0" IssueInstant="` + issued.UTC().Format(time.RFC3339) + `"><saml:Issuer>` + idpEntityID + `</saml:Issuer><saml:NameID>` + nameID + `</saml:NameID></samlp:LogoutRequest>`
 
 	// DEFLATE + base64 (redirect binding).
 	var buf bytes.Buffer
@@ -171,5 +176,25 @@ func TestSamlSLO_RejectsUnsigned(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 for unsigned request, got %d", resp.StatusCode)
+	}
+}
+
+// TestSamlSLO_RejectsStaleIssueInstant pins the freshness bound: a captured
+// signed LogoutRequest used to be a permanent forced-logout token once the
+// process-local replay cache entry expired.
+func TestSamlSLO_RejectsStaleIssueInstant(t *testing.T) {
+	srv, r, idpKey, idpEntityID, _, rawSession := sloTestEnv(t)
+	ctx := context.Background()
+	q := signedRedirectLogoutRequestAt(t, idpKey, idpEntityID, "user-nameid-1", time.Now().Add(-10*time.Minute))
+	resp, err := http.Get(srv.URL + "/sso/saml/slo?" + q)
+	if err != nil {
+		t.Fatalf("slo GET: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for a stale LogoutRequest, got %d", resp.StatusCode)
+	}
+	if _, err := r.GetSessionByTokenHash(ctx, auth.HashToken(rawSession)); err != nil {
+		t.Fatal("session must NOT be revoked by a stale LogoutRequest")
 	}
 }

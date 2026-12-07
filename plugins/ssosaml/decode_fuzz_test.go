@@ -294,7 +294,7 @@ func FuzzParseResponse(f *testing.F) {
 		if assertion == nil {
 			t.Fatalf("ParseResponse(%q) returned nil error and nil assertion", samlResponseB64)
 		}
-		_ = p.validateAssertion(assertion, &cfg)
+		_ = p.validateAssertion(assertion, &cfg, "", nil)
 		_ = p.replay().Seen(cfg.IdpEntityID, assertion.ID, assertionValidUntil(assertion))
 	})
 }

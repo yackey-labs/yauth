@@ -317,7 +317,7 @@ func TestRevokedAccessToken_StopsAuthenticating(t *testing.T) {
 	// POSITIVE CONTROL: revocation is per-token, not a blanket break. A second
 	// token from a second grant — never revoked — must keep working.
 	fresh, _ := h.grantTokens(t, userCookie, clientID, clientSecret,
-		redirectURI, "second-grant-verifier-also-43-chars-long-x", "s2")
+		redirectURI, "second-grant-verifier-also-43-chars-long-xx", "s2")
 	if got := h.resourceStatus(t, fresh); got != http.StatusOK {
 		t.Fatalf("positive control: an unrevoked access token must still authenticate, got %d", got)
 	}

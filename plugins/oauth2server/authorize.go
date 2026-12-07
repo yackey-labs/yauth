@@ -164,6 +164,10 @@ func (p *oauth2Plugin) handleAuthorize(host plugin.PluginHost) http.HandlerFunc 
 			writeOAuthError(w, "invalid_request", "only S256 code_challenge_method is supported")
 			return
 		}
+		if !validPKCEChallenge(challenge) {
+			writeOAuthError(w, "invalid_request", "code_challenge must be 43 base64url characters")
+			return
+		}
 
 		client, err := p.lookupClient(r.Context(), host, clientID, lookupMayCreate, au.User.ID)
 		if err != nil {
@@ -185,6 +189,13 @@ func (p *oauth2Plugin) handleAuthorize(host plugin.PluginHost) http.HandlerFunc 
 		}
 		if client.BannedAt != nil {
 			writeOAuthError(w, "access_denied", "client is banned")
+			return
+		}
+		// The authorize endpoint must apply the same grant ceiling as the
+		// token endpoint. Without it a device-only client was issued a code
+		// (and a consent row) for a flow it can never redeem.
+		if !clientGrantAllowed(client, grantTypeAuthorizationCode) {
+			writeOAuthError(w, "unauthorized_client", "client is not registered for the authorization_code grant")
 			return
 		}
 		if !redirectURIAllowed(client, redirectURI) {
@@ -428,11 +439,12 @@ func (p *oauth2Plugin) mintAuthCode(
 		return "", "", err
 	}
 	if noncePtr != nil {
-		// Record the OIDC nonce against this auth code id so a replay
-		// of the nonce on a different auth code is rejected. We
-		// swallow the error here because failure should not block
-		// code issuance — a duplicate nonce will surface at id_token
-		// mint time via the unique-hash constraint.
+		// Record the nonce hash for audit and backend conformance. OIDC
+		// Core makes nonce single-use a CLIENT-side check; this server
+		// does not reject a duplicate at id_token mint time (the earlier
+		// comment claiming the unique constraint did so was false). The
+		// error is swallowed because a storage failure must not block
+		// code issuance.
 		_ = oidc.RecordNonce(ctx, host.Repo(), *noncePtr, id)
 	}
 

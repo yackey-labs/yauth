@@ -2546,7 +2546,10 @@ func (r *Repo) ListPendingInvitationsForOrg(ctx context.Context, orgID string) (
 // ─── OrganizationDomain ──────────────────────────────────────────────────────
 
 func (r *Repo) CreateOrganizationDomain(ctx context.Context, input domain.NewOrganizationDomain) (domain.OrganizationDomain, error) {
-	canon := strings.ToLower(strings.TrimSpace(input.Domain))
+	canon, err := domain.CanonicalizeDomain(input.Domain)
+	if err != nil {
+		return domain.OrganizationDomain{}, yautherr.ErrInvalidRequest
+	}
 	row, err := r.q.CreateOrganizationDomain(ctx, pgxgen.CreateOrganizationDomainParams{
 		ID:                    input.ID,
 		OrganizationID:        input.OrganizationID,
@@ -2582,7 +2585,10 @@ func (r *Repo) GetOrganizationDomainByID(ctx context.Context, id string) (*domai
 }
 
 func (r *Repo) GetOrganizationDomainByDomain(ctx context.Context, domainStr string) (*domain.OrganizationDomain, error) {
-	canon := strings.ToLower(strings.TrimSpace(domainStr))
+	canon, err := domain.CanonicalizeDomain(domainStr)
+	if err != nil {
+		return nil, yautherr.ErrNotFound
+	}
 	row, err := r.q.GetOrganizationDomainByDomain(ctx, canon)
 	if err != nil {
 		return nil, notFound(err)
@@ -2605,7 +2611,10 @@ func (r *Repo) ListOrganizationDomainsByOrg(ctx context.Context, organizationID 
 }
 
 func (r *Repo) ListVerifiedAutoJoinOrganizationDomains(ctx context.Context, domainStr string) ([]*domain.OrganizationDomain, error) {
-	canon := strings.ToLower(strings.TrimSpace(domainStr))
+	canon, err := domain.CanonicalizeDomain(domainStr)
+	if err != nil {
+		return nil, nil
+	}
 	rows, err := r.q.ListVerifiedAutoJoinOrganizationDomains(ctx, canon)
 	if err != nil {
 		return nil, err

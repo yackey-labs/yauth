@@ -273,7 +273,7 @@ func TestClaimByConfirmationKeepsSSOLinksUnderAnIdPOnlyInstallWideConnectionsUse
 		now := time.Now().UTC()
 		for _, link := range []domain.NewExternalIdentity{
 			{ID: "ext-global-oidc", UserID: uid, Provider: "oidc:https://login.operator.example", ExternalID: "s1", LinkedAt: now, LastLoginAt: now},
-			{ID: "ext-global-saml", UserID: uid, Provider: "saml:https://saml.operator.example/", ExternalID: "s2", LinkedAt: now, LastLoginAt: now},
+			{ID: "ext-global-saml", UserID: uid, Provider: "saml:https://saml.operator.example", ExternalID: "s2", LinkedAt: now, LastLoginAt: now},
 			{ID: "ext-shared", UserID: uid, Provider: "oidc:https://shared.example", ExternalID: "s3", LinkedAt: now, LastLoginAt: now},
 		} {
 			if _, err := r.CreateExternalIdentity(ctx, link); err != nil {

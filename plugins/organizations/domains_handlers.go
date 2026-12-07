@@ -226,6 +226,16 @@ func (p *orgsPlugin) registerCreateOrgDomain(host plugin.PluginHost, api huma.AP
 		if !looksLikeDomain(req.Domain) {
 			return nil, huma.Error400BadRequest("domain is required and must contain a dot")
 		}
+		// Persist the IDNA canonical form. The read/compare side
+		// (auth.ExtractEmailDomain -> CanonicalizeDomain, then
+		// GetOrganizationDomainByDomain) uses it, so a raw spelling such as
+		// "acme.com." or "münchen.de" would verify but cover nothing, and
+		// equivalent spellings could be claimed by two organizations.
+		canonical, err := auth.CanonicalizeDomain(req.Domain)
+		if err != nil {
+			return nil, huma.Error400BadRequest("domain is not a valid DNS name")
+		}
+		req.Domain = canonical
 		token, err := generateDomainVerificationToken()
 		if err != nil {
 			return nil, huma.Error500InternalServerError("token generation failed")
@@ -276,6 +286,9 @@ func (p *orgsPlugin) registerCreateOrgDomain(host plugin.PluginHost, api huma.AP
 		if err != nil {
 			if errors.Is(err, yautherr.ErrConflict) {
 				return nil, huma.Error409Conflict("domain already claimed by this organization or verified by another")
+			}
+			if errors.Is(err, yautherr.ErrInvalidRequest) {
+				return nil, huma.Error400BadRequest("domain is not a valid DNS name")
 			}
 			return nil, huma.Error500InternalServerError("create domain failed")
 		}

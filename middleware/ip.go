@@ -236,6 +236,13 @@ func parseForwardedAddr(s string) (netip.Addr, bool) {
 	if v == "" {
 		return netip.Addr{}, false
 	}
+	// Tolerate a bracketed IPv6 literal without a port ("[2001:db8::1]").
+	// netip.ParseAddr and SplitHostPort both want either a bare address or
+	// host:port, so this spelling used to be dropped and every client behind
+	// such a proxy collapsed onto the proxy's own address.
+	if len(v) >= 2 && v[0] == '[' && v[len(v)-1] == ']' {
+		v = v[1 : len(v)-1]
+	}
 	if a, err := netip.ParseAddr(v); err == nil {
 		return a.Unmap().WithZone(""), true
 	}

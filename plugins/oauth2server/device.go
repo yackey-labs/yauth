@@ -7,6 +7,7 @@ import (
 	"errors"
 	"math/big"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -172,7 +173,7 @@ func (p *oauth2Plugin) handleDeviceVerify(host plugin.PluginHost) http.HandlerFu
 			middleware.WriteRateLimited(w, deviceVerifyPerUserMax, retryAfter)
 			return
 		}
-		dc, err := host.Repo().GetDeviceCodeByUserCodePending(r.Context(), req.UserCode)
+		dc, err := host.Repo().GetDeviceCodeByUserCodePending(r.Context(), normalizeUserCode(req.UserCode))
 		if err != nil {
 			if errors.Is(err, yautherr.ErrNotFound) {
 				writeOAuthError(w, "invalid_request", "user_code not found or already used")
@@ -400,6 +401,26 @@ func allowUserCodeEntry(ctx context.Context, host plugin.PluginHost, userID stri
 		return true, 0
 	}
 	return res.Allowed, res.RetryAfter
+}
+
+// normalizeUserCode accepts the spellings a human actually types: lowercase
+// (a phone keyboard), with or without the display hyphen, and surrounding
+// whitespace. The stored form is uppercase "XXXX-XXXX". Without this, a
+// correct code typed in lowercase was rejected and still consumed one of the
+// 10 anti-guessing attempts.
+func normalizeUserCode(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToUpper(strings.TrimSpace(s)) {
+		if r == '-' || r == ' ' || r == '\t' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	v := b.String()
+	if len(v) == 8 {
+		return v[:4] + "-" + v[4:]
+	}
+	return v
 }
 
 // generateUserCode returns an 8-character user_code drawn from the

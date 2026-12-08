@@ -111,6 +111,10 @@ func (p *oauth2Plugin) handleFederateReview(host plugin.PluginHost) http.Handler
 			"client_name":   ts.ClientName,
 			"redirect_uris": ts.RedirectURIs,
 			"scopes":        splitScopes(ts.Scope),
+			// The approval click sends the admin's browser (and the
+			// one-time grant that redeems the client_secret) here. It must
+			// be visible on the screen that constitutes the trust decision.
+			"return_uri": ts.ReturnURI,
 		})
 	}
 }

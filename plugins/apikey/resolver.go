@@ -83,7 +83,7 @@ func (r *apiKeyResolver) Resolve(req *http.Request) (*domain.AuthUser, bool, err
 	}
 
 	// Prove the caller HOLDS the credential before reporting anything about
-	// the row behind it. The 8-hex prefix is deliberately non-secret — GET
+	// the row behind it. The hex prefix is deliberately non-secret — GET
 	// /api-keys returns it and it shows up in logs and dashboards — so
 	// answering "expired" ahead of the hash comparison let anyone who had
 	// merely seen a prefix distinguish "a real key that has lapsed" from "no
@@ -150,6 +150,7 @@ func (r *apiKeyResolver) Resolve(req *http.Request) (*domain.AuthUser, bool, err
 		au := &domain.AuthUser{
 			User:        *creator,
 			Method:      domain.AuthMethodServiceAccount,
+			IssuedAt:    rec.CreatedAt,
 			ActiveOrgID: rec.OrganizationID,
 			OrgRole:     rec.Role,
 			Principal:   principal,
@@ -187,10 +188,30 @@ func (r *apiKeyResolver) Resolve(req *http.Request) (*domain.AuthUser, bool, err
 
 	r.touchLastUsed(rec.ID)
 
+	// A user-scoped key with an explicit scope list is a NARROWED
+	// credential, not the user's full authority. Carry the list onto the
+	// principal so HasScope can enforce it and RequireUserPrincipal refuses
+	// it on credential-minting / MFA-changing routes. A key with no list
+	// keeps the historical "owner's credential" behaviour.
+	principal := domain.NewUserPrincipal(user.ID)
+	if len(rec.Scopes) > 0 {
+		scopes := auth.DecodeScopes(rec.Scopes)
+		if scopes == nil {
+			// The column is present but unreadable. Treating that as "no
+			// list" would silently grant the key its owner's full authority;
+			// fail closed instead.
+			return nil, true, yautherr.ErrUnauthorized
+		}
+		if len(scopes) > 0 {
+			principal = domain.NewNarrowedUserPrincipal(user.ID, scopes)
+		}
+	}
+
 	return &domain.AuthUser{
 		User:      *user,
 		Method:    domain.AuthMethodAPIKey,
-		Principal: domain.NewUserPrincipal(user.ID),
+		IssuedAt:  rec.CreatedAt,
+		Principal: principal,
 	}, true, nil
 }
 

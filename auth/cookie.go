@@ -30,6 +30,10 @@ func ResolveCookieDomain(configured string, r *http.Request) string {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
+	// RFC 6265 domain-matches on labels; a trailing root dot
+	// ("app.example.com.") is not a valid Domain attribute and browsers
+	// reject the whole cookie. Strip it before reflecting Host.
+	host = strings.TrimSuffix(strings.TrimSpace(host), ".")
 	return host
 }
 

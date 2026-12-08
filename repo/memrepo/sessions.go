@@ -163,7 +163,12 @@ func (r *Repo) ListSessions(ctx context.Context, filters domain.ListSessionsFilt
 		}
 		all = append(all, s)
 	}
+	// pgx uses created_at DESC, id ASC. Add the id tiebreak so equal
+	// timestamps have a total order and page slicing cannot omit rows.
 	sort.Slice(all, func(i, j int) bool {
+		if all[i].CreatedAt.Equal(all[j].CreatedAt) {
+			return all[i].ID < all[j].ID
+		}
 		return all[i].CreatedAt.After(all[j].CreatedAt)
 	})
 

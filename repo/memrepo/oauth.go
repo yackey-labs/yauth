@@ -288,6 +288,13 @@ func (r *Repo) CreateAPIKey(ctx context.Context, input domain.NewAPIKey) error {
 	if created.IsZero() {
 		created = time.Now().UTC()
 	}
+	// Match pgx's UNIQUE(key_prefix). The old code rebound the prefix
+	// index, leaving the older key unreachable by the prefix its bearer
+	// still presents. (key_hash is not unique — several test/seed rows
+	// deliberately share a placeholder hash.)
+	if _, dup := r.apiKeyPrefixIdx[input.KeyPrefix]; dup {
+		return yautherr.ErrConflict
+	}
 	k := &domain.APIKey{
 		ID:              input.ID,
 		UserID:          strPtrCopy(input.UserID),

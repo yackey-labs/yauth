@@ -185,19 +185,18 @@ type SamlConnectionConfig struct {
 	// JIT still creates them.
 	AllowAccountAdoption bool `json:"allow_account_adoption,omitempty"`
 
-	// AssertionSignedRequired demands that the inbound assertion
-	// itself carry a valid signature (vs. relying on the wrapping
-	// Response signature only). Default true. Disabling violates
-	// SAML profile best practice and is logged loudly.
+	// AssertionSignedRequired and ResponseSignedRequired are retained for
+	// configuration compatibility but are NOT enforcement switches.
+	// crewjam/saml (the signature layer) accepts a valid signature on the
+	// Response OR on the Assertion; it does not expose a way to require
+	// both, and buildServiceProvider never reads these fields. Defaults are
+	// still applied for API stability. Do not rely on them when auditing
+	// "both required": the actual rule is "at least one valid signature",
+	// always, plus yauth's own SubjectConfirmation/issuer/audience checks.
 	//
-	// omitempty here is for huma's optional-field derivation only; the
-	// create handler still applies the secure default (true) when the
-	// client omits BOTH signed-required flags, and the merge logic on
-	// PATCH preserves the current value when the block is partial.
+	// omitempty here is for huma's optional-field derivation only.
 	AssertionSignedRequired bool `json:"assertion_signed_required,omitempty"`
-	// ResponseSignedRequired demands that the outer SAMLResponse
-	// carry a valid signature. Default true. Disabling violates
-	// SAML profile best practice.
+	// ResponseSignedRequired: see AssertionSignedRequired. Both are inert.
 	ResponseSignedRequired bool `json:"response_signed_required,omitempty"`
 
 	// AllowSHA1Signatures accepts RSA/DSA/ECDSA-SHA1 XML signatures and

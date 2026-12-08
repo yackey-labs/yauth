@@ -25,12 +25,49 @@ import (
 	"github.com/yackey-labs/yauth/plugin"
 )
 
+// sloConnectionMatch is one active connection that shares the request's IdP
+// entity ID, with its decrypted config.
+type sloConnectionMatch struct {
+	Conn   *domain.SsoConnection
+	Config *SamlConnectionConfig
+}
+
+// resolveSLOConnections returns every active SAML connection whose IdP entity
+// ID matches the request. The handler verifies the signature against each
+// candidate's cert and accepts only the one that actually verifies: an
+// attacker who squats the victim's entity ID with their own cert cannot make
+// the victim's SLO ambiguous (their cert does not verify the IdP's request),
+// and a request they sign themselves is still refused later by the
+// connection-org membership check.
+func (p *ssoSAMLPlugin) resolveSLOConnections(conns []*domain.SsoConnection, reqIssuer string) ([]sloConnectionMatch, string) {
+	issuerKey := IssuerKeyFromEntityID(reqIssuer)
+	var matches []sloConnectionMatch
+	for _, conn := range conns {
+		if conn.Kind != domain.ConnectionKindSamlSP || conn.Status != domain.ConnectionStatusActive {
+			continue
+		}
+		c, err := unmarshalSamlConfig(p.cfg.EncryptionKey, conn.Config)
+		if err != nil {
+			continue
+		}
+		if IssuerKeyFromEntityID(c.IdpEntityID) == issuerKey {
+			matches = append(matches, sloConnectionMatch{Conn: conn, Config: &c})
+		}
+	}
+	if len(matches) == 0 {
+		return nil, "no SAML connection matches the request issuer"
+	}
+	return matches, ""
+}
+
 // logoutRequestXML is the minimal subset of a SAML 2.0 <LogoutRequest> we read.
 type logoutRequestXML struct {
-	XMLName xml.Name `xml:"urn:oasis:names:tc:SAML:2.0:protocol LogoutRequest"`
-	ID      string   `xml:"ID,attr"`
-	Issuer  string   `xml:"urn:oasis:names:tc:SAML:2.0:assertion Issuer"`
-	NameID  string   `xml:"urn:oasis:names:tc:SAML:2.0:assertion NameID"`
+	XMLName      xml.Name `xml:"urn:oasis:names:tc:SAML:2.0:protocol LogoutRequest"`
+	ID           string   `xml:"ID,attr"`
+	IssueInstant string   `xml:"IssueInstant,attr"`
+	NotOnOrAfter string   `xml:"NotOnOrAfter,attr"`
+	Issuer       string   `xml:"urn:oasis:names:tc:SAML:2.0:assertion Issuer"`
+	NameID       string   `xml:"urn:oasis:names:tc:SAML:2.0:assertion NameID"`
 }
 
 // registerSamlSLO wires {method} {prefix}/sso/saml/slo as a public huma-native
@@ -91,6 +128,29 @@ func (p *ssoSAMLPlugin) registerSamlSLO(host plugin.PluginHost, api huma.API, pr
 		if err := xml.Unmarshal(xmlBytes, &lr); err != nil || strings.TrimSpace(lr.NameID) == "" {
 			return sloError("malformed LogoutRequest"), nil
 		}
+		// Bound the request's lifetime. Without this a captured signed
+		// LogoutRequest is a permanent forced-logout token once the replay
+		// cache entry expires (and the cache is process-local, so N pods
+		// give N replays per window).
+		now := time.Now().UTC()
+		const sloMaxAge = 5 * time.Minute
+		issuedStr := strings.TrimSpace(lr.IssueInstant)
+		if issuedStr == "" {
+			return sloError("LogoutRequest missing IssueInstant"), nil
+		}
+		issued, err := time.Parse(time.RFC3339, issuedStr)
+		if err != nil {
+			return sloError("LogoutRequest has invalid IssueInstant"), nil
+		}
+		if issued.After(now.Add(sloMaxAge)) || now.After(issued.Add(sloMaxAge)) {
+			return sloError("LogoutRequest is outside its validity window"), nil
+		}
+		if noa := strings.TrimSpace(lr.NotOnOrAfter); noa != "" {
+			exp, err := time.Parse(time.RFC3339, noa)
+			if err != nil || now.After(exp.Add(sloMaxAge)) {
+				return sloError("LogoutRequest has expired"), nil
+			}
+		}
 		reqIssuer := strings.TrimSpace(lr.Issuer)
 		nameID := strings.TrimSpace(lr.NameID)
 
@@ -99,33 +159,33 @@ func (p *ssoSAMLPlugin) registerSamlSLO(host plugin.PluginHost, api huma.API, pr
 		if err != nil {
 			return sloError("internal error"), nil
 		}
-		var cfg *SamlConnectionConfig
-		for _, conn := range conns {
-			if conn.Kind != domain.ConnectionKindSamlSP || conn.Status != domain.ConnectionStatusActive {
-				continue
-			}
-			c, err := unmarshalSamlConfig(p.cfg.EncryptionKey, conn.Config)
-			if err != nil {
-				continue
-			}
-			if IssuerKeyFromEntityID(c.IdpEntityID) == IssuerKeyFromEntityID(reqIssuer) {
-				cc := c
-				cfg = &cc
-				break
-			}
-		}
-		if cfg == nil {
-			return sloError("no SAML connection matches the request issuer"), nil
+		matches, reason := p.resolveSLOConnections(conns, reqIssuer)
+		if reason != "" {
+			return sloError(reason), nil
 		}
 
-		// Verify the redirect-binding signature against the IdP cert.
-		cert, err := parsePEMCert(cfg.IdpX509Cert)
-		if err != nil {
-			return sloError("idp cert unreadable"), nil
+		// Verify the redirect-binding signature against each candidate's IdP
+		// cert and accept exactly one. This keeps a squatted entity ID from
+		// disabling the real tenant's SLO (its cert still verifies the IdP's
+		// request) and from being used to sign one (only the squatter's cert
+		// verifies, and the org check below refuses the victim's NameID).
+		var chosen *sloConnectionMatch
+		for i := range matches {
+			cert, cerr := parsePEMCert(matches[i].Config.IdpX509Cert)
+			if cerr != nil {
+				continue
+			}
+			if verr := verifyRedirectSignature(rawSource, sigAlg, signature, cert, matches[i].Config.AllowSHA1Signatures); verr == nil {
+				if chosen != nil {
+					return sloError("multiple SAML connections share this issuer; refusing ambiguous logout"), nil
+				}
+				chosen = &matches[i]
+			}
 		}
-		if err := verifyRedirectSignature(rawSource, sigAlg, signature, cert, cfg.AllowSHA1Signatures); err != nil {
+		if chosen == nil {
 			return sloError("LogoutRequest signature invalid"), nil
 		}
+		cfg := chosen.Config
 
 		// Replay protection on the request ID.
 		if lr.ID != "" && p.replay().Seen(cfg.IdpEntityID, lr.ID, time.Now().UTC().Add(p.cfg.ReplayCacheTTL)) {
@@ -133,9 +193,30 @@ func (p *ssoSAMLPlugin) registerSamlSLO(host plugin.PluginHost, api huma.API, pr
 			return &flowOutput{Status: http.StatusOK}, nil
 		}
 
-		// Map NameID → local user and terminate every session.
-		provider := "saml:" + IssuerKeyFromEntityID(cfg.IdpEntityID)
-		if ext, err := host.Repo().GetExternalIdentityByProviderAndExternalID(ctx, provider, nameID); err == nil && ext != nil {
+		// Map NameID → local user and terminate every session. An org-scoped
+		// connection may only terminate a user who belongs to that org: a
+		// squatter's connection must not log out another tenant's user just
+		// because they share an entity ID.
+		var ext *domain.ExternalIdentity
+		var extErr error
+		for _, key := range chosen.Conn.ExternalIdentityProviderCandidates() {
+			ext, extErr = host.Repo().GetExternalIdentityByProviderAndExternalID(ctx, key, nameID)
+			if extErr == nil && ext != nil {
+				break
+			}
+		}
+		if extErr == nil && ext != nil {
+			if chosen.Conn.OrganizationID != "" {
+				m, merr := host.Repo().GetMembershipByOrgUser(ctx, chosen.Conn.OrganizationID, ext.UserID)
+				if merr != nil {
+					return sloError("internal error"), nil
+				}
+				if m == nil {
+					// Not this connection's user; acknowledge without revoking.
+					http.SetCookie(w, auth.SessionCookie(cookieOptionsFromHost(host, r, -1), ""))
+					return &flowOutput{Status: http.StatusOK}, nil
+				}
+			}
 			_, _ = host.Repo().DeleteUserSessions(ctx, ext.UserID)
 			_, _ = host.Repo().RevokeAllUserRefreshTokens(ctx, ext.UserID)
 		}

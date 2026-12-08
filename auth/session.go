@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 
 	"github.com/yackey-labs/yauth/domain"
 	"github.com/yackey-labs/yauth/repo"
+	"github.com/yackey-labs/yauth/yautherr"
 )
 
 // IssueSession generates a fresh session token, persists a session row whose
@@ -152,6 +154,14 @@ func pruneOldestSessions(ctx context.Context, sessions repo.SessionRepository, u
 			continue
 		}
 		if err := sessions.DeleteSessionByID(ctx, s.ID); err != nil {
+			// Another pruner may have deleted the same row between our
+			// list and delete. That is the outcome we wanted, not a
+			// failure: treating it as fatal made one of two concurrent
+			// IssueSessionWithPolicy calls return an error after its
+			// session was already persisted.
+			if errors.Is(err, yautherr.ErrNotFound) {
+				continue
+			}
 			return err
 		}
 	}

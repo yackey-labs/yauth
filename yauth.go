@@ -297,7 +297,7 @@ func (b *YAuthBuilder) Build() (*YAuth, error) {
 	// huma's auto-derived OpenAPI (exposed via OpenAPI()) is therefore the single
 	// source of truth — serving and spec are derived from the same registrations,
 	// so route-level drift is structurally impossible.
-	api := humaapi.New(mux)
+	api := humaapi.NewWithCookie(mux, ya.CookieName())
 	ya.humaAPI = api
 	for _, p := range b.plugins {
 		p.Routes(ya, mux, api, "")

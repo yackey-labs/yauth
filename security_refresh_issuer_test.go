@@ -203,7 +203,7 @@ func secSeedClient(t *testing.T, h *secHarness, clientID string) {
 // scope "openid", and returns the refresh token handed to that client.
 func secClientRefreshToken(t *testing.T, h *secHarness, clientID, userID, codeID string) string {
 	t.Helper()
-	verifier := "verifier-verifier-verifier-verifier-0123"
+	verifier := "verifier-verifier-verifier-verifier-0123xyz"
 	rawCode := "authcode-" + codeID
 	if err := h.repo.CreateAuthorizationCode(context.Background(), domain.NewAuthorizationCode{
 		ID:                  codeID,

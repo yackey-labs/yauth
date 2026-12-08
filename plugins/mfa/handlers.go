@@ -262,7 +262,7 @@ func (p *mfaPlugin) handleConfirm(host plugin.PluginHost) func(context.Context, 
 		}
 
 		secret, err := decryptSecret(p.cfg.EncryptionKey, pending.EncryptedSecret)
-		if err != nil {
+		if err != nil || strings.TrimSpace(secret) == "" {
 			return nil, huma.Error500InternalServerError("unable to decrypt totp secret")
 		}
 		step, valid := validateTOTPStep(code, secret, time.Now().UTC())
@@ -660,6 +660,9 @@ func (p *mfaPlugin) verifyCode(ctx context.Context, repoRef repo.Repository, log
 	}
 	if row != nil {
 		secret, derr := decryptSecret(p.cfg.EncryptionKey, row.EncryptedSecret)
+		if derr == nil && strings.TrimSpace(secret) == "" {
+			derr = errors.New("mfa: decrypted empty totp secret")
+		}
 		if derr != nil {
 			// Skip the TOTP branch entirely — do NOT validate against an
 			// empty secret, which would compare the submitted code against

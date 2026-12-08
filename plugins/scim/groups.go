@@ -188,6 +188,15 @@ func (p *scimPlugin) handleCreateGroup(host plugin.PluginHost) http.HandlerFunc 
 // GET /Groups — list
 // ============================================================================
 
+// groupFilterAttrs is the attribute set group filters can evaluate. Unknown
+// attributes are refused (400 invalidFilter) rather than silently matching
+// zero rows.
+var groupFilterAttrs = map[string]struct{}{
+	"displayname": {},
+	"externalid":  {},
+	"id":          {},
+}
+
 func (p *scimPlugin) handleListGroups(host plugin.PluginHost) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		orgID := r.PathValue("org_id")
@@ -200,6 +209,10 @@ func (p *scimPlugin) handleListGroups(host plugin.PluginHost) http.HandlerFunc {
 		if f := q.Get("filter"); f != "" {
 			pf, scimErr := ParseFilter(f)
 			if scimErr != nil {
+				writeScimError(w, &ScimResponseError{Status: http.StatusBadRequest, Body: *scimErr})
+				return
+			}
+			if scimErr := validateFilterAttrs(pf, groupFilterAttrs); scimErr != nil {
 				writeScimError(w, &ScimResponseError{Status: http.StatusBadRequest, Body: *scimErr})
 				return
 			}

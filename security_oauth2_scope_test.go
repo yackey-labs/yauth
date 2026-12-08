@@ -188,7 +188,7 @@ func TestRefreshGrant_DownScopeDoesNotForfeitTheGrant(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create client: %v", err)
 	}
-	verifier := "verifier-verifier-verifier-verifier-0123"
+	verifier := "verifier-verifier-verifier-verifier-0123xyz"
 	rawCode := "authcode-narrow"
 	if err := h.repo.CreateAuthorizationCode(context.Background(), domain.NewAuthorizationCode{
 		ID:                  "ac-narrow",
@@ -340,7 +340,7 @@ func TestAuthorize_ScopeOutsideClientRegistrationRefused(t *testing.T) {
 		q.Set("client_id", "authz-app")
 		q.Set("redirect_uri", "https://third-party.example/cb")
 		q.Set("scope", scope)
-		q.Set("code_challenge", secS256("verifier-verifier-verifier-verifier-0123"))
+		q.Set("code_challenge", secS256("verifier-verifier-verifier-verifier-0123xyz"))
 		q.Set("code_challenge_method", "S256")
 		req, _ := http.NewRequest(http.MethodGet, h.url("/oauth/authorize?"+q.Encode()), nil)
 		req.AddCookie(&http.Cookie{Name: "yauth_session", Value: raw})

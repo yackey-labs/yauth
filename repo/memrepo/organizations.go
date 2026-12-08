@@ -202,6 +202,9 @@ func (r *Repo) ListOrganizationsForUser(ctx context.Context, userID string) ([]*
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].ID < out[j].ID
+		}
 		return out[i].CreatedAt.Before(out[j].CreatedAt)
 	})
 	return out, nil
@@ -222,6 +225,9 @@ func (r *Repo) ListOrganizations(ctx context.Context, search string, limit, offs
 		all = append(all, cloneOrganization(o))
 	}
 	sort.Slice(all, func(i, j int) bool {
+		if all[i].CreatedAt.Equal(all[j].CreatedAt) {
+			return all[i].ID < all[j].ID
+		}
 		return all[i].CreatedAt.Before(all[j].CreatedAt)
 	})
 	total := int64(len(all))
@@ -416,6 +422,9 @@ func (r *Repo) ListMembershipsByUser(ctx context.Context, userID string) ([]*dom
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].ID < out[j].ID
+		}
 		return out[i].CreatedAt.Before(out[j].CreatedAt)
 	})
 	return out, nil
@@ -497,6 +506,12 @@ func (r *Repo) MarkInvitationAccepted(ctx context.Context, id string, acceptedAt
 		// Single-shot: a second accept returns NotFound by contract.
 		return domain.Invitation{}, yautherr.ErrNotFound
 	}
+	if !inv.ExpiresAt.After(acceptedAt.UTC()) {
+		// An expired invitation is gone, not acceptable. The token path
+		// already checks expiry; enforcing it here closes the repo-level
+		// contract for any caller that resolves the row by id.
+		return domain.Invitation{}, yautherr.ErrNotFound
+	}
 	t := acceptedAt.UTC()
 	inv.AcceptedAt = &t
 	return *cloneInvitation(inv), nil
@@ -520,12 +535,19 @@ func (r *Repo) ListPendingInvitationsForOrg(ctx context.Context, orgID string) (
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	out := make([]*domain.Invitation, 0)
+	now := time.Now().UTC()
 	for _, inv := range r.invitations {
-		if inv.OrganizationID == orgID && inv.AcceptedAt == nil {
+		// "Pending" means neither accepted nor expired, matching the
+		// route's documented contract. Expired rows used to be listed and
+		// remained acceptable by id.
+		if inv.OrganizationID == orgID && inv.AcceptedAt == nil && inv.ExpiresAt.After(now) {
 			out = append(out, cloneInvitation(inv))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].ID < out[j].ID
+		}
 		return out[i].CreatedAt.Before(out[j].CreatedAt)
 	})
 	return out, nil

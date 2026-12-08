@@ -16,8 +16,11 @@ import (
 //
 // This helper duplicates plugins/mfa/crypto.go intentionally: making it a
 // shared package would force every consumer of yauth-go that wants either
-// plugin to import the other. The two helpers must stay format-compatible —
-// any change here MUST also be applied to plugins/mfa/crypto.go.
+// plugin to import the other. The base64(nonce||ct) envelope stays the same,
+// but each plugin binds its ciphertexts to its own AAD so a blob sealed for
+// one purpose cannot be substituted for another when keys are shared.
+const cryptoAAD = "yauth/oauth/token/v1"
+
 func encryptToken(key [32]byte, plaintext string) (string, error) {
 	block, err := aes.NewCipher(key[:])
 	if err != nil {
@@ -31,7 +34,7 @@ func encryptToken(key [32]byte, plaintext string) (string, error) {
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return "", fmt.Errorf("oauth: read nonce: %w", err)
 	}
-	ct := gcm.Seal(nil, nonce, []byte(plaintext), nil)
+	ct := gcm.Seal(nil, nonce, []byte(plaintext), []byte(cryptoAAD))
 	out := make([]byte, 0, len(nonce)+len(ct))
 	out = append(out, nonce...)
 	out = append(out, ct...)
@@ -57,7 +60,11 @@ func decryptToken(key [32]byte, b64 string) (string, error) {
 		return "", errors.New("oauth: ciphertext too short")
 	}
 	nonce, ct := raw[:ns], raw[ns:]
-	pt, err := gcm.Open(nil, nonce, ct, nil)
+	pt, err := gcm.Open(nil, nonce, ct, []byte(cryptoAAD))
+	if err != nil {
+		// Legacy rows were sealed without AAD; keep them readable.
+		pt, err = gcm.Open(nil, nonce, ct, nil)
+	}
 	if err != nil {
 		return "", fmt.Errorf("oauth: gcm open: %w", err)
 	}

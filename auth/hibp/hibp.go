@@ -157,6 +157,13 @@ func parseResponse(suffix, body string) int {
 		if err != nil {
 			return 1
 		}
+		if n < 0 {
+			// A negative count is malformed, not "not breached": callers
+			// treat count > 0 as breached, so returning the negative
+			// value would fail open. Fail closed like every other
+			// unparseable count.
+			return 1
+		}
 		return n
 	}
 	return 0

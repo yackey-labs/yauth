@@ -274,7 +274,7 @@ func (p *adminPlugin) registerCreateUser(host plugin.PluginHost, api huma.API, m
 			return nil, err
 		}
 		req := in.Body
-		email := strings.ToLower(strings.TrimSpace(req.Email))
+		email := domain.NormalizeEmail(req.Email)
 		if email == "" {
 			return nil, huma.Error400BadRequest("email is required")
 		}

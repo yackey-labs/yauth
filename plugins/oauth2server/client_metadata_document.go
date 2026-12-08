@@ -324,8 +324,10 @@ func (p *oauth2Plugin) refreshMetadataDocumentClient(ctx context.Context, host p
 		}
 		if stored != nil && errors.Is(ferr, errClientIDMismatch) {
 			revoked, _ := host.Repo().RevokeClientRefreshTokens(ctx, clientID)
+			consents := p.deleteClientConsents(ctx, host, clientID)
 			p.auditMetadataDocument(ctx, host, "oauth2.client.metadata_document.client_id_mismatch", clientID, actorUserID, map[string]any{
 				"refresh_tokens_revoked": revoked,
+				"consents_deleted":       consents,
 			})
 		} else if !mde.transient {
 			p.auditMetadataDocument(ctx, host, "oauth2.client.metadata_document.rejected", clientID, actorUserID, map[string]any{
@@ -356,10 +358,21 @@ func (p *oauth2Plugin) refreshMetadataDocumentClient(ctx context.Context, host p
 			"redirect_uris": decodeScopes(saved.RedirectURIs),
 		})
 	case stored != nil && documentChanged(stored, saved):
-		p.auditMetadataDocument(ctx, host, "oauth2.client.metadata_document.changed", clientID, actorUserID, map[string]any{
+		extra := map[string]any{
 			"client_name":   derefString(saved.ClientName),
 			"redirect_uris": decodeScopes(saved.RedirectURIs),
-		})
+		}
+		if authorizationDocumentChanged(stored, saved) {
+			// A consent row is keyed on (user, client), not on the redirect
+			// target the user approved. If the document owner republishes
+			// redirect_uris/scopes/grants, an existing consent must not
+			// authorize a code to a URI the user never saw.
+			consents := p.deleteClientConsents(ctx, host, clientID)
+			revoked, _ := host.Repo().RevokeClientRefreshTokens(ctx, clientID)
+			extra["consents_deleted"] = consents
+			extra["refresh_tokens_revoked"] = revoked
+		}
+		p.auditMetadataDocument(ctx, host, "oauth2.client.metadata_document.changed", clientID, actorUserID, extra)
 	}
 	return saved, nil
 }
@@ -913,12 +926,41 @@ func cleanClientName(name string) string {
 // or what the client may do.
 func documentChanged(before, after *domain.OAuth2Client) bool {
 	return derefString(before.ClientName) != derefString(after.ClientName) ||
-		!slices.Equal(decodeScopes(before.RedirectURIs), decodeScopes(after.RedirectURIs)) ||
+		authorizationDocumentChanged(before, after)
+}
+
+// authorizationDocumentChanged reports whether a metadata-document change
+// affects what a user's existing consent authorizes. A display-name change
+// does not; redirect_uri, scope, grant, auth-method or key changes do.
+func authorizationDocumentChanged(before, after *domain.OAuth2Client) bool {
+	return !slices.Equal(decodeScopes(before.RedirectURIs), decodeScopes(after.RedirectURIs)) ||
 		!slices.Equal(decodeScopes(before.GrantTypes), decodeScopes(after.GrantTypes)) ||
 		!slices.Equal(decodeScopes(before.Scopes), decodeScopes(after.Scopes)) ||
 		derefString(before.TokenEndpointAuthMethod) != derefString(after.TokenEndpointAuthMethod) ||
 		derefString(before.JWKSURI) != derefString(after.JWKSURI) ||
 		derefString(before.JWKS) != derefString(after.JWKS)
+}
+
+// deleteClientConsents invokes the repository's optional consent-invalidation
+// method (implemented by memrepo, pgxrepo and the redisrepo decorator). A
+// repository that does not support it is logged, not silently treated as
+// "nothing to delete": the stale consent would otherwise authorise a code to
+// a URI the user never saw.
+func (p *oauth2Plugin) deleteClientConsents(ctx context.Context, host plugin.PluginHost, clientID string) int64 {
+	d, ok := host.Repo().(interface {
+		DeleteConsentsByClientID(context.Context, string) (int64, error)
+	})
+	if !ok {
+		host.Logger().Warn("oauth2: repository does not support DeleteConsentsByClientID; stale consent may survive a metadata-document change",
+			"client_id", clientID)
+		return 0
+	}
+	n, err := d.DeleteConsentsByClientID(ctx, clientID)
+	if err != nil {
+		host.Logger().Warn("oauth2: failed to delete consents after metadata-document change",
+			"client_id", clientID, "error", err)
+	}
+	return n
 }
 
 // auditMetadataDocument records a metadata document event through the host's

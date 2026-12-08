@@ -189,7 +189,9 @@ func requireAdoptable(ctx context.Context, host plugin.PluginHost, orgID, email 
 // ok=false means "the caller supplied something that is not an address" — the
 // caller must refuse the request, never write it.
 func normalizeSCIMEmail(raw string) (string, bool) {
-	s := strings.ToLower(strings.TrimSpace(raw))
+	// Use the same fold as storage and the filter evaluator. ToLower here
+	// diverged from domain.FoldCase on 212 code points (ß, İ, ſ, …).
+	s := domain.FoldCase(strings.TrimSpace(raw))
 	if s == "" {
 		return "", false
 	}
@@ -451,11 +453,52 @@ func (p *scimPlugin) handleCreateUser(host plugin.PluginHost) http.HandlerFunc {
 					writeScimError(w, repoToScim(err))
 					return
 				}
-				status := domain.MembershipActive
-				if m != nil {
-					status = m.Status
+				if m == nil {
+					// The link outlived the membership (e.g. the user was
+					// offboarded through the organizations API). Reporting
+					// "active" told the IdP a re-provision succeeded while
+					// the user had no membership. This explicit POST is a
+					// re-provision: recreate the membership and the link.
+					if derr := repo.DeleteExternalIdentity(ctx, existingExt.ID); derr != nil {
+						writeScimError(w, repoToScim(derr))
+						return
+					}
+					joinedAt := time.Now().UTC()
+					if _, cerr := repo.CreateMembership(ctx, domain.NewMembership{
+						ID:             uuid.NewString(),
+						OrganizationID: orgID,
+						UserID:         u.ID,
+						Role:           auth.RoleMember,
+						Status:         domain.MembershipActive,
+						JoinedAt:       &joinedAt,
+						CreatedAt:      joinedAt,
+						UpdatedAt:      joinedAt,
+					}); cerr != nil && !errors.Is(cerr, yautherr.ErrConflict) {
+						writeScimError(w, repoToScim(cerr))
+						return
+					}
+					created, lerr := repo.CreateExternalIdentity(ctx, domain.NewExternalIdentity{
+						ID: uuid.NewString(), UserID: u.ID, Provider: scimProvider(orgID),
+						ExternalID: payload.ExternalID, LinkedAt: joinedAt, LastLoginAt: joinedAt,
+					})
+					if lerr != nil && !errors.Is(lerr, yautherr.ErrConflict) {
+						writeScimError(w, repoToScim(lerr))
+						return
+					}
+					link := &created
+					if lerr != nil {
+						link, _ = repo.GetExternalIdentityByProviderAndExternalID(ctx, scimProvider(orgID), payload.ExternalID)
+					}
+					if link == nil {
+						writeScimError(w, InternalError())
+						return
+					}
+					out := projectUser(p.selfBaseURL(host), orgID, u, link, domain.MembershipActive)
+					auditScim(ctx, host, principal, "scim_user_create_reprovisioned", u.ID)
+					writeScimJSON(w, http.StatusCreated, out)
+					return
 				}
-				out := projectUser(p.selfBaseURL(host), orgID, u, existingExt, status)
+				out := projectUser(p.selfBaseURL(host), orgID, u, existingExt, m.Status)
 				auditScim(ctx, host, principal, "scim_user_create_idempotent", u.ID)
 				writeScimJSON(w, http.StatusOK, out)
 				return
@@ -646,6 +689,10 @@ func (p *scimPlugin) handleListUsers(host plugin.PluginHost) http.HandlerFunc {
 				writeScimError(w, &ScimResponseError{Status: http.StatusBadRequest, Body: *scimErr})
 				return
 			}
+			if scimErr := validateFilterAttrs(pf, userFilterAttrs); scimErr != nil {
+				writeScimError(w, &ScimResponseError{Status: http.StatusBadRequest, Body: *scimErr})
+				return
+			}
 			parsed = pf
 		}
 		var startPtr, countPtr *int64
@@ -779,6 +826,30 @@ func (p *scimPlugin) handleListUsers(host plugin.PluginHost) http.HandlerFunc {
 		}
 		writeScimJSON(w, http.StatusOK, NewListResponse(total, start, len(out), out))
 	}
+}
+
+// userFilterAttrs is the attribute set userFilters can evaluate. An unknown
+// attribute is a 400 invalidFilter rather than a silent zero-match: the
+// parser comment promises that unsupported constructs are refused, and a
+// provisioning connector that spells an attribute differently must not be
+// told "no such user".
+var userFilterAttrs = map[string]struct{}{
+	"username":     {},
+	"emails":       {},
+	"emails.value": {},
+	"displayname":  {},
+	"externalid":   {},
+	"active":       {},
+	"id":           {},
+}
+
+func validateFilterAttrs(f *Filter, allowed map[string]struct{}) *ScimErrorBody {
+	for _, a := range f.Atoms {
+		if _, ok := allowed[strings.ToLower(a.Attr)]; !ok {
+			return invalidFilterErr("unsupported attribute " + a.Attr)
+		}
+	}
+	return nil
 }
 
 // userMatchesFilter evaluates a parsed filter against a single user row.

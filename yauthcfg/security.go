@@ -32,6 +32,35 @@ func (c *Config) validateSecurity() error {
 		return fmt.Errorf("session.cookie_same_site=none requires session.cookie_secure=true — browsers refuse to store a SameSite=None cookie without the Secure attribute, so no session would ever persist")
 	}
 
+	// RFC 6265bis cookie prefixes. A __Host- cookie MUST be Secure, Path=/,
+	// and have no Domain; a __Secure- cookie MUST be Secure. A violating
+	// header is discarded by every browser, so the deployment would start
+	// with a session cookie no browser ever stores — the same failure class
+	// as SameSite=None without Secure above.
+	name := strings.TrimSpace(c.Session.CookieName)
+	if name != "" {
+		if name != c.Session.CookieName {
+			return fmt.Errorf("session.cookie_name must not have leading or trailing whitespace — net/http silently emits no Set-Cookie for an invalid name")
+		}
+		if !validCookieName(name) {
+			return fmt.Errorf("session.cookie_name %q is not a valid cookie token", name)
+		}
+	}
+	cookiePath := strings.TrimSpace(c.Session.CookiePath)
+	if cookiePath == "" {
+		cookiePath = "/"
+	}
+	switch {
+	case strings.HasPrefix(name, "__Host-"):
+		if !c.Session.CookieSecure || cookiePath != "/" || strings.TrimSpace(c.Session.CookieDomain) != "" {
+			return fmt.Errorf("session.cookie_name uses the __Host- prefix, which requires session.cookie_secure=true, session.cookie_path=\"/\", and no session.cookie_domain — browsers discard the cookie otherwise")
+		}
+	case strings.HasPrefix(name, "__Secure-"):
+		if !c.Session.CookieSecure {
+			return fmt.Errorf("session.cookie_name uses the __Secure- prefix, which requires session.cookie_secure=true — browsers discard the cookie otherwise")
+		}
+	}
+
 	// "*" plus credentials is forbidden by the Fetch standard precisely because
 	// it lets ANY origin make credentialed requests and READ the response —
 	// full cross-site read of every authenticated endpoint. The middleware
@@ -89,4 +118,19 @@ func (c *Config) SecurityWarnings() []string {
 	}
 
 	return w
+}
+
+// validCookieName reports whether s is a valid RFC 6265 cookie-name token.
+// net/http silently drops a Set-Cookie with an invalid name, so the config
+// must refuse it at startup rather than shipping a session that never sticks.
+func validCookieName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r <= 0x20 || r >= 0x7f || strings.ContainsRune("()<>@,;:\\\"/[]?={}", r) {
+			return false
+		}
+	}
+	return true
 }

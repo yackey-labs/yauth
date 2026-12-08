@@ -55,15 +55,16 @@ func TestRoleGateDivergencePinned(t *testing.T) {
 	}
 }
 
-// Pins the user-scoped half of the gap: a user principal carries NO scope
-// list by construction, so there is nothing for a scope-aware gate to
-// enforce. The apikey resolver builds the user path via
-// domain.NewUserPrincipal (Scopes always nil) and drops the stored column
-// at resolution.
-func TestUserScopedKeyScopesDroppedAtResolution(t *testing.T) {
-	p := domain.NewUserPrincipal("u1")
-	if p.Scopes != nil {
-		t.Fatalf("user principal must carry nil Scopes, got %v", p.Scopes)
+// Pins the user-scoped behaviour: an explicit scope list resolves to a
+// NARROWED first-party principal (not Delegated), so HasScope enforces the
+// list while sensitive-route guards still treat the key as the user's own.
+func TestUserScopedScopesUseANarrowedPrincipal(t *testing.T) {
+	p := domain.NewNarrowedUserPrincipal("u1", []string{"read:users"})
+	if !p.Narrowed || p.IsDelegated() {
+		t.Fatalf("scoped user principal = %+v, want Narrowed and not Delegated", p)
+	}
+	if !p.HasScope("read:users") || p.HasScope("write") {
+		t.Fatalf("HasScope does not honour the narrowed list: %v", p.Scope)
 	}
 	if p.IsServiceAccount() {
 		t.Fatalf("user principal must not read as a service account")

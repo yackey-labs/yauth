@@ -336,3 +336,23 @@ func TestSession_CreateCachesActiveOrgID(t *testing.T) {
 		t.Fatalf("cached session lost ActiveOrgID: %+v", got)
 	}
 }
+
+// TestDeleteConsentsByClientIDForwards pins the explicit forwarder: the
+// decorator embeds repo.Repository as an interface, so an optional method not
+// on that interface would be silently hidden and the OAuth2 metadata-document
+// consent invalidation would no-op through this decorator.
+func TestDeleteConsentsByClientIDForwards(t *testing.T) {
+	ctx := context.Background()
+	r, _, _, inner := newTestRepo(t)
+	now := time.Now().UTC()
+	if err := inner.CreateConsent(ctx, domain.NewConsent{ID: "c1", UserID: "u1", ClientID: "cli", Scopes: []byte(`["openid"]`), CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := r.DeleteConsentsByClientID(ctx, "cli")
+	if err != nil || n != 1 {
+		t.Fatalf("DeleteConsentsByClientID = (%d,%v), want (1,nil)", n, err)
+	}
+	if got, _ := inner.GetConsentByUserAndClient(ctx, "u1", "cli"); got != nil {
+		t.Fatalf("consent survived through decorator: %+v", got)
+	}
+}

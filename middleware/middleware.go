@@ -336,11 +336,15 @@ func (m *Middleware) resolveAuthInner(r *http.Request) (*domain.AuthUser, error)
 
 	for _, res := range m.resolvers {
 		au, recognized, err := res.Resolve(r)
-		if !recognized {
-			continue
-		}
+		// A resolver that cannot decide may return recognized=false with a
+		// non-nil error to fail closed. Check err first: the old order
+		// skipped it, so a fail-closed third-party resolver failed open and
+		// its backend error was replaced by "unauthorized".
 		if err != nil {
 			return nil, err
+		}
+		if !recognized {
+			continue
 		}
 		if au != nil {
 			m.maybeHydrateOrg(r.Context(), au)
@@ -423,7 +427,7 @@ func (m *Middleware) resolveCookie(r *http.Request) (*domain.AuthUser, error) {
 		return nil, yautherr.ErrUnauthorized
 	}
 
-	return &domain.AuthUser{User: *user, Session: *sess, Method: domain.AuthMethodCookie}, nil
+	return &domain.AuthUser{User: *user, Session: *sess, Method: domain.AuthMethodCookie, IssuedAt: sess.CreatedAt}, nil
 }
 
 // enforceBinding applies the configured session-binding policy. On a

@@ -17,7 +17,7 @@ func TestIntrospect_AccessTokenIssuedBeforeAClaimReflectsInactive(t *testing.T) 
 
 	body := `{"name":"introspect-claim","redirect_uris":["https://app.example/callback"],"grant_types":["authorization_code"],"scopes":["read"],"is_public":false,"token_endpoint_auth_method":"client_secret_post"}`
 	clientID, clientSecret, _ := h.createClient(t, adminCookie, body)
-	verifier := "introspect-claim-verifier-43-chars-here-okay!"
+	verifier := "introspect-claim-verifier-43-chars-here-okayx"
 	code := h.authorizeAndConsent(t, userCookie, clientID, "https://app.example/callback", "read", pkceS256(verifier), "s3", "")
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")

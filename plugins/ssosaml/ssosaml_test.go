@@ -1085,7 +1085,7 @@ func TestPentest_IssuerSwap_ValidateAssertion(t *testing.T) {
 	}
 	cfg := &SamlConnectionConfig{IdpEntityID: "https://idp.test/saml"}
 	p := newPlugin(nil)
-	err := p.validateAssertion(assertion, cfg)
+	err := p.validateAssertion(assertion, cfg, "", nil)
 	if err == nil || !strings.Contains(err.Error(), "issuer") {
 		t.Fatalf("expected issuer mismatch error, got %v", err)
 	}
@@ -1099,7 +1099,7 @@ func TestPentest_MissingNameID(t *testing.T) {
 	}
 	cfg := &SamlConnectionConfig{IdpEntityID: "https://idp.test/saml"}
 	p := newPlugin(nil)
-	err := p.validateAssertion(assertion, cfg)
+	err := p.validateAssertion(assertion, cfg, "", nil)
 	if err == nil || !strings.Contains(err.Error(), "Subject") {
 		t.Fatalf("expected Subject/NameID error, got %v", err)
 	}
@@ -1113,7 +1113,7 @@ func TestPentest_EmptyAssertionID(t *testing.T) {
 	}
 	cfg := &SamlConnectionConfig{IdpEntityID: "https://idp.test/saml"}
 	p := newPlugin(nil)
-	err := p.validateAssertion(assertion, cfg)
+	err := p.validateAssertion(assertion, cfg, "", nil)
 	if err == nil || !strings.Contains(err.Error(), "ID") {
 		t.Fatalf("expected ID error, got %v", err)
 	}

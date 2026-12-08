@@ -316,7 +316,7 @@ func (p *emailPasswordPlugin) registerRegister(host plugin.PluginHost, api huma.
 			return nil, huma.Error403Forbidden("public registration is disabled")
 		}
 		req := in.Body
-		req.Email = strings.TrimSpace(strings.ToLower(req.Email))
+		req.Email = domain.NormalizeEmail(req.Email)
 		if !validEmail(req.Email) {
 			return nil, huma.Error400BadRequest("email must contain '@'")
 		}
@@ -563,7 +563,7 @@ func (p *emailPasswordPlugin) registerLogin(host plugin.PluginHost, api huma.API
 		}
 
 		req := in.Body
-		req.Email = strings.TrimSpace(strings.ToLower(req.Email))
+		req.Email = domain.NormalizeEmail(req.Email)
 
 		repo := host.Repo()
 		ip := middleware.RequestIP(r)
@@ -1348,7 +1348,7 @@ func (p *emailPasswordPlugin) registerResendVerification(host plugin.PluginHost,
 		Middlewares: rateLimitedGuards(rl, api),
 	}, func(ctx context.Context, in *resendVerificationInput) (*resendVerificationOutput, error) {
 		req := in.Body
-		req.Email = strings.TrimSpace(strings.ToLower(req.Email))
+		req.Email = domain.NormalizeEmail(req.Email)
 		if !validEmail(req.Email) {
 			return nil, huma.Error400BadRequest("email must contain '@'")
 		}
@@ -1433,7 +1433,7 @@ func (p *emailPasswordPlugin) registerForgotPassword(host plugin.PluginHost, api
 		Middlewares: rateLimitedGuards(rl, api),
 	}, func(ctx context.Context, in *forgotPasswordInput) (*forgotPasswordOutput, error) {
 		req := in.Body
-		req.Email = strings.TrimSpace(strings.ToLower(req.Email))
+		req.Email = domain.NormalizeEmail(req.Email)
 		if !validEmail(req.Email) {
 			return nil, huma.Error400BadRequest("email must contain '@'")
 		}

@@ -113,7 +113,7 @@ GET /Users?startIndex=1&count=100
        Build()
    ```
 
-2. **Mint** an org-scoped API key from the org admin UI (yauth-go #19) **with `role: "admin"`** (a full-lifecycle SCIM connector), or with `permissions: ["members:view"]` for a read-only directory sync. The plaintext is `yak_<8hex>_<32hex>` and shown once — paste it into the IdP's SCIM connector config.
+2. **Mint** an org-scoped API key from the org admin UI (yauth-go #19) **with `role: "admin"`** (a full-lifecycle SCIM connector), or with `permissions: ["members:view"]` for a read-only directory sync. The plaintext is `yak_<16hex>_<32hex>` (legacy 8-hex prefixes still work) and shown once — paste it into the IdP's SCIM connector config.
 3. **Give** the IdP admin the **SCIM Base URL** for their org: `{base}/api/auth/scim/v2/organizations/{org_id}`.
 4. **Per-IdP config**: see [`okta.md`](./okta.md), [`entra.md`](./entra.md), [`onelogin.md`](./onelogin.md).
 

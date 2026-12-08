@@ -127,6 +127,18 @@ func roleRank(r string) int {
 // returns false (deny-by-default). For comparisons against custom
 // strings, use HasPermission with an explicit permission instead.
 func RoleAtLeast(actual, required string) bool {
+	// admin and billing_admin are deliberately incomparable, not ordered.
+	// The rank table alone says admin >= billing_admin, but the catalogue
+	// gives billing_admin billing:update/billing:cancel and admin neither.
+	// A role gate that admitted an admin for a billing_admin requirement
+	// would therefore contradict the permission gate for the same
+	// principal. Treating the pair as a partial order keeps "role gate
+	// implies permission gate" true; TestRoleAtLeast_ImpliesPermissionCoverage
+	// in auth/fv_regression_test.go pins all 49 pairs.
+	if (actual == RoleAdmin && required == RoleBillingAdmin) ||
+		(actual == RoleBillingAdmin && required == RoleAdmin) {
+		return false
+	}
 	a, b := roleRank(actual), roleRank(required)
 	if a < 0 || b < 0 {
 		return false

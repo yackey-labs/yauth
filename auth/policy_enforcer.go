@@ -44,6 +44,16 @@ var ErrEmptyIPDenied = errors.New("auth: empty client IP denied: allowlist confi
 // typo'd list can never silently widen to "no restriction".
 var ErrIPAllowlistMisconfigured = errors.New("auth: IP allowlist contains invalid entries")
 
+// MaxPolicyDurationSecs is the largest number of seconds that can be
+// multiplied by time.Second without overflowing time.Duration. Policy
+// handlers refuse anything above it; mergeOrgPolicy clamps stored values
+// defensively for rows written before the check existed.
+const MaxPolicyDurationSecs int64 = int64(1<<63-1) / int64(time.Second)
+
+// MaxMFAGracePeriodDays is the largest day count that can be multiplied by
+// 24h without overflowing time.Duration.
+const MaxMFAGracePeriodDays int32 = int32((1<<63 - 1) / int64(24*time.Hour))
+
 // AuthMethod constants used by per-org allow-lists. These are
 // login-flow tags, not the post-auth Method discriminator on
 // AuthUser. A login plugin's handler MUST call
@@ -305,21 +315,32 @@ func mergeOrgPolicy(o *domain.OrganizationPolicy, globals GlobalPolicyDefaults) 
 	// Numeric "stricter wins" rule: when both sides have a value, take
 	// the smaller. When only one side has a value, take it.
 	if o.MaxSessionDurationSecs != nil {
-		orgTTL := time.Duration(*o.MaxSessionDurationSecs) * time.Second
+		orgTTL := safePolicyDuration(*o.MaxSessionDurationSecs)
 		switch {
+		case orgTTL <= 0:
+			// A non-positive stored value is corrupt (the PATCH handler
+			// rejects it). Ignore it rather than letting the resulting
+			// negative cap disable enforcement.
 		case eff.MaxSessionDuration <= 0:
 			eff.MaxSessionDuration = orgTTL
-		case orgTTL > 0 && orgTTL < eff.MaxSessionDuration:
+		case orgTTL < eff.MaxSessionDuration:
 			eff.MaxSessionDuration = orgTTL
 		}
 	}
 
 	if o.IdleTimeoutSecs != nil {
-		eff.IdleTimeout = time.Duration(*o.IdleTimeoutSecs) * time.Second
+		eff.IdleTimeout = safePolicyDuration(*o.IdleTimeoutSecs)
 	}
 
 	eff.MfaRequired = o.MfaRequired
-	eff.MfaGracePeriod = time.Duration(o.MfaGracePeriodDays) * 24 * time.Hour
+	days := o.MfaGracePeriodDays
+	if days < 0 {
+		days = 0
+	}
+	if days > MaxMFAGracePeriodDays {
+		days = MaxMFAGracePeriodDays
+	}
+	eff.MfaGracePeriod = time.Duration(days) * 24 * time.Hour
 
 	if len(o.IPAllowlist) > 0 {
 		valid, invalid := parseCIDRs(o.IPAllowlist)
@@ -358,6 +379,21 @@ func mergeOrgPolicy(o *domain.OrganizationPolicy, globals GlobalPolicyDefaults) 
 	return eff
 }
 
+// safePolicyDuration converts a stored seconds count to a time.Duration
+// without wrapping. Non-positive values mean "no restriction" (0). Values
+// above the representable range are clamped, so a corrupt row can neither
+// disable a cap (negative wrap) nor collapse it to milliseconds (positive
+// wrap).
+func safePolicyDuration(secs int64) time.Duration {
+	if secs <= 0 {
+		return 0
+	}
+	if secs > MaxPolicyDurationSecs {
+		secs = MaxPolicyDurationSecs
+	}
+	return time.Duration(secs) * time.Second
+}
+
 // parseCIDRs converts the on-disk string form to net.IPNet pointers,
 // returning the valid CIDRs and the raw entries that failed to parse.
 // Callers MUST surface the invalid slice (EffectivePolicy.IPAllowlistInvalid)
@@ -371,6 +407,12 @@ func parseCIDRs(in []string) ([]*net.IPNet, []string) {
 	for _, raw := range in {
 		s := strings.TrimSpace(raw)
 		if s == "" {
+			// A blank entry is not a valid CIDR. Record it as invalid so a
+			// corrupt/partially-written list fails closed instead of
+			// silently widening to "no restriction". (The HTTP PATCH path
+			// strips blanks before it reaches here, so an operator clearing
+			// a field still yields [].)
+			invalid = append(invalid, raw)
 			continue
 		}
 		rawTrimmed := s
@@ -403,7 +445,11 @@ func ValidateCIDRStrings(in []string) string {
 	for _, s := range in {
 		s = strings.TrimSpace(s)
 		if s == "" {
-			return s
+			// Blank entries are skipped (the PATCH path strips them), but
+			// they must not short-circuit validation of later entries: the
+			// old `return s` returned "" for both success and a blank
+			// invalid entry, masking ["", "garbage"].
+			continue
 		}
 		probe := s
 		if !strings.Contains(probe, "/") {
@@ -433,6 +479,9 @@ func ValidateAuthMethods(in []string) string {
 	}
 	for _, m := range in {
 		t := strings.ToLower(strings.TrimSpace(m))
+		if t == "" {
+			continue // PATCH strips blanks; do not mask a later invalid entry
+		}
 		if _, ok := known[t]; !ok {
 			return m
 		}

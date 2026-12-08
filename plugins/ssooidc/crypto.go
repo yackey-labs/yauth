@@ -1,7 +1,7 @@
 // crypto.go — AES-256-GCM helpers for encrypting IdP client_secrets at
-// rest. Format-compatible with plugins/oauth/crypto.go and
-// plugins/mfa/crypto.go (same base64(nonce||sealed) layout) so deployments
-// using all three can share a single key without churning ciphertexts.
+// rest. The envelope is base64(nonce||sealed), but the ciphertext is bound to
+// this plugin's AAD so a shared key does not make blobs portable between
+// plugins or rows.
 package ssooidc
 
 import (
@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"io"
 )
+
+const cryptoAAD = "yauth/ssooidc/secret/v1"
 
 func encryptString(key [32]byte, plaintext string) (string, error) {
 	block, err := aes.NewCipher(key[:])
@@ -27,7 +29,7 @@ func encryptString(key [32]byte, plaintext string) (string, error) {
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return "", fmt.Errorf("ssooidc: read nonce: %w", err)
 	}
-	ct := gcm.Seal(nil, nonce, []byte(plaintext), nil)
+	ct := gcm.Seal(nil, nonce, []byte(plaintext), []byte(cryptoAAD))
 	out := make([]byte, 0, len(nonce)+len(ct))
 	out = append(out, nonce...)
 	out = append(out, ct...)
@@ -52,7 +54,11 @@ func decryptString(key [32]byte, b64 string) (string, error) {
 		return "", errors.New("ssooidc: ciphertext too short")
 	}
 	nonce, ct := raw[:ns], raw[ns:]
-	pt, err := gcm.Open(nil, nonce, ct, nil)
+	pt, err := gcm.Open(nil, nonce, ct, []byte(cryptoAAD))
+	if err != nil {
+		// Legacy rows were sealed without AAD; keep them readable.
+		pt, err = gcm.Open(nil, nonce, ct, nil)
+	}
 	if err != nil {
 		return "", fmt.Errorf("ssooidc: gcm open: %w", err)
 	}

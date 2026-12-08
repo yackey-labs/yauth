@@ -113,17 +113,25 @@ func VerifyHMACSignature(secret string, header string, body []byte, now time.Tim
 	if !tsSet || !sigSet {
 		return ErrMalformedHeader
 	}
-	// Drift check.
-	drift := now.Unix() - ts
-	if drift < 0 {
-		drift = -drift
+	// Drift check. Compute the magnitude in uint64: negating a signed
+	// difference overflows at MinInt64, which used to leave drift negative
+	// and accept an out-of-window signature. A true difference beyond
+	// MaxInt64 becomes a huge uint64 and is correctly stale.
+	nowUnix := now.Unix()
+	var drift uint64
+	if nowUnix >= ts {
+		drift = uint64(nowUnix) - uint64(ts)
+	} else {
+		drift = uint64(ts) - uint64(nowUnix)
 	}
-	if drift > int64(window.Seconds()) {
+	if drift > uint64(window.Seconds()) {
 		return ErrStaleSignature
 	}
-	// Constant-time compare.
+	// Constant-time compare. Hex is case-insensitive on the wire; the
+	// sender's uppercase signature used to be rejected even though it
+	// encoded the same bytes.
 	expected := ComputeHMACSignature(secret, ts, body)
-	if !hmac.Equal([]byte(expected), []byte(sigHex)) {
+	if !hmac.Equal([]byte(expected), []byte(strings.ToLower(sigHex))) {
 		return ErrSignatureMismatch
 	}
 	return nil

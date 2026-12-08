@@ -10,11 +10,18 @@ import (
 	"github.com/yackey-labs/yauth/yautherr"
 )
 
-// canonicalDomain normalizes a domain string for storage + lookup. The
-// trim + lowercase steps match the spec's "Domain (lowercase canonical)"
-// language. Callers should pass the value through this before any
-// CRUD; the repo also re-canonicalizes defensively.
-func canonicalDomain(s string) string {
+// canonicalDomain normalizes a domain string for storage + lookup using the
+// same IDNA canonical form as the auth verifier. A write and a read must
+// agree, or a verified claim covers nothing (and equivalent spellings can be
+// claimed by two organizations).
+func canonicalDomain(s string) (string, error) {
+	return domain.CanonicalizeDomain(s)
+}
+
+// legacyDomain is the pre-canonicalisation stored form. Reads fall back to
+// it so a row written before the IDNA write path still resolves; new writes
+// are canonical.
+func legacyDomain(s string) string {
 	return strings.ToLower(strings.TrimSpace(s))
 }
 
@@ -26,7 +33,10 @@ func (r *Repo) CreateOrganizationDomain(ctx context.Context, input domain.NewOrg
 	if _, dup := r.orgDomains[input.ID]; dup {
 		return domain.OrganizationDomain{}, yautherr.ErrConflict
 	}
-	canon := canonicalDomain(input.Domain)
+	canon, err := canonicalDomain(input.Domain)
+	if err != nil {
+		return domain.OrganizationDomain{}, yautherr.ErrInvalidRequest
+	}
 	for _, existing := range r.orgDomains {
 		if existing.Domain != canon {
 			continue
@@ -77,14 +87,26 @@ func (r *Repo) GetOrganizationDomainByDomain(ctx context.Context, domainStr stri
 	_ = ensureCtx(ctx)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	canon := canonicalDomain(domainStr)
+	canon, err := canonicalDomain(domainStr)
+	if err != nil {
+		canon = legacyDomain(domainStr)
+	}
+	keys := []string{canon}
+	if legacy := legacyDomain(domainStr); legacy != canon {
+		keys = append(keys, legacy)
+	}
 	var best *domain.OrganizationDomain
-	for _, d := range r.orgDomains {
-		if d.Domain != canon {
-			continue
+	for _, key := range keys {
+		for _, d := range r.orgDomains {
+			if d.Domain != key {
+				continue
+			}
+			if best == nil || claimRanksBefore(d, best) {
+				best = d
+			}
 		}
-		if best == nil || claimRanksBefore(d, best) {
-			best = d
+		if best != nil {
+			break
 		}
 	}
 	if best == nil {
@@ -133,10 +155,17 @@ func (r *Repo) ListVerifiedAutoJoinOrganizationDomains(ctx context.Context, doma
 	_ = ensureCtx(ctx)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	canon := canonicalDomain(domainStr)
+	canon, err := canonicalDomain(domainStr)
+	if err != nil {
+		canon = legacyDomain(domainStr)
+	}
+	keys := []string{canon}
+	if legacy := legacyDomain(domainStr); legacy != canon {
+		keys = append(keys, legacy)
+	}
 	out := make([]*domain.OrganizationDomain, 0)
 	for _, d := range r.orgDomains {
-		if d.Domain != canon {
+		if !containsString(keys, d.Domain) {
 			continue
 		}
 		if d.Status != domain.DomainVerified {
@@ -213,6 +242,15 @@ func (r *Repo) DeleteOrganizationDomain(ctx context.Context, id string) error {
 	}
 	delete(r.orgDomains, id)
 	return nil
+}
+
+func containsString(xs []string, s string) bool {
+	for _, x := range xs {
+		if x == s {
+			return true
+		}
+	}
+	return false
 }
 
 func cloneOrgDomain(d *domain.OrganizationDomain) *domain.OrganizationDomain {

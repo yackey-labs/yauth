@@ -490,7 +490,7 @@ func (p *ssoSAMLPlugin) registerSamlACS(host plugin.PluginHost, api huma.API, pr
 
 		// Validate the assertion structure once more at our layer —
 		// defense in depth against any future crewjam/saml regression.
-		if err := p.validateAssertion(assertion, &cfg); err != nil {
+		if err := p.validateAssertion(assertion, &cfg, sp.AcsURL.String(), possibleRequestIDs); err != nil {
 			return writeError(http.StatusUnauthorized, "INVALID_ASSERTION", err.Error()), nil
 		}
 
@@ -536,7 +536,7 @@ func (p *ssoSAMLPlugin) registerSamlACS(host plugin.PluginHost, api huma.API, pr
 		// deliberately NOT folded — it is an opaque IdP identifier, not an
 		// address.
 		assertedEmail := email
-		email = strings.TrimSpace(strings.ToLower(email))
+		email = domain.NormalizeEmail(email)
 		var displayName *string
 		if mapping.DisplayName != nil {
 			if dn := firstString(attrs[*mapping.DisplayName]); dn != "" {
@@ -726,7 +726,17 @@ func (p *ssoSAMLPlugin) resolveOrJITUser(ctx context.Context, host plugin.Plugin
 	if extID == "" {
 		return "", false, errors.New("ssosaml: external id is empty")
 	}
-	ident, err := host.Repo().GetExternalIdentityByProviderAndExternalID(ctx, provider, extID)
+	var ident *domain.ExternalIdentity
+	var err error
+	for _, key := range conn.ExternalIdentityProviderCandidates() {
+		ident, err = host.Repo().GetExternalIdentityByProviderAndExternalID(ctx, key, extID)
+		if err == nil && ident != nil {
+			break
+		}
+	}
+	if len(conn.ExternalIdentityProviderCandidates()) == 0 {
+		ident, err = host.Repo().GetExternalIdentityByProviderAndExternalID(ctx, provider, extID)
+	}
 	if err == nil && ident != nil {
 		u, getErr := host.Repo().GetUserByID(ctx, ident.UserID)
 		if getErr != nil || u == nil {
@@ -888,9 +898,10 @@ func (p *ssoSAMLPlugin) upsertMembership(ctx context.Context, host plugin.Plugin
 	if cur.Role == role {
 		return "", nil
 	}
-	// Never let JIT downgrade an owner. Owners are managed explicitly, and the
-	// repo refuses to demote the last owner (ErrOwnerProtected) — which would
-	// otherwise fail the entire SSO login with a 500. Keep the elevated role.
+	// The IdP is the directory for an SSO-managed org: apply the mapped role
+	// on every login, including a demotion when a user leaves an IdP group.
+	// Owners are managed explicitly and the repository refuses to demote the
+	// last one (ErrOwnerProtected).
 	if cur.Role == auth.RoleOwner {
 		return "", nil
 	}
@@ -964,7 +975,7 @@ func mapGroupToRole(groups []string, mapping map[string]string) string {
 // not do for us, plus belt-and-suspenders re-checks of the ones it
 // does. The checks here are conservative — we'd rather reject a valid
 // assertion than accept an attack one.
-func (p *ssoSAMLPlugin) validateAssertion(assertion *saml.Assertion, cfg *SamlConnectionConfig) error {
+func (p *ssoSAMLPlugin) validateAssertion(assertion *saml.Assertion, cfg *SamlConnectionConfig, acsURL string, possibleRequestIDs []string) error {
 	if assertion == nil {
 		return errors.New("nil assertion")
 	}
@@ -998,6 +1009,56 @@ func (p *ssoSAMLPlugin) validateAssertion(assertion *saml.Assertion, cfg *SamlCo
 	if strings.ContainsAny(assertion.Subject.NameID.Value, "<>\x00") {
 		return errors.New("assertion Subject/NameID contains illegal characters")
 	}
+	// Require an explicit bearer SubjectConfirmation bound to this ACS and
+	// (for SP-initiated flows) to the request that started the login.
+	//
+	// crewjam/saml performs the Recipient / InResponseTo /
+	// SubjectConfirmationData-NotOnOrAfter checks *inside* its
+	// `for _, sc := range SubjectConfirmations` loop. An assertion with
+	// ZERO confirmations therefore skips all three checks and is accepted
+	// for any ACS/request. This re-implements them at our layer so the
+	// invariant does not depend on that loop running.
+	const bearerConfirmation = "urn:oasis:names:tc:SAML:2.0:cm:bearer"
+	now := time.Now()
+	validBearer := false
+	for i := range assertion.Subject.SubjectConfirmations {
+		sc := &assertion.Subject.SubjectConfirmations[i]
+		if sc.Method != bearerConfirmation || sc.SubjectConfirmationData == nil {
+			continue
+		}
+		data := sc.SubjectConfirmationData
+		if data.Recipient != acsURL {
+			continue
+		}
+		// When this login has a request to bind to, require the match even
+		// on a connection that also allows IdP-initiated SSO. The old
+		// `!IdpInitiatedSsoAllowed` guard meant an SP-initiated callback on
+		// such a connection accepted an assertion that answered a different
+		// request.
+		if len(possibleRequestIDs) > 0 {
+			matched := false
+			for _, id := range possibleRequestIDs {
+				if data.InResponseTo != "" && data.InResponseTo == id {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		// A zero NotOnOrAfter is treated as expired, matching crewjam's
+		// own comparison and the SAML Web Browser SSO profile's
+		// requirement that bearer confirmations be time-bounded.
+		if data.NotOnOrAfter.Add(saml.MaxClockSkew).Before(now) {
+			continue
+		}
+		validBearer = true
+		break
+	}
+	if !validBearer {
+		return errors.New("assertion has no valid bearer SubjectConfirmation for this ACS/request")
+	}
 	return nil
 }
 
@@ -1007,13 +1068,29 @@ func (p *ssoSAMLPlugin) validateAssertion(assertion *saml.Assertion, cfg *SamlCo
 // cache entry's lifetime.
 func assertionValidUntil(assertion *saml.Assertion) time.Time {
 	defaultExpiry := time.Now().Add(5 * time.Minute)
-	if assertion == nil || assertion.Conditions == nil {
+	if assertion == nil {
 		return defaultExpiry
 	}
-	if !assertion.Conditions.NotOnOrAfter.IsZero() {
-		return assertion.Conditions.NotOnOrAfter
+	exp := defaultExpiry
+	if assertion.Conditions != nil && !assertion.Conditions.NotOnOrAfter.IsZero() {
+		exp = assertion.Conditions.NotOnOrAfter
 	}
-	return defaultExpiry
+	// A bearer assertion can be valid for no longer than the earliest of
+	// its Conditions and any SubjectConfirmationData expiry. Ignoring the
+	// latter (as this helper used to) pins replay-cache entries for longer
+	// than the assertion itself is valid.
+	if assertion.Subject != nil {
+		for i := range assertion.Subject.SubjectConfirmations {
+			scd := assertion.Subject.SubjectConfirmations[i].SubjectConfirmationData
+			if scd == nil || scd.NotOnOrAfter.IsZero() {
+				continue
+			}
+			if scd.NotOnOrAfter.Before(exp) {
+				exp = scd.NotOnOrAfter
+			}
+		}
+	}
+	return exp
 }
 
 // peekResponseIssuer extracts the Response/Issuer element from a base64-

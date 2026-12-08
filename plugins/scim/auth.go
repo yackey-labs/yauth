@@ -208,7 +208,8 @@ func (p *scimPlugin) warnUnrestrictedKey(host plugin.PluginHost, rec *domain.API
 	)
 }
 
-// parseAPIKeyToken splits a "<prefixTag>_<8hex>_<32hex>" token into its
+// parseAPIKeyToken splits a "<prefixTag>_<16hex>_<32hex>" token (or the
+// legacy 8-hex prefix) into its
 // prefix and secret components. Returns ok=false for anything that does
 // not match the canonical shape.
 //
@@ -227,7 +228,8 @@ func parseAPIKeyToken(value, expectedTag string) (prefix, secret string, ok bool
 	if !strings.EqualFold(parts[0], expectedTag) {
 		return "", "", false
 	}
-	if len(parts[1]) != 8 || len(parts[2]) != 32 {
+	// New keys use a 16-hex prefix (64 bits); legacy keys use 8.
+	if (len(parts[1]) != 16 && len(parts[1]) != 8) || len(parts[2]) != 32 {
 		return "", "", false
 	}
 	if !isHexLower(parts[1]) || !isHexLower(parts[2]) {

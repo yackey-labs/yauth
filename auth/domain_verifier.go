@@ -22,10 +22,8 @@ import (
 	"context"
 	"errors"
 	"net"
-	"regexp"
-	"strings"
 
-	"golang.org/x/net/idna"
+	"github.com/yackey-labs/yauth/domain"
 )
 
 // DomainTXTLookupPrefix is the DNS label the verifier prepends to the
@@ -61,56 +59,19 @@ func (a LookupTXTAdapter) LookupTXT(ctx context.Context, name string) ([]string,
 // Resolves via the OS default. Concurrency-safe for shared use.
 var DefaultDomainTXTResolver DomainTXTResolver = LookupTXTAdapter{}
 
-var (
-	idnaRelaxed     = idna.New(idna.MapForLookup(), idna.BidiRule(), idna.StrictDomainName(false))
-	relaxedDomainRE = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*$`)
-)
+// ErrInvalidDomain is kept as an alias for domain.ErrInvalidDomain so
+// existing callers and tests that compare against auth.ErrInvalidDomain keep
+// working.
+var ErrInvalidDomain = domain.ErrInvalidDomain
 
 // CanonicalizeDomain normalizes a DNS domain name for comparison and
-// lookup: surrounding whitespace is trimmed, a single trailing dot (the
-// FQDN root marker, as in "acme.com.") is stripped, the name is
-// lowercased, and non-ASCII labels are punycode-encoded via
-// idna.Lookup.ToASCII ("münchen.de" → "xn--mnchen-3ya.de").
-//
-// The direction is fail-closed: an empty input or a name idna rejects
-// returns ErrInvalidDomain, so callers treat it as "not proved" rather
-// than falling back to the raw string. Comparison must always go through
-// this helper on BOTH sides; a stored row written before canonicalization
-// existed (raw Unicode or with a trailing dot) will not match its
-// canonical form until re-saved — a miss, never a false allow.
+// lookup. It delegates to domain.CanonicalizeDomain so the auth verifier and
+// every repository backend share one canonical form (the persistence split
+// this audit found: a write path using lower(trim) and a read path using
+// IDNA let a verified domain cover nothing, and let equivalent spellings be
+// claimed separately).
 func CanonicalizeDomain(s string) (string, error) {
-	t := strings.TrimSpace(s)
-	// Strip one trailing dot: the DNS root marker. "acme.com." and
-	// "acme.com" name the same node. Only one is stripped — ".." is
-	// not a valid name and idna will refuse what remains.
-	t = strings.TrimSuffix(t, ".")
-	t = strings.ToLower(t)
-	// Reject empty labels up front: ToASCII keeps a trailing dot, and the
-	// defensive strip below would otherwise turn "acme.com.." into
-	// "acme.com".
-	if t == "" || strings.HasPrefix(t, ".") || strings.HasSuffix(t, ".") || strings.Contains(t, "..") {
-		return "", ErrInvalidDomain
-	}
-	ascii, err := idna.Lookup.ToASCII(t)
-	if err != nil {
-		// The strict (STD3) profile rejects "_", which is legal in DNS
-		// names and in real mail domains (my_corp.example). Retry with the
-		// relaxed profile, then re-impose an explicit hostname-ish
-		// alphabet so the relaxation admits underscores and nothing else
-		// (no spaces, slashes, or other injection characters).
-		relaxed, rerr := idnaRelaxed.ToASCII(t)
-		if rerr != nil || !relaxedDomainRE.MatchString(strings.ToLower(relaxed)) {
-			return "", ErrInvalidDomain
-		}
-		ascii = relaxed
-	}
-	// ToASCII preserves a trailing dot on FQDN input that still carried
-	// one (and lowercases); normalize again defensively.
-	ascii = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(ascii), "."))
-	if ascii == "" || strings.Contains(ascii, "..") || strings.HasPrefix(ascii, ".") {
-		return "", ErrInvalidDomain // empty label
-	}
-	return ascii, nil
+	return domain.CanonicalizeDomain(s)
 }
 
 // VerifyDomainTXT looks up TXT records at "_yauth-domain-verify.<domain>"
@@ -159,7 +120,3 @@ func VerifyDomainTXT(ctx context.Context, resolver DomainTXTResolver, domainStr,
 	}
 	return false, nil
 }
-
-// ErrInvalidDomain is returned by VerifyDomainTXT when the supplied
-// domain or token is empty / blank. Callers map this to 400.
-var ErrInvalidDomain = errors.New("yauth: domain or verification token is empty")

@@ -26,6 +26,19 @@ func (c *Config) Validate() error {
 	if c.Session.TTL < 0 {
 		return fmt.Errorf("session.ttl must be non-negative")
 	}
+	if c.Server.CORS.MaxAge < 0 {
+		return fmt.Errorf("server.cors.max_age must be non-negative")
+	}
+	// A negative duration is invalid whether or not the plugin is enabled;
+	// gating this on Enabled let `access_ttl: -1h` sit in the file until the
+	// plugin was turned on.
+	if c.Plugins.Bearer.AccessTTL < 0 || c.Plugins.Bearer.RefreshTTL < 0 {
+		return fmt.Errorf("plugins.bearer access_ttl/refresh_ttl must be non-negative")
+	}
+	if c.Plugins.OAuth2Server.AccessTTL < 0 || c.Plugins.OAuth2Server.BackchannelLogoutTimeout < 0 ||
+		c.Plugins.OAuth2Server.AuthorizationCodeTTL < 0 || c.Plugins.OAuth2Server.DeviceCodeTTL < 0 {
+		return fmt.Errorf("plugins.oauth2_server TTL/timeout values must be non-negative")
+	}
 	if err := validateTrustedProxies(c.Server.TrustedProxies); err != nil {
 		return err
 	}
@@ -238,6 +251,12 @@ func (c *Config) EnabledPlugins() []string {
 	}
 	if p.SSOOIDC.Enabled {
 		out = append(out, "sso_oidc")
+	}
+	if p.SSOSAML.Enabled {
+		out = append(out, "sso_saml")
+	}
+	if p.AuditExport.Enabled {
+		out = append(out, "audit_export")
 	}
 	return out
 }

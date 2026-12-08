@@ -184,6 +184,10 @@ func (p *oauth2Plugin) grantAuthCode(host plugin.PluginHost, w http.ResponseWrit
 		writeOAuthError(w, "invalid_grant", "only S256 code_challenge_method is supported")
 		return
 	}
+	if !validPKCEVerifier(f.CodeVerifier) {
+		writeOAuthError(w, "invalid_grant", "code_verifier does not meet RFC 7636 syntax")
+		return
+	}
 	if !pkceVerify(f.CodeVerifier, stored.CodeChallenge) {
 		writeOAuthError(w, "invalid_grant", "PKCE verification failed")
 		return

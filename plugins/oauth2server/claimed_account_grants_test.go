@@ -68,7 +68,7 @@ func TestAuthorizationCodeMintedBeforeATakeoverClaimIsRefused(t *testing.T) {
 	clientID, clientSecret := h.codeClient(t, adminCookie)
 	userID, registrantCookie := h.seedRegistrant(t, "victim@idp.test")
 
-	verifier := "registrant-code-verifier-43-chars-long-okay!"
+	verifier := "registrant-code-verifier-43-chars-long-okayx"
 	code := h.authorizeAndConsent(t, registrantCookie, clientID, claimRedirect, "openid read", pkceS256(verifier), "s", "")
 	h.claimByTakeover(t, userID)
 
@@ -113,7 +113,7 @@ func TestConsentGivenBeforeATakeoverClaimIsAskedForAgain(t *testing.T) {
 	_, adminCookie := h.seedUser(t, "admin@idp.test", "admin")
 	clientID, _ := h.codeClient(t, adminCookie)
 	userID, registrantCookie := h.seedRegistrant(t, "victim@idp.test")
-	challenge := pkceS256("consent-claim-verifier-43-chars-long-okay!!")
+	challenge := pkceS256("consent-claim-verifier-43-chars-long-okayxx")
 
 	h.authorizeAndConsent(t, registrantCookie, clientID, claimRedirect, "openid read", challenge, "s", "")
 	if _, body := h.getAuthorize(t, registrantCookie, clientID, challenge); body["redirect_url"] == nil {

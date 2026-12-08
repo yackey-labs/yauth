@@ -171,3 +171,13 @@ func TestHashSecret_StableAndCorrect(t *testing.T) {
 		t.Errorf("hashSecret output diverges from sha256")
 	}
 }
+
+// TestParseHeader_AcceptsLegacy8CharPrefix pins backward compatibility: keys
+// minted before the prefix grew to 64 bits must keep resolving.
+func TestParseHeader_AcceptsLegacy8CharPrefix(t *testing.T) {
+	secret := strings.Repeat("a", secretHexLen)
+	prefix, gotSecret, ok := ParseHeader("yak_deadbeef_"+secret, "yak")
+	if !ok || prefix != "deadbeef" || gotSecret != secret {
+		t.Fatalf("legacy key parse = (%q,%q,%v)", prefix, gotSecret, ok)
+	}
+}

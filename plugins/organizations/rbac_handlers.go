@@ -111,6 +111,17 @@ func (p *orgsPlugin) registerChangeMemberRole(host plugin.PluginHost, api huma.A
 		if req.Role == auth.RoleOwner {
 			return nil, huma.Error400BadRequest("use POST /organizations/{id}/transfer-ownership to promote an owner")
 		}
+		// A caller may assign a role to someone else even when the role
+		// holds permissions the caller lacks (that is the documented
+		// delegation model), but it may not use this route to award those
+		// permissions to itself. Without this guard an admin — who lacks
+		// billing:update/billing:cancel — sets its own role to
+		// billing_admin and acquires them.
+		if targetUserID == au.User.ID {
+			if missing := auth.PermissionMissingForRole(caller.grants, req.Role); missing != "" {
+				return nil, huma.Error403Forbidden("cannot assign yourself the " + req.Role + " role: it needs " + string(missing) + ", which you do not hold")
+			}
+		}
 		if err := requireRoleWithinKeyGrant(au, caller.grants, req.Role); err != nil {
 			return nil, err
 		}
@@ -391,6 +402,24 @@ func (p *orgsPlugin) registerRemoveMember(host plugin.PluginHost, api huma.API, 
 		if err := auth.RevokeOrgGroupMemberships(ctx, host.Repo(), orgID, targetUserID); err != nil {
 			host.Logger().Error("failed to revoke group memberships on org member removal",
 				"org_id", orgID, "user_id", targetUserID, "error", err)
+		}
+		// Drop the org's SCIM link too. SCIM DELETE already removes it;
+		// removing a member through this API left it behind, so a later
+		// idempotent SCIM POST found the link, found no membership, and
+		// answered 200 "active" for an ex-member.
+		if links, lerr := host.Repo().ListExternalIdentitiesByUser(ctx, targetUserID); lerr != nil {
+			host.Logger().Error("failed to list external identities on org member removal",
+				"org_id", orgID, "user_id", targetUserID, "error", lerr)
+		} else {
+			for _, link := range links {
+				if link == nil || link.Provider != "scim:"+orgID {
+					continue
+				}
+				if derr := host.Repo().DeleteExternalIdentity(ctx, link.ID); derr != nil {
+					host.Logger().Error("failed to delete SCIM link on org member removal",
+						"org_id", orgID, "user_id", targetUserID, "error", derr)
+				}
+			}
 		}
 		orgAudit(ctx, host, "organization.member_removed", orgID, au, map[string]any{
 			"target_user_id": targetUserID,

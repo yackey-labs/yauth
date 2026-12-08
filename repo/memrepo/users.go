@@ -3,6 +3,7 @@ package memrepo
 import (
 	"context"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/yackey-labs/yauth/domain"
@@ -77,7 +78,16 @@ func (r *Repo) GetUserByEmail(ctx context.Context, email string) (*domain.User, 
 	_ = ensureCtx(ctx)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	id, ok := r.emailIdx[domain.NormalizeEmail(email)]
+	canon := domain.NormalizeEmail(email)
+	id, ok := r.emailIdx[canon]
+	if !ok {
+		// Rows written before full case folding keep resolving from the
+		// address their owner actually types.
+		legacy := strings.ToLower(strings.TrimSpace(email))
+		if legacy != canon {
+			id, ok = r.emailIdx[legacy]
+		}
+	}
 	if !ok {
 		return nil, yautherr.ErrNotFound
 	}
@@ -342,8 +352,15 @@ func (r *Repo) ListUsers(ctx context.Context, search string, limit, offset int) 
 		}
 		matches = append(matches, u)
 	}
+	// Match pgxrepo's ListUsersSearch ORDER BY created_at ASC, id ASC.
+	// The previous DESC-only order made every admin page contain a
+	// different set of users on memrepo vs Postgres, and the missing id
+	// tiebreak let equal timestamps slice inconsistently across pages.
 	sort.Slice(matches, func(i, j int) bool {
-		return matches[i].CreatedAt.After(matches[j].CreatedAt)
+		if matches[i].CreatedAt.Equal(matches[j].CreatedAt) {
+			return matches[i].ID < matches[j].ID
+		}
+		return matches[i].CreatedAt.Before(matches[j].CreatedAt)
 	})
 
 	total := int64(len(matches))

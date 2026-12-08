@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/yackey-labs/yauth/auth"
 )
@@ -69,10 +70,14 @@ func (p Policy) Check(password string) error {
 // order. An empty slice means the password satisfies the policy.
 func (p Policy) Violations(password string) []error {
 	var out []error
-	if p.MinLength > 0 && len(password) < p.MinLength {
+	// Count characters (runes), not bytes. The contract and the error
+	// messages say "characters"; len() let "😀😀" satisfy a MinLength of 8
+	// and rejected 40 two-byte runes at MaxLength 72.
+	length := utf8.RuneCountInString(password)
+	if p.MinLength > 0 && length < p.MinLength {
 		out = append(out, fmt.Errorf("%w: must be at least %d characters", ErrPolicyTooShort, p.MinLength))
 	}
-	if p.MaxLength > 0 && len(password) > p.MaxLength {
+	if p.MaxLength > 0 && length > p.MaxLength {
 		out = append(out, fmt.Errorf("%w: must be at most %d characters", ErrPolicyTooLong, p.MaxLength))
 	}
 	if p.RequireUpper && !containsRune(password, unicode.IsUpper) {

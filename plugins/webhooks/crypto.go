@@ -22,6 +22,11 @@ import (
 // can distinguish encrypted secrets from legacy plaintext ones.
 const encPrefix = "$enc:v1$"
 
+// cryptoAAD binds the ciphertext to this plugin's purpose. The envelope
+// prefix stays $enc:v1$ for compatibility; legacy blobs sealed with nil AAD
+// remain readable via the fallback in decryptSecret.
+const cryptoAAD = "yauth/webhooks/secret/v1"
+
 // ErrNoEncryptionKey is returned by encryptSecret when no key material is
 // available. It is deliberately an error and not a fallback: a webhook signing
 // secret is the only thing standing between a reader of yauth_webhooks and the
@@ -74,7 +79,7 @@ func encryptSecret(key []byte, plaintext string) (string, error) {
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return "", err
 	}
-	sealed := gcm.Seal(nonce, nonce, []byte(plaintext), nil)
+	sealed := gcm.Seal(nonce, nonce, []byte(plaintext), []byte(cryptoAAD))
 	return encPrefix + base64.StdEncoding.EncodeToString(sealed), nil
 }
 
@@ -113,7 +118,11 @@ func decryptSecret(key []byte, stored string) (plaintext string, legacy bool, er
 	if len(b) < ns {
 		return "", false, errors.New("webhooks: ciphertext too short")
 	}
-	opened, err := gcm.Open(nil, b[:ns], b[ns:], nil)
+	opened, err := gcm.Open(nil, b[:ns], b[ns:], []byte(cryptoAAD))
+	if err != nil {
+		// Legacy rows were sealed without AAD; keep them readable.
+		opened, err = gcm.Open(nil, b[:ns], b[ns:], nil)
+	}
 	if err != nil {
 		return "", false, err
 	}

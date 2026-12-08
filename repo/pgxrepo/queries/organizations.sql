@@ -97,7 +97,7 @@ LIMIT 1;
 -- name: MarkInvitationAccepted :one
 UPDATE yauth_invitations
 SET accepted_at = $2
-WHERE id = $1 AND accepted_at IS NULL
+WHERE id = $1 AND accepted_at IS NULL AND expires_at > NOW()
 RETURNING *;
 
 -- name: DeleteInvitation :execrows
@@ -105,5 +105,5 @@ DELETE FROM yauth_invitations WHERE id = $1;
 
 -- name: ListPendingInvitationsForOrg :many
 SELECT * FROM yauth_invitations
-WHERE organization_id = $1 AND accepted_at IS NULL
+WHERE organization_id = $1 AND accepted_at IS NULL AND expires_at > NOW()
 ORDER BY created_at ASC, id ASC;

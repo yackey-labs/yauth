@@ -517,7 +517,7 @@ func (p *ssoOIDCPlugin) registerSsoCallback(host plugin.PluginHost, api huma.API
 		// needs a migration that can collide with ux_yauth_users_email and belongs
 		// in its own PR.
 		assertedEmail := email
-		email = strings.TrimSpace(strings.ToLower(email))
+		email = domain.NormalizeEmail(email)
 		var displayName *string
 		if dn := pickStringClaim(claims, mapping.DisplayName); dn != "" {
 			s := dn
@@ -660,7 +660,17 @@ func (p *ssoOIDCPlugin) resolveOrJITUser(ctx context.Context, host plugin.Plugin
 		return "", false, errors.New("ssooidc: id_token external id claim is empty")
 	}
 
-	ident, err := host.Repo().GetExternalIdentityByProviderAndExternalID(ctx, provider, extID)
+	var ident *domain.ExternalIdentity
+	var err error
+	for _, key := range conn.ExternalIdentityProviderCandidates() {
+		ident, err = host.Repo().GetExternalIdentityByProviderAndExternalID(ctx, key, extID)
+		if err == nil && ident != nil {
+			break
+		}
+	}
+	if len(conn.ExternalIdentityProviderCandidates()) == 0 {
+		ident, err = host.Repo().GetExternalIdentityByProviderAndExternalID(ctx, provider, extID)
+	}
 	if err == nil && ident != nil {
 		u, getErr := host.Repo().GetUserByID(ctx, ident.UserID)
 		if getErr != nil || u == nil {
@@ -846,9 +856,10 @@ func (p *ssoOIDCPlugin) upsertMembership(ctx context.Context, host plugin.Plugin
 	if cur.Role == role {
 		return "", nil
 	}
-	// Never let JIT downgrade an owner. Owners are managed explicitly, and the
-	// repo refuses to demote the last owner (ErrOwnerProtected) — which would
-	// otherwise fail the entire SSO login with a 500. Keep the elevated role.
+	// The IdP is the directory for an SSO-managed org: apply the mapped role
+	// on every login, including a demotion when a user leaves an IdP group.
+	// Owners are managed explicitly and the repository refuses to demote the
+	// last one (ErrOwnerProtected).
 	if cur.Role == auth.RoleOwner {
 		return "", nil
 	}

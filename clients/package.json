@@ -17,12 +17,12 @@
   },
   "devDependencies": {
     "@faker-js/faker": "^10.6.0",
-    "@vitejs/plugin-vue": "^6.0.10",
+    "@vitejs/plugin-vue": "^6.1.1",
     "msw": "^2.15.0",
-    "orval": "8.45.0",
+    "orval": "8.52.0",
     "typescript": "^6.0.3",
-    "vite-plus": "^1.5.1",
-    "vitest": "^5.1.0"
+    "vite-plus": "^1.9.0",
+    "vitest": "^5.1.2"
   },
   "engines": {
     "node": ">=20"

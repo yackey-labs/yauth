@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.47.0](https://github.com/yackey-labs/yauth/compare/v0.46.0...v0.47.0) (2026-12-11)
+
+
+### ⚠ BREAKING CHANGES
+
+* **ui-vue:** OAuthConsentPage renders one extra wrapper <div> around its loading, consent and error states. Host CSS that targets the page's direct child, such as tiny-idp's `[&>div]:p-0` on its consent host, no longer reaches the padded block. Pass `no-padding` to the page instead.
+
+### Features
+
+* **ui-vue:** keep OAuthConsentPage on one root element and add noPadding ([#189](https://github.com/yackey-labs/yauth/issues/189)) ([0b9de9b](https://github.com/yackey-labs/yauth/commit/0b9de9bbd4e90f01ca0efd90a631e742b09fd7de))
+
 ## [0.46.0](https://github.com/yackey-labs/yauth/compare/v0.45.1...v0.46.0) (2026-12-06)
 
 

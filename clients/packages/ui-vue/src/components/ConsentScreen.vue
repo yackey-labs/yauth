@@ -43,6 +43,11 @@ const props = defineProps<{
 	userName?: string;
 	/** Email of the signed-in user (the payload's `user.email`). */
 	userEmail?: string;
+	/**
+	 * Drop the screen's own padding (`p-6`) so the host's container sets the
+	 * spacing, e.g. when the screen sits inside a card. Width and centring stay.
+	 */
+	noPadding?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -135,7 +140,7 @@ const handleDecision = async (approved: boolean) => {
 </script>
 
 <template>
-	<div class="mx-auto max-w-md space-y-6 p-6">
+	<div :class="['mx-auto max-w-md space-y-6', { 'p-6': !noPadding }]">
 		<div class="space-y-2 text-center">
 			<img
 				v-if="logoSrc"

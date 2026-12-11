@@ -242,11 +242,20 @@ shows the app's name, its logo when `client.logo_uri` is an https URL, and the
 signed-in user. The server sends `logo_uri` only for a client whose launch
 metadata an admin or trusted statement vouched for.
 
+The page renders one root `<div>` in every state (loading, consent, error), so
+an app's out-in route `<Transition>` always tracks the same element. To place
+the page inside your own card, pass `no-padding`: it drops the page's own `p-6`
+inset from the consent screen and the default loading and error states. Use the
+prop rather than CSS that reaches into the page's markup (such as
+`[&>div]:p-0`): the page's direct child is that root `<div>`, and its inner
+structure is not part of the API.
+
 `ConsentScreen` is the presentational half if you want to drive the GET
 yourself — pass `requestId`, `csrfToken`, `scopes`, and `scopeDescriptions`,
 plus `clientLogoUri`, `userName` and `userEmail` to show the logo and who is
 signed in. When the decision is refused with 401 it emits `sessionExpired`, then
-`error`, and keeps both buttons disabled.
+`error`, and keeps both buttons disabled. The Vue `ConsentScreen` also takes
+`noPadding` to drop its own `p-6` inset.
 
 > Keep `scopeDescriptions` in sync with the Go `mcpauth.Config.Scopes` catalog —
 > same keys, same wording.

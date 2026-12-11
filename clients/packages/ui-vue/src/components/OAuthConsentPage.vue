@@ -22,6 +22,12 @@ const props = defineProps<{
 	 * `mcpauth.Config.Scopes` catalog so users see plain language.
 	 */
 	scopeDescriptions?: Record<string, string>;
+	/**
+	 * Drop the page's own padding (`p-6`) from the consent screen and the
+	 * default loading and error states, so a host that places the page inside
+	 * its own card sets the spacing. Default false: the page keeps its padding.
+	 */
+	noPadding?: boolean;
 }>();
 
 /**
@@ -127,6 +133,11 @@ onMounted(async () => {
   transition's enter state, e.g. at opacity 0. Attributes passed to the page
   land on that div.
 
+  A host that places the page inside its own card can pass `no-padding` to
+  drop the page's own p-6 inset in every state. Use the prop rather than CSS
+  that reaches into the page's DOM: the page's direct child is that root div,
+  and its inner structure is not part of the API.
+
   Example (vue-router):
     { path: "/authorize", component: OAuthConsentPage }
 -->
@@ -146,11 +157,12 @@ onMounted(async () => {
 			:scope-descriptions="scopeDescriptions"
 			:request-id="payload.request_id"
 			:csrf-token="payload.csrf_token"
+			:no-padding="noPadding"
 			@session-expired="sendToLogin"
 		/>
 		<slot v-else-if="error" name="error" :error="error">
 			<div
-				class="mx-auto max-w-md p-6 text-sm text-destructive"
+				:class="['mx-auto max-w-md text-sm text-destructive', { 'p-6': !noPadding }]"
 				role="alert"
 				data-testid="consent-error"
 			>
@@ -159,7 +171,7 @@ onMounted(async () => {
 		</slot>
 		<slot v-else name="loading">
 			<div
-				class="mx-auto max-w-md p-6 text-center text-sm text-muted-foreground"
+				:class="['mx-auto max-w-md text-center text-sm text-muted-foreground', { 'p-6': !noPadding }]"
 				role="status"
 				data-testid="consent-loading"
 			>

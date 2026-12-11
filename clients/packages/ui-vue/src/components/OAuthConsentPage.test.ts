@@ -184,6 +184,12 @@ describe("OAuthConsentPage", () => {
 		expect(user.text()).toContain("alice@example.com");
 	});
 
+	// These three tests mount a real out-in <Transition> and reproduce the
+	// blank page in happy-dom, where the old root's leave finishes before the
+	// new root's enter hook runs. Real browsers did not hit that ordering in
+	// a manual harness, so these tests depend on happy-dom's timing. The
+	// "root element" tests below are the guard that holds in any environment:
+	// a parent transition only ever sees one root node.
 	describe("inside an app's out-in route transition", () => {
 		it("shows the consent screen once the request loads", async () => {
 			let resolve!: (r: Response) => void;
@@ -295,6 +301,69 @@ describe("OAuthConsentPage", () => {
 
 			expect(rootOf(wrapper)).toBe(rootWhileLoading);
 			expect(rootWhileLoading.textContent).toContain("Authorize Payroll");
+		});
+
+		it("stays the same node through every state when the host drops the padding", async () => {
+			let resolve!: (r: Response) => void;
+			vi.stubGlobal("fetch", vi.fn().mockReturnValue(new Promise<Response>((r) => (resolve = r))));
+			const wrapper = mount(OAuthConsentPage, { props: { noPadding: true } });
+			const rootWhileLoading = rootOf(wrapper) as Element;
+			expect(rootWhileLoading.nodeType).toBe(Node.ELEMENT_NODE);
+
+			resolve(json(consentPayload));
+			await flushPromises();
+
+			expect(rootOf(wrapper)).toBe(rootWhileLoading);
+			expect(rootWhileLoading.textContent).toContain("Authorize Payroll");
+		});
+	});
+
+	describe("padding", () => {
+		type State = "loading" | "consent" | "error";
+
+		/** Mounts the page, drives it to `state`, and returns the block that state shows. */
+		async function blockIn(state: State, props: { noPadding?: boolean } = {}) {
+			if (state === "loading") {
+				vi.stubGlobal("fetch", vi.fn().mockReturnValue(new Promise<Response>(() => {})));
+			} else if (state === "consent") {
+				vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json(consentPayload)));
+			} else {
+				vi.stubGlobal(
+					"fetch",
+					vi.fn().mockResolvedValue(json({ error_description: "unknown client" }, 400)),
+				);
+			}
+			const wrapper = mount(OAuthConsentPage, { props });
+			await flushPromises();
+			const root = wrapper.element as Element;
+			// The page's root is a plain wrapper; the state's block is its only child.
+			expect(root.className).toBe("");
+			expect(root.children).toHaveLength(1);
+			return root.children[0] as Element;
+		}
+
+		const states: State[] = ["loading", "consent", "error"];
+
+		it.each(states)("keeps the page's own padding in the %s state by default", async (state) => {
+			const block = await blockIn(state);
+			expect(block.classList).toContain("p-6");
+			expect(block.classList).toContain("max-w-md");
+		});
+
+		it.each(states)("drops the page's own padding in the %s state with noPadding", async (state) => {
+			const block = await blockIn(state, { noPadding: true });
+			expect(block.classList).not.toContain("p-6");
+			expect(block.classList).toContain("max-w-md");
+			expect(block.classList).toContain("mx-auto");
+		});
+
+		it("leaves a host's own loading slot alone", async () => {
+			vi.stubGlobal("fetch", vi.fn().mockReturnValue(new Promise<Response>(() => {})));
+			const wrapper = mount(OAuthConsentPage, {
+				props: { noPadding: true },
+				slots: { loading: "<p class='host-loading p-4'>Please wait</p>" },
+			});
+			expect(wrapper.find(".host-loading").classes()).toEqual(["host-loading", "p-4"]);
 		});
 	});
 });

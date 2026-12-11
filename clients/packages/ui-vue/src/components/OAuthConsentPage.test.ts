@@ -184,11 +184,12 @@ describe("OAuthConsentPage", () => {
 		expect(user.text()).toContain("alice@example.com");
 	});
 
-	// These three tests mount a real out-in <Transition> and reproduce the
-	// blank page in happy-dom, where the old root's leave finishes before the
-	// new root's enter hook runs. Real browsers did not hit that ordering in
-	// a manual harness, so these tests depend on happy-dom's timing. The
-	// "root element" tests below are the guard that holds in any environment:
+	// These three tests mount a real out-in <Transition>. Whether the old
+	// two-root page strands depends on the Vue version, not on happy-dom:
+	// Vue releases before 3.5.46 strand it (in real browsers too), and 3.5.46
+	// and later do not. This repo's lockfile pins an affected Vue, so these
+	// tests reproduce the blank page here, but would pass on main with a newer
+	// Vue. The "root element" tests below are the guard on any Vue version:
 	// a parent transition only ever sees one root node.
 	describe("inside an app's out-in route transition", () => {
 		it("shows the consent screen once the request loads", async () => {

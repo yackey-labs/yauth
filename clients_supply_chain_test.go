@@ -438,7 +438,7 @@ func TestClientsPnpmToolchainPinIsCoherent(t *testing.T) {
 
 	// Every workflow that installs pnpm must install the pinned one.
 	setupRe := regexp.MustCompile(`(?s)uses:\s*pnpm/action-setup@[^\n]*\n\s*with:\s*\n\s*version:\s*([^\s]+)`)
-	for _, wf := range []string{".github/workflows/clients.yml", ".github/workflows/release.yml"} {
+	for _, wf := range []string{".github/workflows/clients.yml", ".github/workflows/release.yml", ".github/workflows/bloodtest.yml"} {
 		body := string(repoFile(t, wf))
 		matches := setupRe.FindAllStringSubmatch(body, -1)
 		if len(matches) == 0 {

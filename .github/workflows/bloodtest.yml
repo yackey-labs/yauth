@@ -1,0 +1,73 @@
+name: bloodtest audit
+
+# Tries out bloodtest (https://github.com/steveyackey/bloodtest), which picks the tests that a change can
+# reach. This runs ALL tests and warns about each failure that bloodtest would not have picked. It
+# decides nothing: failing tests are the business of the other workflows, so the audit step may fail
+# without this run turning red.
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  BLOODTEST: 0.4.5
+  BLOODTEST_SHA256: 6c5a4ba1e4dd3d2e6524fa75820b31fd5139bed050271564262b671f78bb8b05
+
+jobs:
+  audit:
+    name: bloodtest audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: yauth
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      # All of the history, to see where the branch left main.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Install packages of the clients
+        run: pnpm --dir clients install --frozen-lockfile
+      - name: Install bloodtest
+        run: |
+          file="$RUNNER_TEMP/bloodtest.tar.gz"
+          curl -fsSL -o "$file" "https://github.com/steveyackey/bloodtest/releases/download/v$BLOODTEST/bloodtest-linux-x86_64.tar.gz"
+          echo "$BLOODTEST_SHA256  $file" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bloodtest"
+          tar -xzf "$file" -C "$RUNNER_TEMP/bloodtest" bloodtest
+          echo "$RUNNER_TEMP/bloodtest" >> "$GITHUB_PATH"
+      - name: Audit
+        continue-on-error: true
+        env:
+          GOTOOLCHAIN: auto
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/yauth?sslmode=disable
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          bloodtest run --since "$BASE" --audit
